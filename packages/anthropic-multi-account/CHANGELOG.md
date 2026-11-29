@@ -1,6 +1,14 @@
 # opencode-anthropic-multi-account
 
+## 0.3.35
+
+### Patch Changes
+
+- Rebased the estate fork onto upstream other-yuka/kyoli-gam main (b51adf04401b78d56bd0a85b8d1c8b53424061ab) so the plugin carries the current upstream emulation, replacing the retired v1.0.0 (feat/v241-compat-poc) lineage entirely. Restored the estate plugin wiring: the monorepo root package main now points at packages/anthropic-multi-account/dist/index.js. Estate ratification release for matthew-dresden/opencode-anthropic-multi-account.
+
 ## 0.3.34
+
+
 
 ### Patch Changes
 
