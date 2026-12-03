@@ -1,34 +1,37 @@
 {
-  "name": "kyoli-gam-monorepo",
-  "private": true,
-  "packageManager": "pnpm@10.29.2",
-  "engines": {
-    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
-  },
-  "workspaces": [
-    "packages/*",
-    "packages/providers/*",
-    "apps/*"
-  ],
-  "scripts": {
-    "build": "turbo run build",
-    "test": "turbo run test",
-    "typecheck": "turbo run typecheck",
-    "test:contract:native": "pnpm --filter opencode-multi-account-core test:contract:native && pnpm --filter opencode-codex-multi-account test:contract:native && pnpm --filter opencode-anthropic-multi-account test:contract:native",
-    "serve": "pnpm --filter @kyoli-gam/cli serve",
-    "changeset": "changeset",
-    "changeset:version": "changeset version",
-    "changeset:status": "changeset status",
-    "release": "pnpm run build && changeset publish"
-  },
-  "devDependencies": {
-    "@changesets/changelog-github": "^1.0.0",
-    "@changesets/cli": "^3.0.0",
-    "tsup": "^8.5.1",
-    "tsx": "^4.23.12",
-    "turbo": "^2.10.12",
-    "vitest": "^4.1.11"
-  },
+  "name": "opencode-anthropic-multi-account",
+  "version": "1.0.1",
+  "description": "OpenCode plugin for Anthropic multi-account management with automatic rate limit switching",
   "type": "module",
-  "main": "./packages/anthropic-multi-account/dist/index.js"
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "keywords": [
+    "opencode",
+    "plugin",
+    "anthropic",
+    "claude",
+    "multi-account",
+    "rate-limit"
+  ],
+  "author": "yuka",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/matthew-dresden/opencode-anthropic-multi-account.git"
+  },
+  "dependencies": {
+    "@opencode-ai/plugin": "^1.18.25",
+    "valibot": "^1.4.2"
+  }
 }

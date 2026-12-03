@@ -1,0 +1,17 @@
+# Gitleaks suppressions for the v1.0.1 flat release tree — narrowly-scoped, line-pinned entries only (no rule-level allowlists).
+#
+# Owner approval: 2026-12-03, recorded in the Azure DevOps work item #2930 sync (round-1 decision).
+#
+# False-positive rationale:
+#   - dist/index.js:generic-api-key:4414 — the PUBLIC Claude Code OAuth client ID
+#     (9d1c250a-e61b-44d9-88ed-5944d1962f5e): a public constant baked into every
+#     Claude Code install, not a secret.
+#   - dist/index.js:generic-api-key:4419 and :6683 — Anthropic beta feature-flag
+#     header strings ("interleaved-thinking-2025-05-14" et al.): feature-flag
+#     names, not credentials.
+#
+# All three pre-exist verbatim in the pinned v1.0.0 source; this release
+# introduces nothing new (the bundle is the same upstream code, re-laid-out flat).
+dist/index.js:generic-api-key:4414
+dist/index.js:generic-api-key:4419
+dist/index.js:generic-api-key:6683
