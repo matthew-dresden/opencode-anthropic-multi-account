@@ -65,8 +65,13 @@ export function summarizeAuthorizeProbeVerdicts(baseVerdict, expandedVerdict) {
     return createVerdict(true, PINNED_FALLBACK_REJECTED_MESSAGE);
   }
 
-  return createVerdict(false, `authorize probe inconclusive (${baseVerdict}/${expandedVerdict})`);
-}
+  // Fail loud (B-W7-17): an inconclusive verdict means the gate did not
+  // produce evidence - it is never green. Pre-fix this returned
+  // drifted:false, so the CI gate passed on broken probe infrastructure.
+  return createVerdict(
+    true,
+    `authorize probe inconclusive (${baseVerdict}/${expandedVerdict}); the gate is NOT green - investigate the probe`,
+  );}
 
 export function buildAuthorizeProbePayload({ checkedAt = new Date().toISOString(), baseVerdict, expandedVerdict }) {
   const verdict = summarizeAuthorizeProbeVerdicts(baseVerdict, expandedVerdict);
