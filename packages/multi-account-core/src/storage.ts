@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import * as v from "valibot";
 import { ACCOUNTS_FILENAME } from "./constants";
 import { AccountStorageSchema } from "./types";
@@ -10,15 +10,121 @@ function getDefaultStoragePath(): string {
   return join(getConfigDir(), ACCOUNTS_FILENAME);
 }
 
+/** The sanitized parse position (the V8 message's offset figure only —
+ * never the message itself, which embeds a content snippet). */
+function getJsonErrorPosition(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const match = /position (\d+)/.exec(message);
+  return match === null ? "unknown" : match[1] ?? "unknown";
+}
+
+export type CorruptStorageReason = "parse" | "schema" | "unreadable";
+
+function describeCorruptReason(reason: CorruptStorageReason): string {
+  if (reason === "parse") return "the file is not valid JSON";
+  if (reason === "schema") return "the file does not match the accounts storage schema";
+  return "the file could not be read";
+}
+
+/**
+ * Typed failure raised when an accounts file exists but cannot be loaded.
+ *
+ * Covers the corrupt class (unparseable JSON: "parse"; schema-invalid
+ * content: "schema") and the unreadable class (filesystem read errors:
+ * "unreadable"). The store FAILS CLOSED: callers receive this error instead
+ * of empty storage, and no load or save path ever overwrites a corrupt
+ * file (only the explicit delete-all/clear command rewrites the store,
+ * after its own read-first guard). Remediation: restore from backup or
+ * repair the file; the store never overwrites a corrupt file with empty
+ * storage.
+ */
+export class CorruptStorageError extends Error {
+  readonly path: string;
+  readonly reason: CorruptStorageReason;
+
+  constructor(path: string, reason: CorruptStorageReason, options?: { cause?: unknown }) {
+    super(
+      `The accounts store is corrupt and was not loaded (${describeCorruptReason(reason)}): ${path}. `
+        + "The store is not loadable; restore from backup or repair the file before writing. "
+        + "The store never overwrites a corrupt file with empty storage.",
+      options,
+    );
+    this.name = "CorruptStorageError";
+    this.path = path;
+    this.reason = reason;
+    Object.setPrototypeOf(this, CorruptStorageError.prototype);
+  }
+}
+
+export function isCorruptStorageError(error: unknown): error is CorruptStorageError {
+  if (error instanceof CorruptStorageError) return true;
+  if (!(error instanceof Error)) return false;
+
+  const candidate = error as Error & Partial<CorruptStorageError>;
+  return candidate.name === "CorruptStorageError"
+    && typeof candidate.path === "string"
+    && (candidate.reason === "parse"
+      || candidate.reason === "schema"
+      || candidate.reason === "unreadable");
+}
+
 async function backupCorruptFile(targetPath: string, content: string): Promise<void> {
   const backupPath = `${targetPath}.corrupt.${Date.now()}.bak`;
   await fs.mkdir(dirname(backupPath), { recursive: true });
-  await fs.writeFile(backupPath, content, "utf-8");
+  // The backup carries the same credential-bearing bytes as the store:
+  // the owner-only mode (0o600 + the explicit chmod, mirroring the
+  // store's own writeAtomicText posture) - never the 0o644 default.
+  const handle = await fs.open(backupPath, "w", 0o600);
+  await handle.writeFile(content, "utf-8");
+  await handle.close();
+  await fs.chmod(backupPath, 0o600);
+  // The accumulation bound: a persistently corrupt file minted one
+  // timestamped backup per load attempt - unbounded. Keep the newest
+  // few; sweep the older (the class's repair window is the operator's,
+  // not the machine's).
+  const backupDir = dirname(backupPath);
+  const base = basename(targetPath);
+  const stale = (await fs.readdir(backupDir))
+    .filter((name) => name.startsWith(`${base}.corrupt.`) && name.endsWith(".bak"))
+    .sort()
+    .slice(0, -5);
+  for (const name of stale) {
+    await fs.rm(join(backupDir, name), { force: true }).catch(() => undefined);
+  }
 }
 
+async function backupCorruptContent(
+  targetPath: string,
+  content: string,
+  backupOnCorrupt: boolean,
+): Promise<void> {
+  if (!backupOnCorrupt) return;
+  try {
+    await backupCorruptFile(targetPath, content);
+  } catch {
+    // best-effort backup: the typed failure below still names the file
+  }
+}
+
+/**
+ * Reads the accounts file at targetPath.
+ *
+ * Returns null ONLY when the file does not exist (ENOENT), which is safe to
+ * initialize as empty. When the file exists but cannot be loaded, this
+ * throws CorruptStorageError ("parse" for unparseable JSON, "schema" for
+ * schema-invalid content, "unreadable" for filesystem read errors): callers
+ * must fail closed and must never replace the file with empty storage.
+ *
+ * @param backupOnCorrupt When true, a readable-but-unloadable file is backed
+ * up to `<targetPath>.corrupt.<timestamp>.bak` BEFORE the typed failure is
+ * raised, so the original bytes survive for manual repair; the original file
+ * itself is never modified. An unreadable file cannot be backed up (its
+ * bytes cannot be read), so the flag only applies to the parse and schema
+ * classes. Default false.
+ */
 export async function readStorageFromDisk(
   targetPath: string,
-  backupOnCorrupt: boolean,
+  backupOnCorrupt = false,
 ): Promise<AccountStorage | null> {
   let content: string;
   try {
@@ -27,33 +133,27 @@ export async function readStorageFromDisk(
     if (getErrorCode(error) === "ENOENT") {
       return null;
     }
-    throw error;
+    throw new CorruptStorageError(targetPath, "unreadable", { cause: error });
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
-  } catch {
-    if (backupOnCorrupt) {
-      try {
-        await backupCorruptFile(targetPath, content);
-      } catch {
-        // best-effort backup
-      }
-    }
-    return null;
+  } catch (error) {
+    await backupCorruptContent(targetPath, content, backupOnCorrupt);
+    // The raw parse error is NOT attached as cause: V8's message embeds
+    // a ~26-char snippet of file content at the failure position - a
+    // credential fragment if the corruption sits inside a token value.
+    // The sanitized position (the message's position figure only).
+    throw new CorruptStorageError(targetPath, "parse", {
+      cause: new Error(`JSON parse failed at position ${getJsonErrorPosition(error)}`),
+    });
   }
 
   const validation = v.safeParse(AccountStorageSchema, parsed);
   if (!validation.success) {
-    if (backupOnCorrupt) {
-      try {
-        await backupCorruptFile(targetPath, content);
-      } catch {
-        // best-effort backup
-      }
-    }
-    return null;
+    await backupCorruptContent(targetPath, content, backupOnCorrupt);
+    throw new CorruptStorageError(targetPath, "schema");
   }
 
   return validation.output;
@@ -85,6 +185,11 @@ export function deduplicateAccounts(accounts: StoredAccount[]): StoredAccount[] 
   return deduplicated;
 }
 
+/**
+ * Loads the accounts file. Returns null only when the file does not exist
+ * (ENOENT); a corrupt or unreadable file throws CorruptStorageError so the
+ * caller fails closed instead of silently receiving empty storage.
+ */
 export async function loadAccounts(storagePath?: string): Promise<AccountStorage | null> {
   const effectivePath = storagePath ?? getDefaultStoragePath();
   const storage = await readStorageFromDisk(effectivePath, true);

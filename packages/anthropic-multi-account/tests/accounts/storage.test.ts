@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { CorruptStorageError } from "opencode-multi-account-core";
 import { ACCOUNTS_FILENAME } from "../../src/shared/constants";
 import {
   deduplicateAccounts,
@@ -84,32 +85,56 @@ describe("storage", () => {
       expect(loaded.accounts[0]?.refreshToken).toBe("refresh-1");
     });
 
-    test("returns null and creates backup for corrupt JSON", async () => {
-      await fs.writeFile(getStoragePath(), "{ this-is-not-valid-json", "utf-8");
+    test("fails closed on corrupt JSON: typed error, backup kept, original bytes untouched", async () => {
+      const corruptBytes = Buffer.from("{ this-is-not-valid-json", "utf-8");
+      await fs.writeFile(getStoragePath(), corruptBytes);
 
-      const loaded = await loadAccounts();
-      expect(loaded).toBe(null);
+      const error: unknown = await loadAccounts().then(
+        () => null,
+        (rejected: unknown) => rejected,
+      );
+      expect(error).toBeInstanceOf(CorruptStorageError);
+      if (!(error instanceof CorruptStorageError)) {
+        throw new Error("Expected CorruptStorageError");
+      }
+      expect(error.reason).toBe("parse");
+      expect(error.path).toBe(getStoragePath());
+
+      const original = await fs.readFile(getStoragePath());
+      expect(original.equals(corruptBytes)).toBe(true);
 
       const files = await fs.readdir(getTestDir());
       const backups = files.filter(
         (name) => name.startsWith(`${ACCOUNTS_FILENAME}.corrupt.`) && name.endsWith(".bak"),
       );
-
       expect(backups.length).toBe(1);
+
+      const backup = await fs.readFile(join(getTestDir(), backups[0]!));
+      expect(backup.equals(corruptBytes)).toBe(true);
     });
 
-    test("returns null and creates backup for invalid schema", async () => {
+    test("fails closed on invalid schema: typed error, backup kept, original bytes untouched", async () => {
       const invalidStorage = { version: 2, accounts: [] };
-      await fs.writeFile(getStoragePath(), `${JSON.stringify(invalidStorage, null, 2)}\n`, "utf-8");
+      const invalidBytes = Buffer.from(`${JSON.stringify(invalidStorage, null, 2)}\n`, "utf-8");
+      await fs.writeFile(getStoragePath(), invalidBytes);
 
-      const loaded = await loadAccounts();
-      expect(loaded).toBe(null);
+      const error: unknown = await loadAccounts().then(
+        () => null,
+        (rejected: unknown) => rejected,
+      );
+      expect(error).toBeInstanceOf(CorruptStorageError);
+      if (!(error instanceof CorruptStorageError)) {
+        throw new Error("Expected CorruptStorageError");
+      }
+      expect(error.reason).toBe("schema");
+
+      const original = await fs.readFile(getStoragePath());
+      expect(original.equals(invalidBytes)).toBe(true);
 
       const files = await fs.readdir(getTestDir());
       const backups = files.filter(
         (name) => name.startsWith(`${ACCOUNTS_FILENAME}.corrupt.`) && name.endsWith(".bak"),
       );
-
       expect(backups.length).toBe(1);
     });
   });
