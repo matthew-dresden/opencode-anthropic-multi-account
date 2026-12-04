@@ -1,5 +1,13 @@
 # opencode-multi-account-core
 
+## 0.3.36
+
+### Patch Changes
+
+- [`0ca7d81`](https://github.com/other-yuka/kyoli-gam/commit/0ca7d81b76dd3ef8aebc8b85ce171b71cd7592ec) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: a corrupt accounts store fails closed and never destroys stored credentials
+  
+  The account store previously replaced a corrupt or unreadable accounts file with empty storage and wrote it back — destroying all stored credentials on disk. The store now fails closed with a typed CorruptStorageError (naming the file, the reason class, and the remediation) on every load and save path; no path overwrites a corrupt file with empty storage. The optional backupOnCorrupt flag preserves the corrupt bytes in a sidecar .corrupt.timestamp.bak (at the store's owner-only mode, retained to a bounded set) before the typed failure. The clear()/delete-all path read-first guards so a corrupt file refuses even there.
+
 ## 0.3.34
 
 ## 0.3.33
