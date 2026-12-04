@@ -205,6 +205,7 @@ export function createExecutorForProvider(
     const maxRetries = Math.max(MIN_MAX_RETRIES, manager.getAccountCount() * RETRIES_PER_ACCOUNT);
     let previousAccountUuid: string | undefined;
     let lastStartupFailure: Response | undefined;
+    let networkErrorCount = 0;
     const startupFailureAccounts = new Set<string>();
     const stickyKey = extractStickyKey(input, init);
     const createFetchArguments = responseSupervisor
@@ -233,6 +234,11 @@ export function createExecutorForProvider(
           if (await handleRuntimeFetchFailure(manager, runtimeFactory, client, account, error)) {
             return null;
           }
+          // Fail loud (B-W7-29): the server-retry network error is never
+          // invisible either.
+          console.error(
+            `[multi-account-core] ${getAccountLabel(account)} network error during server-retry; switching accounts: ${error instanceof Error ? error.message : String(error)}`,
+          );
           void showToast(client, `${getAccountLabel(account)} network error — switching`, "warning");
           return null;
         }
@@ -367,6 +373,12 @@ export function createExecutorForProvider(
         if (await handleRuntimeFetchFailure(manager, runtimeFactory, client, account, error)) {
           continue;
         }
+        // Fail loud (B-W7-29): a network error is never invisible - the TUI
+        // toast respects quiet_mode, the error channel does not.
+        networkErrorCount += 1;
+        console.error(
+          `[multi-account-core] ${getAccountLabel(account)} network error after ${networkErrorCount} network failure(s); switching accounts: ${error instanceof Error ? error.message : String(error)}`,
+        );
         void showToast(client, `${getAccountLabel(account)} network error — switching`, "warning");
         continue;
       }
@@ -388,8 +400,14 @@ export function createExecutorForProvider(
     }
 
     if (lastStartupFailure) return lastStartupFailure;
+    // Fail honest (B-W7-29): the exhausted message names the observed
+    // causes - network failures are not "auth errors, rate limits, or
+    // token issues".
+    const causeSummary = networkErrorCount > 0
+      ? `Observed causes include ${networkErrorCount} network error(s) (the rest were auth, rate-limit, or token rejections).`
+      : "All attempts failed due to auth errors, rate limits, or token issues.";
     throw new Error(
-      `Exhausted ${maxRetries} retries across all accounts. All attempts failed due to auth errors, rate limits, or token issues.`,
+      `Exhausted ${maxRetries} retries across all accounts. ${causeSummary}`,
     );
   }
 
