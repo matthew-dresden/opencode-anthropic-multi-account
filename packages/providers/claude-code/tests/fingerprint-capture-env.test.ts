@@ -253,7 +253,13 @@ process.exit(safe ? 0 : 9);
     }
 
     try {
-      expect(await captureLiveTemplateAsync(2_000)).toBeNull();
+      // B-W7-08 migration: the probe claude exits cleanly without reaching
+      // the capture server, which now fails typed instead of resolving null;
+      // the row's intent - the capture child env is SAFE for capture - is
+      // unchanged, asserted through the probe payload below.
+      await expect(captureLiveTemplateAsync(2_000)).rejects.toThrow(
+        /exited cleanly without reaching the capture server/,
+      );
       const probe = JSON.parse(await readFile(probePath, "utf8")) as {
         safe: boolean;
         effectiveEnv: Record<string, string>;

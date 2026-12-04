@@ -363,7 +363,12 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
     },
   });
 
-  await lifecycle.load({ type: "api" }).catch(() => {});
+  // Fail typed (B-W7-07): a lifecycle load failure (unreadable or corrupt
+  // store, manager construction failure, refresh-queue failure) propagates
+  // out of the plugin function, so OpenCode surfaces the plugin load
+  // failure loudly. The hooks below must never register over an
+  // uninitialized lifecycle; swallowing here would run them uninitialized.
+  await lifecycle.load({ type: "api" });
 
   const hooks = {
     "chat.params": async (
