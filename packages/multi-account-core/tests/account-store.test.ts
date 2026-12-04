@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { AccountStore } from "../src/account-store";
 import { ACCOUNTS_FILENAME, setAccountsFilename } from "../src/constants";
+import { CorruptStorageError } from "../src/storage";
 import type { StoredAccount, TokenRefreshResult } from "../src/types";
 import { setupTestEnv } from "./helpers";
 
@@ -161,5 +162,123 @@ describe("core/account-store", () => {
     expect(loaded.accounts).toHaveLength(1);
     expect(loaded.accounts[0]?.uuid).toBe("a5");
     expect(loaded.activeAccountUuid).toBe("a5");
+  });
+
+  describe("corrupt store fail-closed (B-W7-04)", () => {
+    async function readStoreBytes(): Promise<Buffer> {
+      return await fs.readFile(storagePath);
+    }
+
+    test("load fails closed on a corrupt file and never rewrites it", async () => {
+      const corruptBytes = Buffer.from("{ this-is-not-valid-json", "utf-8");
+      await fs.writeFile(storagePath, corruptBytes);
+
+      const store = new AccountStore();
+      const error: unknown = await store.load().then(
+        () => null,
+        (rejected: unknown) => rejected,
+      );
+
+      expect(error).toBeInstanceOf(CorruptStorageError);
+      if (!(error instanceof CorruptStorageError)) {
+        throw new Error("Expected CorruptStorageError");
+      }
+      expect(error.reason).toBe("parse");
+      expect(error.path).toBe(storagePath);
+      expect(error.message).toContain("restore from backup or repair the file");
+      expect(error.message).toContain("never overwrites a corrupt file with empty storage");
+
+      const after = await readStoreBytes();
+      expect(after.equals(corruptBytes)).toBe(true);
+    });
+
+    test("load fails closed on an unreadable file and leaves it untouched", async () => {
+      const originalBytes = Buffer.from(
+        `${JSON.stringify({ version: 1, accounts: [] }, null, 2)}\n`,
+        "utf-8",
+      );
+      await fs.writeFile(storagePath, originalBytes, { mode: 0o600 });
+      await fs.chmod(storagePath, 0o000);
+
+      const store = new AccountStore();
+      const error: unknown = await store.load().then(
+        () => null,
+        (rejected: unknown) => rejected,
+      );
+
+      await fs.chmod(storagePath, 0o600);
+      expect(error).toBeInstanceOf(CorruptStorageError);
+      if (!(error instanceof CorruptStorageError)) {
+        throw new Error("Expected CorruptStorageError");
+      }
+      expect(error.reason).toBe("unreadable");
+      expect(error.path).toBe(storagePath);
+
+      const after = await readStoreBytes();
+      expect(after.equals(originalBytes)).toBe(true);
+    });
+
+    test("the save path refuses to write over a file the store failed to read", async () => {
+      const corruptBytes = Buffer.from("{ this-is-not-valid-json", "utf-8");
+      await fs.writeFile(storagePath, corruptBytes);
+
+      const store = new AccountStore();
+
+      await expect(store.mutateStorage(() => {})).rejects.toBeInstanceOf(CorruptStorageError);
+      await expect(store.mutateStorage(() => {})).rejects.toThrow(
+        /restore from backup or repair the file before writing/,
+      );
+      await expect(store.addAccount(createAccount("guard"))).rejects.toBeInstanceOf(CorruptStorageError);
+      await expect(store.mutateAccount("guard", () => {})).rejects.toBeInstanceOf(CorruptStorageError);
+      await expect(store.mutateStorageIfCredentialsMatch(
+        "guard",
+        {
+          refreshToken: "refresh-guard",
+        },
+        () => {},
+      )).rejects.toBeInstanceOf(CorruptStorageError);
+      await expect(store.removeAccount("guard")).rejects.toBeInstanceOf(CorruptStorageError);
+      await expect(store.readCredentials("guard")).rejects.toBeInstanceOf(CorruptStorageError);
+
+      const after = await readStoreBytes();
+      expect(after.equals(corruptBytes)).toBe(true);
+    });
+
+    test("clear() also refuses to destroy a corrupt file (the read-first guard)", async () => {
+      const corruptBytes = Buffer.from("{ this-is-not-valid-json", "utf-8");
+      await fs.writeFile(storagePath, corruptBytes);
+
+      const store = new AccountStore();
+
+      await expect(store.clear()).rejects.toBeInstanceOf(CorruptStorageError);
+
+      const after = await readStoreBytes();
+      expect(after.equals(corruptBytes)).toBe(true);
+    });
+
+    test("clear() on a missing file writes empty storage (the fresh-install path)", async () => {
+      const store = new AccountStore();
+
+      await store.clear();
+
+      const after = await readStoreBytes();
+      expect(JSON.parse(after.toString("utf-8"))).toEqual({ version: 1, accounts: [] });
+    });
+
+    test("a valid file still loads unchanged", async () => {
+      const stored = {
+        version: 1 as const,
+        accounts: [createAccount("happy")],
+        activeAccountUuid: "happy",
+      };
+      const validBytes = Buffer.from(`${JSON.stringify(stored, null, 2)}\n`, "utf-8");
+      await fs.writeFile(storagePath, validBytes);
+
+      const store = new AccountStore();
+      const loaded = await store.load();
+      expect(loaded.accounts).toHaveLength(1);
+      expect(loaded.accounts[0]?.uuid).toBe("happy");
+      expect(loaded.activeAccountUuid).toBe("happy");
+    });
   });
 });

@@ -162,6 +162,11 @@ export class AccountStore {
   }
 
   async load(): Promise<AccountStorage> {
+    // Fail closed (B-W7-04): a corrupt (unparseable or schema-invalid) or
+    // unreadable accounts file throws CorruptStorageError instead of
+    // resolving to an empty store; the file on disk is never rewritten.
+    // null means only that the file does not exist yet (fresh install),
+    // which is safe to initialize as empty.
     const storage = await loadAccounts(this.storagePath);
     return storage ?? createEmptyStorage();
   }
@@ -250,7 +255,13 @@ export class AccountStore {
     fn: (storage: AccountStorage) => void,
   ): Promise<void> {
     await this.withLock(async (storagePath) => {
-      const current = await readStorageFromDisk(storagePath, false) ?? createEmptyStorage();
+      // Write-back guard (B-W7-04): readStorageFromDisk throws
+      // CorruptStorageError for a corrupt or unreadable file, so this save
+      // can never replace a file the store failed to read with empty
+      // storage. null means only that the file is missing (normally
+      // prevented by ensureStorageFileExists above), safe to initialize.
+      const read = await readStorageFromDisk(storagePath, false);
+      const current = read ?? createEmptyStorage();
       fn(current);
       await writeStorageAtomic(storagePath, current);
     });
@@ -276,7 +287,13 @@ export class AccountStore {
 
   async addAccount(account: StoredAccount): Promise<void> {
     await this.withLock(async (storagePath) => {
-      const current = await readStorageFromDisk(storagePath, false) ?? createEmptyStorage();
+      // Write-back guard (B-W7-04): readStorageFromDisk throws
+      // CorruptStorageError for a corrupt or unreadable file, so this save
+      // can never replace a file the store failed to read with empty
+      // storage. null means only that the file is missing (normally
+      // prevented by ensureStorageFileExists above), safe to initialize.
+      const read = await readStorageFromDisk(storagePath, false);
+      const current = read ?? createEmptyStorage();
       const exists = current.accounts.some(
         (a) => a.uuid === account.uuid || a.refreshToken === account.refreshToken,
       );
@@ -313,6 +330,16 @@ export class AccountStore {
 
   async clear(): Promise<void> {
     await this.withLock(async (storagePath) => {
+      // The clear path's read-first guard (B-W7-04 hardening): the
+      // explicit delete-all rewrites the store, but a CORRUPT file
+      // still refuses (the typed failure) - the clear never silently
+      // destroys unloadable bytes; the operator repairs or removes
+      // the file first.
+      const existing = await readStorageFromDisk(storagePath);
+      if (existing === null) {
+        await writeStorageAtomic(storagePath, createEmptyStorage());
+        return;
+      }
       await writeStorageAtomic(storagePath, createEmptyStorage());
     });
   }

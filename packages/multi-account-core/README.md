@@ -35,6 +35,15 @@ lives here so Plugin and Server Mode make the same pre-output retry decision.
 - Claim-file writes are serialized.
 - Accounts are only auto-disabled when another usable account remains.
 - Dead process claims are released automatically.
+- A corrupt or unreadable accounts file fails closed with a typed
+  `CorruptStorageError` (path, reason: parse/schema/unreadable,
+  remediation) — never silently empty storage. No load or save path
+  overwrites a corrupt file; `readStorageFromDisk`'s optional
+  `backupOnCorrupt` flag preserves the corrupt bytes in a sidecar
+  `.corrupt.<timestamp>.bak` (written at the store's owner-only mode,
+  retained to a bounded set) before the typed failure. Only the
+  explicit `clear()`/delete-all path rewrites the store, and it
+  read-first guards so a corrupt file refuses even there.
 
 ## Checks
 

@@ -3,8 +3,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ACCOUNTS_FILENAME } from "../src/constants";
 import {
+  CorruptStorageError,
   deduplicateAccounts,
   loadAccounts,
+  readStorageFromDisk,
 } from "../src/storage";
 import type { AccountStorage, StoredAccount } from "../src/types";
 import { setupTestEnv } from "./helpers";
@@ -89,39 +91,123 @@ describe("storage", () => {
       });
     });
 
-    test("returns null and creates backup for corrupt JSON", async () => {
-      await fs.writeFile(getStoragePath(), "{ this-is-not-valid-json", "utf-8");
+    test("fails closed on corrupt JSON: typed error, backup kept, original bytes untouched", async () => {
+      const corruptBytes = Buffer.from("{ this-is-not-valid-json", "utf-8");
+      await fs.writeFile(getStoragePath(), corruptBytes);
 
-      const loaded = await loadAccounts();
-      expect(loaded).toBe(null);
+      const error: unknown = await loadAccounts().then(
+        () => null,
+        (rejected: unknown) => rejected,
+      );
+      expect(error).toBeInstanceOf(CorruptStorageError);
+      if (!(error instanceof CorruptStorageError)) {
+        throw new Error("Expected CorruptStorageError");
+      }
+      expect(error.reason).toBe("parse");
+      expect(error.path).toBe(getStoragePath());
+      expect(error.message).toContain(getStoragePath());
 
       if (!testEnv) {
         throw new Error("Test environment is not initialized");
       }
+      const original = await fs.readFile(getStoragePath());
+      expect(original.equals(corruptBytes)).toBe(true);
+
       const files = await fs.readdir(testEnv.dir);
       const backups = files.filter(
         (name) => name.startsWith(`${ACCOUNTS_FILENAME}.corrupt.`) && name.endsWith(".bak"),
       );
-
       expect(backups.length).toBe(1);
+
+      const backup = await fs.readFile(join(testEnv.dir, backups[0]!));
+      expect(backup.equals(corruptBytes)).toBe(true);
+
+      // The backup carries the same credential-bearing bytes: the
+      // owner-only mode (the store's own posture, never 0o644).
+      const backupStat = await fs.stat(join(testEnv.dir, backups[0]!));
+      expect(backupStat.mode & 0o777).toBe(0o600);
     });
 
-    test("returns null and creates backup for invalid schema", async () => {
-      const invalidStorage = { version: 2, accounts: [] };
-      await fs.writeFile(getStoragePath(), `${JSON.stringify(invalidStorage, null, 2)}\n`, "utf-8");
+    test("the parse cause is sanitized (never a file-content snippet)", async () => {
+      const corruptBytes = Buffer.from('{ "accounts": [{ "refresh": "secret-token-material" ] }', "utf-8");
+      await fs.writeFile(getStoragePath(), corruptBytes);
 
-      const loaded = await loadAccounts();
-      expect(loaded).toBe(null);
+      const error: unknown = await loadAccounts().then(
+        () => null,
+        (rejected: unknown) => rejected,
+      );
+      expect(error).toBeInstanceOf(CorruptStorageError);
+      if (!(error instanceof CorruptStorageError)) {
+        throw new Error("Expected CorruptStorageError");
+      }
+      // The cause names the position figure only - the credential
+      // snippet V8 would embed is never surfaced.
+      const cause = error.cause instanceof Error ? error.cause.message : String(error.cause);
+      expect(cause).toMatch(/position \d+|unknown/);
+      expect(cause).not.toContain("secret-token-material");
+    });
+
+    test("fails closed on invalid schema: typed error, backup kept, original bytes untouched", async () => {
+      const invalidStorage = { version: 2, accounts: [] };
+      const invalidBytes = Buffer.from(`${JSON.stringify(invalidStorage, null, 2)}\n`, "utf-8");
+      await fs.writeFile(getStoragePath(), invalidBytes);
+
+      const error: unknown = await loadAccounts().then(
+        () => null,
+        (rejected: unknown) => rejected,
+      );
+      expect(error).toBeInstanceOf(CorruptStorageError);
+      if (!(error instanceof CorruptStorageError)) {
+        throw new Error("Expected CorruptStorageError");
+      }
+      expect(error.reason).toBe("schema");
+      expect(error.path).toBe(getStoragePath());
 
       if (!testEnv) {
         throw new Error("Test environment is not initialized");
       }
+      const original = await fs.readFile(getStoragePath());
+      expect(original.equals(invalidBytes)).toBe(true);
+
       const files = await fs.readdir(testEnv.dir);
       const backups = files.filter(
         (name) => name.startsWith(`${ACCOUNTS_FILENAME}.corrupt.`) && name.endsWith(".bak"),
       );
-
       expect(backups.length).toBe(1);
+    });
+  });
+
+  describe("readStorageFromDisk", () => {
+    test("returns null when the file does not exist", async () => {
+      const storage = await readStorageFromDisk(getStoragePath());
+      expect(storage).toBe(null);
+    });
+
+    test("defaults backupOnCorrupt to false: typed error, no backup, original bytes untouched", async () => {
+      const corruptBytes = Buffer.from("{ this-is-not-valid-json", "utf-8");
+      await fs.writeFile(getStoragePath(), corruptBytes);
+
+      const error: unknown = await readStorageFromDisk(getStoragePath()).then(
+        () => null,
+        (rejected: unknown) => rejected,
+      );
+      expect(error).toBeInstanceOf(CorruptStorageError);
+      if (!(error instanceof CorruptStorageError)) {
+        throw new Error("Expected CorruptStorageError");
+      }
+      expect(error.reason).toBe("parse");
+
+      if (!testEnv) {
+        throw new Error("Test environment is not initialized");
+      }
+      const original = await fs.readFile(getStoragePath());
+      expect(original.equals(corruptBytes)).toBe(true);
+
+      const files = await fs.readdir(testEnv.dir);
+      const backups = files.filter(
+        (name) => name.startsWith(`${ACCOUNTS_FILENAME}.corrupt.`) && name.endsWith(".bak"),
+      );
+      expect(backups.length).toBe(0);
     });
   });
 
