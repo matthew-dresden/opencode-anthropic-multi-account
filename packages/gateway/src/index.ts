@@ -732,6 +732,20 @@ async function handleAdminRequest(
   adminToken: string | undefined,
 ): Promise<Response | undefined> {
   if (!url.pathname.startsWith("/admin/")) return undefined;
+  if (!adminToken) {
+    // Fail closed (B-W7-11): an unset admin token never opened the admin
+    // API silently - the routes are disabled until the token is configured,
+    // and the response names the remediation.
+    return jsonResponse(
+      {
+        error: {
+          type: "admin_token_not_configured",
+          message: "The admin API is disabled because KYOLI_ADMIN_TOKEN is not set. Set KYOLI_ADMIN_TOKEN (or the adminToken config value) to enable the /admin/* routes.",
+        },
+      },
+      { status: 503, headers: { "content-type": "application/json" } },
+    );
+  }
   if (!isAuthorizedAdminRequest(request, adminToken)) {
     return jsonResponse(
       {
@@ -2267,7 +2281,11 @@ function readNumberParam(url: URL, name: string): number | undefined {
 }
 
 function isAuthorizedAdminRequest(request: Request, adminToken: string | undefined): boolean {
-  if (!adminToken) return true;
+  // Fail closed (B-W7-11): an unset admin token disables the admin API -
+  // nothing authorizes. The unset case is answered upstream with the typed
+  // admin_token_not_configured response; this guard only ever sees a
+  // configured token.
+  if (!adminToken) return false;
   const authorization = request.headers.get("authorization") ?? "";
   const bearerToken = authorization.startsWith("Bearer ")
     ? authorization.slice("Bearer ".length)

@@ -2661,7 +2661,7 @@ function warnIfAdminTokenMissingForPublicHost(config: Awaited<ReturnType<typeof 
   if (config.adminToken || !isPublicBindHost(config.host)) return;
 
   console.warn(
-    "Warning: KYOLI_ADMIN_TOKEN is not set while the gateway is bound to a public interface. /admin/* routes are unprotected.",
+    "Warning: KYOLI_ADMIN_TOKEN is not set while the gateway is bound to a public interface. /admin/* routes are disabled until it is set.",
   );
 }
 

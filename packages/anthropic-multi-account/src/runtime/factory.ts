@@ -207,8 +207,16 @@ function transformBodyToUpstream(
       ...maskedRequest,
       validationError,
     };
-  } catch {
-    return { body, reverseLookup: new Map(), validationError: null };
+  } catch (error) {
+    // Fail typed (B-W7-12): a transform failure (unparseable body, template
+    // load failure, mask failure) must never send the original UNTRANSFORMED
+    // body upstream - it would carry the wrong client identity, skip the
+    // tool masking, and lose the response name mapping. The caller answers
+    // with a typed internal error instead.
+    const cause = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `the outbound request transform failed; the original body is never sent upstream: ${cause}`,
+    );
   }
 }
 
@@ -471,9 +479,29 @@ export class AccountRuntimeFactory {
       void recordObservedToolNames(extractToolNamesFromRequestBody(init.body)).catch(() => {});
     }
 
-    const transformedRequest = typeof init?.body === "string"
-      ? transformBodyToUpstream(init.body, identity, sessionId, outputEffort)
-      : { body: init?.body, reverseLookup: new Map<string, string>(), validationError: null };
+    let transformedRequest: {
+      body: string | BodyInit | null | undefined;
+      reverseLookup: Map<string, string>;
+      validationError: string | null;
+    };
+    try {
+      transformedRequest = typeof init?.body === "string"
+        ? transformBodyToUpstream(init.body, identity, sessionId, outputEffort)
+        : { body: init?.body, reverseLookup: new Map<string, string>(), validationError: null };
+    } catch (error) {
+      // Fail typed (B-W7-12): the transform failure is answered as a typed
+      // internal error; the original body never reaches the upstream.
+      const message = error instanceof Error ? error.message : String(error);
+      return new Response(JSON.stringify({
+        error: {
+          message,
+          type: "internal_error",
+        },
+      }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      });
+    }
 
     if (transformedRequest.validationError) {
       return new Response(JSON.stringify({

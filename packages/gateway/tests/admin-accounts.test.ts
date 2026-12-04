@@ -3,6 +3,17 @@ import { MemoryAccountStore, MemoryRequestLogStore, StickyAccountPool } from "@k
 import { createCodexChatGPTProvider } from "@kyoli-gam/provider-codex-chatgpt";
 import { createGateway } from "../src";
 
+
+// B-W7-11 migration: the admin API is disabled without a configured token,
+// so the admin-functionality rows configure one and stamp it on every
+// admin request. The auth-guard rows below keep their own explicit tokens.
+const ADMIN_TOKEN = "test-admin";
+function adminRequest(path: string, init?: RequestInit): Request {
+  const headers = new Headers(init?.headers);
+  headers.set("authorization", `Bearer ${ADMIN_TOKEN}`);
+  return new Request(`http://127.0.0.1:2021${path}`, { ...init, headers });
+}
+
 describe("admin accounts API", () => {
   it("refreshes and returns only a runner-safe Claude credential", async () => {
     const accounts = new MemoryAccountStore();
@@ -17,8 +28,10 @@ describe("admin accounts API", () => {
     });
     let refreshCalls = 0;
     const gateway = createGateway({
+      adminToken: ADMIN_TOKEN,
       accounts,
       providers: [],
+      adminToken: ADMIN_TOKEN,
       runnerToken: "runner-secret",
       async runnerCredentialRefresh(refreshToken) {
         refreshCalls += 1;
@@ -94,6 +107,7 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts,
       providers: [],
+      adminToken: ADMIN_TOKEN,
       runnerToken: "runner-secret",
       async runnerCredentialRefresh() {
         signalRefreshStarted?.();
@@ -158,6 +172,7 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts,
       providers: [],
+      adminToken: ADMIN_TOKEN,
       runnerToken: "runner-secret",
       async runnerCredentialRefresh(refreshToken) {
         refreshCalls += 1;
@@ -228,6 +243,7 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts,
       providers: [],
+      adminToken: ADMIN_TOKEN,
       runnerToken: "runner-secret",
       async runnerCredentialRefresh() {
         throw new Error("refresh should not run");
@@ -271,6 +287,7 @@ describe("admin accounts API", () => {
     });
     const gateway = createGateway({
       accounts,
+      adminToken: ADMIN_TOKEN,
       providers: [{
         id: "codex",
         displayName: "Codex",
@@ -299,7 +316,7 @@ describe("admin accounts API", () => {
 
     try {
       const responsePromise = gateway.fetch(
-        new Request(`http://127.0.0.1:2021/admin/accounts/${account.id}/codex-reset`),
+        adminRequest(`/admin/accounts/${account.id}/codex-reset`),
       );
       await refreshStarted;
       await accounts.update(account.id, {
@@ -355,7 +372,7 @@ describe("admin accounts API", () => {
         });
       },
     });
-    const gateway = createGateway({ accounts, providers: [provider] });
+    const gateway = createGateway({ accounts, providers: [provider], adminToken: ADMIN_TOKEN });
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (_input, init) => {
       const headers = new Headers(init?.headers);
@@ -366,7 +383,7 @@ describe("admin accounts API", () => {
 
     try {
       const response = await gateway.fetch(
-        new Request(`http://127.0.0.1:2021/admin/accounts/${account.id}/codex-reset`),
+        adminRequest(`/admin/accounts/${account.id}/codex-reset`),
       );
 
       expect(response.status).toBe(200);
@@ -417,6 +434,7 @@ describe("admin accounts API", () => {
     });
     const gateway = createGateway({
       accounts,
+      adminToken: ADMIN_TOKEN,
       providers: [{
         id: "codex",
         displayName: "Codex",
@@ -487,7 +505,7 @@ describe("admin accounts API", () => {
 
     try {
       const responsePromise = gateway.fetch(
-        new Request(`http://127.0.0.1:2021/admin/accounts/${account.id}/codex-reset`, {
+        adminRequest(`/admin/accounts/${account.id}/codex-reset`, {
           method: "POST",
         }),
       );
@@ -555,7 +573,7 @@ describe("admin accounts API", () => {
     expect(authorized.status).toBe(200);
 
     const headerAuthorized = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/accounts", {
+      adminRequest("/admin/accounts", {
         headers: { "x-kyoli-admin-token": "admin-secret" },
       }),
     );
@@ -566,10 +584,11 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts: new MemoryAccountStore(),
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const createResponse = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/accounts", {
+      adminRequest("/admin/accounts", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -592,14 +611,14 @@ describe("admin accounts API", () => {
     expect(created.credentialKeys).toEqual(["refreshToken"]);
 
     const listResponse = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/accounts"),
+      adminRequest("/admin/accounts"),
     );
     const listed = (await listResponse.json()) as { data: unknown[] };
     expect(listResponse.status).toBe(200);
     expect(listed.data).toHaveLength(1);
 
     const patchResponse = await gateway.fetch(
-      new Request(`http://127.0.0.1:2021/admin/accounts/${created.id}`, {
+      adminRequest(`/admin/accounts/${created.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ enabled: false }),
@@ -610,7 +629,7 @@ describe("admin accounts API", () => {
     expect(patched.enabled).toBe(false);
 
     const deleteResponse = await gateway.fetch(
-      new Request(`http://127.0.0.1:2021/admin/accounts/${created.id}`, {
+      adminRequest(`/admin/accounts/${created.id}`, {
         method: "DELETE",
       }),
     );
@@ -621,10 +640,11 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts: new MemoryAccountStore(),
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const response = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/accounts", {
+      adminRequest("/admin/accounts", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -641,10 +661,11 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts: new MemoryAccountStore(),
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const response = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/accounts", {
+      adminRequest("/admin/accounts", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -661,10 +682,11 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts: new MemoryAccountStore(),
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const response = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/accounts", {
+      adminRequest("/admin/accounts", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -714,10 +736,11 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts,
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const response = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/accounts/status?provider=codex"),
+      adminRequest("/admin/accounts/status?provider=codex"),
     );
     const body = (await response.json()) as {
       object: string;
@@ -798,6 +821,7 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts,
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
@@ -840,10 +864,11 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts,
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const response = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/accounts/reset-expired?provider=codex", {
+      adminRequest("/admin/accounts/reset-expired?provider=codex", {
         method: "POST",
       }),
     );
@@ -877,10 +902,11 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts,
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const pauseResponse = await gateway.fetch(
-      new Request(`http://127.0.0.1:2021/admin/accounts/${account.id}/pause`, {
+      adminRequest(`/admin/accounts/${account.id}/pause`, {
         method: "POST",
       }),
     );
@@ -889,7 +915,7 @@ describe("admin accounts API", () => {
     expect(paused.enabled).toBe(false);
 
     const reactivateResponse = await gateway.fetch(
-      new Request(`http://127.0.0.1:2021/admin/accounts/${account.id}/reactivate`, {
+      adminRequest(`/admin/accounts/${account.id}/reactivate`, {
         method: "POST",
       }),
     );
@@ -928,10 +954,11 @@ describe("admin accounts API", () => {
       accounts,
       stickySessions,
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const listResponse = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/sticky-sessions?provider=codex"),
+      adminRequest("/admin/sticky-sessions?provider=codex"),
     );
     const listed = (await listResponse.json()) as {
       data: Array<{ key: string; accountId: string }>;
@@ -948,7 +975,7 @@ describe("admin accounts API", () => {
     );
 
     const deleteResponse = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/sticky-sessions/delete", {
+      adminRequest("/admin/sticky-sessions/delete", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ key: "codex:oauth:session-a" }),
@@ -958,7 +985,7 @@ describe("admin accounts API", () => {
     expect(stickySessions.listStickySessions()).toHaveLength(1);
 
     const clearResponse = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/sticky-sessions/clear", {
+      adminRequest("/admin/sticky-sessions/clear", {
         method: "POST",
       }),
     );
@@ -981,10 +1008,11 @@ describe("admin accounts API", () => {
       accounts,
       stickySessions,
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const response = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/sticky-sessions/purge", {
+      adminRequest("/admin/sticky-sessions/purge", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ maxAgeSeconds: 0 }),
@@ -1029,10 +1057,11 @@ describe("admin accounts API", () => {
       accounts: new MemoryAccountStore(),
       stickySessions,
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const response = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/sticky-sessions?staleOnly=true"),
+      adminRequest("/admin/sticky-sessions?staleOnly=true"),
     );
     const body = (await response.json()) as {
       data: Array<{ kind: string; isStale: boolean; expiresAt: string | null }>;
@@ -1090,10 +1119,11 @@ describe("admin accounts API", () => {
       accounts: new MemoryAccountStore(),
       requestLogs,
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const listResponse = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/request-logs?provider=codex&status=200"),
+      adminRequest("/admin/request-logs?provider=codex&status=200"),
     );
     const listed = (await listResponse.json()) as {
       data: Array<{ accountId: string; status: number }>;
@@ -1108,7 +1138,7 @@ describe("admin accounts API", () => {
     ]));
 
     const groupedResponse = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/request-logs?provider=codex&grouped=true"),
+      adminRequest("/admin/request-logs?provider=codex&grouped=true"),
     );
     const grouped = (await groupedResponse.json()) as {
       object: string;
@@ -1133,7 +1163,7 @@ describe("admin accounts API", () => {
     ]));
 
     const clearResponse = await gateway.fetch(
-      new Request("http://127.0.0.1:2021/admin/request-logs/clear", {
+      adminRequest("/admin/request-logs/clear", {
         method: "POST",
       }),
     );
@@ -1158,10 +1188,11 @@ describe("admin accounts API", () => {
     const gateway = createGateway({
       accounts,
       providers: [],
+      adminToken: ADMIN_TOKEN,
     });
 
     const response = await gateway.fetch(
-      new Request(`http://127.0.0.1:2021/admin/accounts/${account.id}/reset`, {
+      adminRequest(`/admin/accounts/${account.id}/reset`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ enable: true }),

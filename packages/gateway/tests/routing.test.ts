@@ -77,14 +77,20 @@ describe("gateway routing", () => {
 
   it("does not route admin or api paths through the dashboard fallback", async () => {
     const dashboardAssetsDir = await createDashboardFixture();
+    // B-W7-11 migration: the admin API is disabled without a configured
+    // token; this row authorizes so it still asserts the routing shape
+    // (a nonexistent admin path is a 404, never the dashboard fallback).
     const gateway = createGateway({
       dashboardAssetsDir,
       accounts: new MemoryAccountStore(),
       providers: [],
+      adminToken: "test-admin",
     });
 
     try {
-      const admin = await gateway.fetch(new Request("http://127.0.0.1:2021/admin/missing"));
+      const admin = await gateway.fetch(new Request("http://127.0.0.1:2021/admin/missing", {
+        headers: { authorization: "Bearer test-admin" },
+      }));
       const api = await gateway.fetch(new Request("http://127.0.0.1:2021/v1/not-dashboard"));
 
       expect(admin.status).toBe(404);
