@@ -218,14 +218,29 @@ function shouldImportClaude(provider: OpenCodeImportProvider): boolean {
 }
 
 async function readOpenCodeAccounts(path: string): Promise<OpenCodeStoredAccount[]> {
+  let raw: string;
   try {
-    const parsed = JSON.parse(await readFile(path, "utf-8")) as OpenCodeStorage;
-    return Array.isArray(parsed.accounts)
-      ? (parsed.accounts.filter(isRecord) as OpenCodeStoredAccount[])
-      : [];
-  } catch {
-    return [];
+    raw = await readFile(path, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new Error(
+      `The OpenCode account source ${path} is unreadable (${(error as Error).message}); the import refuses to report zero accounts over an unreadable source`,
+    );
   }
+  let parsed: OpenCodeStorage;
+  try {
+    parsed = JSON.parse(raw) as OpenCodeStorage;
+  } catch (error) {
+    throw new Error(
+      `The OpenCode account source ${path} is not valid JSON (${(error as Error).message}); the import refuses to report zero accounts over a malformed source`,
+    );
+  }
+  if (!Array.isArray(parsed.accounts)) {
+    throw new Error(
+      `The OpenCode account source ${path} does not carry an accounts array; the import refuses to report zero accounts over a malformed shape`,
+    );
+  }
+  return parsed.accounts.filter(isRecord) as OpenCodeStoredAccount[];
 }
 
 function normalizeOpenCodeAccount(account: OpenCodeStoredAccount): {

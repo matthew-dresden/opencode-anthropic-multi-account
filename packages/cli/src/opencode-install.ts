@@ -4,7 +4,7 @@ import { ModelRegistry } from "@kyoli-gam/core";
 import { createClaudeCodeProvider } from "@kyoli-gam/provider-claude-code";
 import { createCodexChatGPTProvider } from "@kyoli-gam/provider-codex-chatgpt";
 import { spawn } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CliConfig } from "./config";
@@ -212,6 +212,15 @@ export async function restoreOpenCode(
   const backupPath = options.backupPath
     ? expandPath(options.backupPath)
     : await findLatestBackupPath(configPath);
+  if (options.backupPath && backupPath) {
+    try {
+      await stat(backupPath);
+    } catch {
+      throw new Error(
+        `The explicit backup ${backupPath} does not exist; remediation=pass an existing --backup <path> or omit it to restore the latest backup`,
+      );
+    }
+  }
   const authPath = resolveOpenCodeAuthPath(options);
   const authBackupPath = options.backupPath ? undefined : await findLatestBackupPath(authPath);
 
@@ -760,8 +769,11 @@ async function findLatestBackupPath(configPath: string): Promise<string | undefi
   let names: string[];
   try {
     names = await readdir(dir);
-  } catch {
-    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(
+      `The backup directory ${dir} is unreadable (${(error as Error).message}); the restore refuses to report "no backup found" over an unreadable directory`,
+    );
   }
   const prefix = `${base}.bak-`;
   const backups = names
