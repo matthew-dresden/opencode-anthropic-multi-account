@@ -59,6 +59,17 @@ function codexResponsesRequest(sessionKey: string) {
   };
 }
 
+function codexCompletedStreamResponse(id: string): Response {
+  return new Response(
+    [
+      "event: response.completed",
+      `data: ${JSON.stringify({ type: "response.completed", response: { id, status: "completed" } })}`,
+      "",
+    ].join("\n"),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
 describe("createCodexChatGPTProvider", () => {
   it("refreshes OAuth tokens with the codex-lb JSON scope contract", async () => {
     const originalFetch = globalThis.fetch;
@@ -132,9 +143,7 @@ describe("createCodexChatGPTProvider", () => {
     const provider = createCodexChatGPTProvider({
       accounts,
       tokenRefresh,
-      fetch: async () => new Response(JSON.stringify({ id: "resp_test" }), {
-        headers: { "content-type": "application/json" },
-      }),
+      fetch: async () => codexCompletedStreamResponse("resp_test"),
     });
 
     const first = provider.handleRequest(codexResponsesRequest("session-first"));
@@ -175,9 +184,7 @@ describe("createCodexChatGPTProvider", () => {
     const provider = createCodexChatGPTProvider({
       accounts,
       tokenRefresh,
-      fetch: async () => new Response(JSON.stringify({ id: "resp_test" }), {
-        headers: { "content-type": "application/json" },
-      }),
+      fetch: async () => codexCompletedStreamResponse("resp_test"),
     });
 
     const first = provider.handleRequest(codexResponsesRequest("same-account-first"));
@@ -228,9 +235,7 @@ describe("createCodexChatGPTProvider", () => {
       accounts,
       tokenRefresh,
       maxAccountAttempts: 1,
-      fetch: async () => new Response(JSON.stringify({ id: "resp_test" }), {
-        headers: { "content-type": "application/json" },
-      }),
+      fetch: async () => codexCompletedStreamResponse("resp_test"),
     });
 
     const failed = [
@@ -1306,10 +1311,7 @@ describe("createCodexChatGPTProvider", () => {
         upstreamOriginator = headers.get("originator") ?? "";
         upstreamUserAgent = headers.get("user-agent") ?? "";
 
-        return new Response(JSON.stringify({ id: "resp_test" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_test");
       },
     });
 
@@ -1368,10 +1370,7 @@ describe("createCodexChatGPTProvider", () => {
       accounts: new StickyAccountPool(store),
       fetch: async (_input, init) => {
         upstreamHeaders = new Headers(init?.headers);
-        return new Response(JSON.stringify({ id: "resp_test" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_test");
       },
     });
 
@@ -1429,10 +1428,7 @@ describe("createCodexChatGPTProvider", () => {
       accounts: new StickyAccountPool(store),
       fetch: async (_input, init) => {
         upstreamHeaders = new Headers(init?.headers);
-        return new Response(JSON.stringify({ id: "resp_test" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_test");
       },
     });
 
@@ -1482,10 +1478,7 @@ describe("createCodexChatGPTProvider", () => {
       accounts: new StickyAccountPool(store),
       fetch: async (_input, init) => {
         upstreamBody = JSON.parse(String(init?.body));
-        return new Response(JSON.stringify({ id: "resp_test" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_test");
       },
     });
 
@@ -1605,10 +1598,7 @@ describe("createCodexChatGPTProvider", () => {
       accounts: new StickyAccountPool(store),
       fetch: async (_input, init) => {
         upstreamBodies.push(JSON.parse(String(init?.body)));
-        return new Response(JSON.stringify({ id: "resp_test" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_test");
       },
     });
 
@@ -1666,10 +1656,7 @@ describe("createCodexChatGPTProvider", () => {
       accounts: new StickyAccountPool(store),
       fetch: async (_input, init) => {
         upstreamBody = JSON.parse(String(init?.body));
-        return new Response(JSON.stringify({ id: "resp_test" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_test");
       },
     });
 
@@ -2342,10 +2329,7 @@ describe("createCodexChatGPTProvider", () => {
       accounts: new StickyAccountPool(store),
       fetch: async (_input, init) => {
         upstreamBody = JSON.parse(String(init?.body));
-        return new Response(JSON.stringify({ id: "resp_test" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_test");
       },
     });
 
@@ -3501,10 +3485,7 @@ describe("createCodexChatGPTProvider", () => {
       },
       fetch: async (_input, init) => {
         upstreamAuth = new Headers(init?.headers).get("authorization") ?? "";
-        return new Response(JSON.stringify({ id: "resp_test" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_test");
       },
     });
 
@@ -3560,10 +3541,7 @@ describe("createCodexChatGPTProvider", () => {
       },
       fetch: async (_input, init) => {
         upstreamAuths.push(new Headers(init?.headers).get("authorization") ?? "");
-        return new Response(JSON.stringify({ id: "resp_second" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_second");
       },
     });
 
@@ -3626,10 +3604,7 @@ describe("createCodexChatGPTProvider", () => {
           });
         }
 
-        return new Response(JSON.stringify({ id: "resp_second" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_second");
       },
     });
 
@@ -3690,10 +3665,7 @@ describe("createCodexChatGPTProvider", () => {
           });
         }
 
-        return new Response(JSON.stringify({ id: "resp_second" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_second");
       },
     });
 
@@ -3749,10 +3721,7 @@ describe("createCodexChatGPTProvider", () => {
           });
         }
 
-        return new Response(JSON.stringify({ id: "resp_second" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return codexCompletedStreamResponse("resp_second");
       },
     });
 
@@ -4036,8 +4005,11 @@ describe("createCodexChatGPTProvider", () => {
       onTrace: (event) => trace.push(event),
       fetch: async (_input, init) => {
         const authorization = new Headers(init?.headers).get("authorization") ?? "";
-        return new Response(JSON.stringify({ id: "resp_test" }), {
-          status: authorization === "Bearer first-access" ? 429 : 200,
+        if (authorization !== "Bearer first-access") {
+          return codexCompletedStreamResponse("resp_test");
+        }
+        return new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+          status: 429,
           headers: {
             "content-type": "application/json",
             "retry-after": "60",
@@ -4441,6 +4413,278 @@ describe("createCodexChatGPTProvider", () => {
       },
     ]);
     expect(frames.at(-1)).toBe("[DONE]");
+  });
+
+  it("fails a streaming chat completion when the Codex stream dies without [DONE] and without content", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () =>
+        new Response(
+          [
+            "event: response.created",
+            'data: {"type":"response.created"}',
+            "",
+          ].join("\n"),
+          {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          },
+        ),
+    });
+
+    const response = await provider.handleRequest({
+      request: new Request("http://127.0.0.1:2021/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "codex/gpt-5.3-codex",
+          messages: [{ role: "user", content: "hello" }],
+          stream: true,
+        }),
+      }),
+      route: "/v1/chat/completions",
+      sessionKey: "session-a",
+      body: {
+        model: "codex/gpt-5.3-codex",
+        messages: [{ role: "user", content: "hello" }],
+        stream: true,
+      },
+      model: "codex/gpt-5.3-codex",
+    });
+
+    const frames = parseSseData(await response.text());
+    const parsed = frames.slice(0, -1).map((frame) => JSON.parse(frame));
+    expect(frames.at(-1)).toBe("[DONE]");
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      object: "chat.completion.chunk",
+      choices: [{ delta: { role: "assistant" }, finish_reason: null }],
+    });
+    expect(parsed[1]).toMatchObject({
+      error: {
+        type: "upstream_stream_died",
+        code: "upstream_stream_died",
+        message:
+          "Codex upstream ended the stream without a completion event and without emitting any content.",
+      },
+    });
+    expect(parsed[1]).not.toHaveProperty("choices");
+  });
+
+  it("terminates a truncated Codex stream with an error frame after delivering the partial content", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () =>
+        new Response(
+          [
+            "event: response.output_text.delta",
+            'data: {"type":"response.output_text.delta","delta":"partial"}',
+            "",
+          ].join("\n"),
+          {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          },
+        ),
+    });
+
+    const response = await provider.handleRequest({
+      request: new Request("http://127.0.0.1:2021/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "codex/gpt-5.3-codex",
+          messages: [{ role: "user", content: "hello" }],
+          stream: true,
+        }),
+      }),
+      route: "/v1/chat/completions",
+      sessionKey: "session-a",
+      body: {
+        model: "codex/gpt-5.3-codex",
+        messages: [{ role: "user", content: "hello" }],
+        stream: true,
+      },
+      model: "codex/gpt-5.3-codex",
+    });
+
+    const frames = parseSseData(await response.text());
+    const parsed = frames.slice(0, -1).map((frame) => JSON.parse(frame));
+    expect(frames.at(-1)).toBe("[DONE]");
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0]).toMatchObject({
+      choices: [{ delta: { role: "assistant" }, finish_reason: null }],
+    });
+    expect(parsed[1]).toMatchObject({
+      choices: [{ delta: { content: "partial" }, finish_reason: null }],
+    });
+    expect(parsed[2]).toMatchObject({
+      error: {
+        type: "upstream_stream_truncated",
+        code: "upstream_stream_truncated",
+        message:
+          "Codex upstream ended the stream mid-response without a completion event; the delivered content may be incomplete.",
+      },
+    });
+    expect(parsed[2]).not.toHaveProperty("choices");
+  });
+
+  it("fails a non-streaming chat completion when the Codex stream is empty", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () =>
+        new Response("", {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
+    });
+    const body = {
+      model: "codex/gpt-5.3-codex",
+      messages: [{ role: "user", content: "hello" }],
+    };
+
+    const response = await provider.handleRequest({
+      request: new Request("http://127.0.0.1:2021/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      route: "/v1/chat/completions",
+      sessionKey: "session-a",
+      body,
+      model: "codex/gpt-5.3-codex",
+    });
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        type: "upstream_stream_unparseable",
+        code: "upstream_stream_unparseable",
+        message:
+          "Codex upstream returned an empty or unparseable stream; no Responses events were readable.",
+      },
+    });
+  });
+
+  it("fails a non-streaming Responses request when the Codex body is non-SSE and unparseable", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () =>
+        new Response("<html><body>502 Bad Gateway</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
+    });
+
+    const response = await provider.handleRequest(codexResponsesRequest("session-a"));
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        type: "upstream_stream_unparseable",
+        code: "upstream_stream_unparseable",
+        message:
+          "Codex upstream returned an empty or unparseable stream; no Responses events were readable.",
+      },
+    });
+  });
+
+  it("returns a completed empty response when the Codex stream has valid frames but no output", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () =>
+        new Response(
+          [
+            "event: response.created",
+            'data: {"type":"response.created"}',
+            "",
+            "data: [DONE]",
+            "",
+          ].join("\n"),
+          {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          },
+        ),
+    });
+    const body = {
+      model: "codex/gpt-5.3-codex",
+      messages: [{ role: "user", content: "hello" }],
+    };
+
+    const response = await provider.handleRequest({
+      request: new Request("http://127.0.0.1:2021/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      route: "/v1/chat/completions",
+      sessionKey: "session-a",
+      body,
+      model: "codex/gpt-5.3-codex",
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      object: "chat.completion",
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: "" },
+          finish_reason: "stop",
+        },
+      ],
+    });
   });
 
   it("streams chat tool calls through Codex Responses function-call events", async () => {

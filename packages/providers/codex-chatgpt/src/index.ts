@@ -2575,6 +2575,7 @@ function convertResponsesStreamToChatCompletions(
   const state = createChatToolCallState();
   let buffer = "";
   let done = false;
+  let sawStreamOutput = false;
 
   const stream = upstream.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     start(controller) {
@@ -2598,6 +2599,7 @@ function convertResponsesStreamToChatCompletions(
             }
             continue;
           }
+          if (chatChunkCarriesContent(output)) sawStreamOutput = true;
           controller.enqueue(encodeSseData(output));
         }
       });
@@ -2612,18 +2614,13 @@ function convertResponsesStreamToChatCompletions(
             }
             continue;
           }
+          if (chatChunkCarriesContent(output)) sawStreamOutput = true;
           controller.enqueue(encodeSseData(output));
         }
       }
       if (!done) {
-        controller.enqueue(encodeSseData(createChatCompletionChunk({
-          id,
-          created,
-          model,
-          delta: {},
-          finishReason: "stop",
-          includeUsage,
-        })));
+        const failure = createCodexStreamDiedFailure({ deliveredOutput: sawStreamOutput });
+        controller.enqueue(encodeSseData(createChatCompletionError(failure)));
         controller.enqueue(encodeSseData("[DONE]"));
       }
     },
@@ -2653,11 +2650,15 @@ async function convertResponsesStreamToResponsePayload(
   const outputItems = new Map<number, Record<string, unknown>>();
   let finalResponse: Record<string, unknown> | undefined;
   let status = "completed";
+  let sawValidFrame = false;
 
   for (const frame of splitSseFrames(responseText)) {
     const event = readSseEvent(frame);
     const data = readSseData(frame);
-    if (!data || data === "[DONE]") continue;
+    if (!data || data === "[DONE]") {
+      if (data === "[DONE]") sawValidFrame = true;
+      continue;
+    }
 
     let payload: Record<string, unknown> | undefined;
     try {
@@ -2666,6 +2667,7 @@ async function convertResponsesStreamToResponsePayload(
       continue;
     }
     if (!payload) continue;
+    sawValidFrame = true;
 
     const failure = classifyCodexJsonEventFailure(payload, "terminal");
     if (failure) return { ok: false, failure };
@@ -2687,6 +2689,10 @@ async function convertResponsesStreamToResponsePayload(
       status = readString(response.status) ?? status;
     }
     if (payloadType === "response.incomplete") status = "incomplete";
+  }
+
+  if (!sawValidFrame) {
+    return { ok: false, failure: createCodexUnparseableStreamFailure() };
   }
 
   const outputText = outputTextParts.join("") || (finalResponse ? extractResponsesText(finalResponse) : "");
@@ -2733,6 +2739,53 @@ function codexTerminalFailureResponse(failure: AccountFailureSignal): Response {
     status: failure.httpStatus ?? 502,
     headers,
   });
+}
+
+function createCodexStreamDiedFailure(input: { deliveredOutput: boolean }): AccountFailureSignal {
+  return input.deliveredOutput
+    ? {
+      class: "transient",
+      phase: "mid_stream",
+      code: "upstream_stream_truncated",
+      message:
+        "Codex upstream ended the stream mid-response without a completion event; the delivered content may be incomplete.",
+      httpStatus: 502,
+      retryScope: "same_account",
+    }
+    : {
+      class: "transient",
+      phase: "mid_stream",
+      code: "upstream_stream_died",
+      message:
+        "Codex upstream ended the stream without a completion event and without emitting any content.",
+      httpStatus: 502,
+      retryScope: "same_account",
+    };
+}
+
+function createCodexUnparseableStreamFailure(): AccountFailureSignal {
+  return {
+    class: "transient",
+    phase: "terminal",
+    code: "upstream_stream_unparseable",
+    message:
+      "Codex upstream returned an empty or unparseable stream; no Responses events were readable.",
+    httpStatus: 502,
+    retryScope: "same_account",
+  };
+}
+
+function chatChunkCarriesContent(chunk: Record<string, unknown>): boolean {
+  const choices = chunk.choices;
+  if (!Array.isArray(choices)) return false;
+  for (const choice of choices) {
+    const delta = readRecord(readRecord(choice)?.delta);
+    if (!delta) continue;
+    if (delta.content !== undefined || delta.refusal !== undefined || delta.tool_calls !== undefined) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function splitSseFrames(value: string): string[] {
