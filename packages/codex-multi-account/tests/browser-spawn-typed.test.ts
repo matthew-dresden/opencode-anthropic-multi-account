@@ -9,16 +9,20 @@ describe("B-W7-30: a browser-spawn failure surfaces loud with the manual-open re
   test("a failed browser spawn logs the command, the cause, and the OAuth URL", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    // xdg-open does not exist on this macOS host - the spawn fails through
-    // the exact production path (the real execFile).
+    // An empty PATH makes the platform command unresolvable on any host -
+    // the spawn fails through the exact production path (the real execFile).
     const originalPlatform = process.platform;
+    const originalPath = process.env.PATH;
     Object.defineProperty(process, "platform", { value: "linux" });
+    process.env.PATH = "";
     try {
       openBrowser("https://claude.ai/oauth/authorize?test=1");
       // execFile's error callback is asynchronous; let it land.
       await new Promise<void>((resolve) => setImmediate(resolve));
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform });
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
     }
 
     expect(errorSpy).toHaveBeenCalled();
