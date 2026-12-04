@@ -184,18 +184,17 @@ export function createClaimsManager(filename: string = CLAIMS_FILENAME): ClaimsM
 
   async function writeClaim(accountId: string): Promise<void> {
     const claimsPath = getClaimsPath(filename);
-    try {
-      await withClaimsLock(claimsPath, async () => {
-        const now = Date.now();
-        const claims = await readClaimsFile(claimsPath);
-        const { cleaned } = cleanClaims(claims, now);
+    // Fail typed (B-W7-24): a failed claim write must reject - resolving
+    // as-if-held lets two processes take the same account.
+    await withClaimsLock(claimsPath, async () => {
+      const now = Date.now();
+      const claims = await readClaimsFile(claimsPath);
+      const { cleaned } = cleanClaims(claims, now);
 
-        cleaned[accountId] = { pid: process.pid, at: now };
+      cleaned[accountId] = { pid: process.pid, at: now };
 
-        await writeClaimsFile(claimsPath, cleaned);
-      });
-    } catch {
-    }
+      await writeClaimsFile(claimsPath, cleaned);
+    });
   }
 
   async function releaseClaim(accountId: string): Promise<void> {

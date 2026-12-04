@@ -140,6 +140,18 @@ export function createAccountManagerForProvider(dependencies: AccountManagerDepe
     isClaimedByOther: isClaimedByOtherProvider = isClaimedByOther,
   } = dependencies;
 
+  function surfaceBackgroundFailure(operation: string): (error: unknown) => void {
+    // Fail loud (B-W7-25/B-W7-26/B-W7-27): these writes are fire-and-forget
+    // by design (the selection path must not block on persistence), but a
+    // rejection is never silently discarded - the operator sees the
+    // operation, the cause, and the consequence.
+    return (error) => {
+      console.error(
+        `[multi-account-core] background ${operation} failed; the failure is NOT silently ignored: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    };
+  }
+
   return class AccountManager {
     private cached: ManagedAccount[] = [];
     private activeAccountUuid?: string;
@@ -408,11 +420,11 @@ export function createAccountManagerForProvider(dependencies: AccountManagerDepe
 
       if (selected?.uuid) {
         this.activeAccountUuid = selected.uuid;
-        this.store.setActiveUuid(selected.uuid).catch(() => {});
+        this.store.setActiveUuid(selected.uuid).catch(surfaceBackgroundFailure("active-account persistence"));
       }
 
       if (config.cross_process_claims && selected?.uuid) {
-        writeProviderClaim(selected.uuid).catch(() => {});
+        writeProviderClaim(selected.uuid).catch(surfaceBackgroundFailure("cross-process claim write"));
       }
 
       return selected;
@@ -754,7 +766,7 @@ export function createAccountManagerForProvider(dependencies: AccountManagerDepe
           access: account.accessToken,
           expires: account.expiresAt,
         },
-      }).catch(() => {});
+      }).catch(surfaceBackgroundFailure("opencode auth sync"));
     }
 
     private async clearOpenCodeAuthIfNoAccountsRemain(): Promise<void> {
@@ -768,7 +780,7 @@ export function createAccountManagerForProvider(dependencies: AccountManagerDepe
           path: { id: providerAuthId },
           body: getClearedOAuthBody(),
         })
-        .catch(() => {});
+        .catch(surfaceBackgroundFailure("opencode auth clear"));
     }
 
     private async removeAccountByUuid(uuid: string): Promise<void> {
@@ -924,7 +936,7 @@ export function createAccountManagerForProvider(dependencies: AccountManagerDepe
       const nextUuid = updated?.uuid ?? uuid;
       if (nextUuid !== uuid && this.activeAccountUuid === uuid) {
         this.activeAccountUuid = nextUuid;
-        this.store.setActiveUuid(nextUuid).catch(() => {});
+        this.store.setActiveUuid(nextUuid).catch(surfaceBackgroundFailure("active-account persistence"));
       }
 
       if (nextUuid !== uuid) {
