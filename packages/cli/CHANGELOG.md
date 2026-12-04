@@ -1,5 +1,22 @@
 # @kyoli-gam/cli
 
+## 0.0.114
+
+### Patch Changes
+
+- [`f7354a4`](https://github.com/other-yuka/kyoli-gam/commit/f7354a4b95bbfb0d5fb38e4311f0b186484a7618) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: config load/update and pool/chain config failures fail typed, never silently degrade (B-W7-21/B-W7-22/B-W7-23 closed)
+  
+  An unreadable, malformed, or schema-invalid plugin config silently became the defaults - quietly turning off claims, quotas, and refresh; it now fails typed naming the path and the cause (a missing file stays a legitimate fresh-install default). A one-field config update over a corrupt or unreadable file silently rewrote the whole file with only that field, destroying the rest; the update now refuses typed and leaves the file untouched. Pool/chain config parse or validation errors silently loaded as "no pools, no chains" - cascade failover off with zero indication; they now fail typed (a missing file stays legitimately empty).
+
+- [`f181f13`](https://github.com/other-yuka/kyoli-gam/commit/f181f132db5afc98379df95bf290bc361d86531e) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the claim and persistence background writes surface failures loud, never silently (B-W7-24/B-W7-25/B-W7-26/B-W7-27 closed)
+  
+  A failed cross-process claim write was swallowed inside writeClaim itself, so the write resolved as-if-held and two processes could take the same account; it now rejects typed. The manager's fire-and-forget persistence writes - the claim write, the active-account persistence, the OpenCode auth sync, and the OpenCode auth clear - discarded every rejection with catch(() => {}), so stale or expired credentials silently persisted and memory diverged from disk on failure; every rejection now surfaces loud on the error channel naming the operation and the cause (the writes stay fire-and-forget by design - selection never blocks on persistence - but a failure is never silently ignored).
+- Updated dependencies [[`f7354a4`](https://github.com/other-yuka/kyoli-gam/commit/f7354a4b95bbfb0d5fb38e4311f0b186484a7618), [`f181f13`](https://github.com/other-yuka/kyoli-gam/commit/f181f132db5afc98379df95bf290bc361d86531e)]:
+  - @kyoli-gam/core@0.0.110
+  - @kyoli-gam/gateway@0.0.111
+  - @kyoli-gam/provider-claude-code@0.0.112
+  - @kyoli-gam/provider-codex-chatgpt@0.0.110
+
 ## 0.0.113
 
 ### Patch Changes
