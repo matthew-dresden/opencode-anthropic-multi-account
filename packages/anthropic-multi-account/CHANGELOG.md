@@ -1,5 +1,19 @@
 # opencode-anthropic-multi-account
 
+## 0.3.41
+
+### Patch Changes
+
+- [`2c897e3`](https://github.com/other-yuka/kyoli-gam/commit/2c897e3fb7bf063f95af04869053053b131cf449) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the dead second transform entry point (with its silent failure path) is removed (B-W7-13 closed)
+  
+  transformRequestBodyWithLookup / transformRequestBody / extractRequestToolMaskMap were exported second entry points carrying the same swallow-the-failure path the live runtime transform had (closed in B-W7-12) - with zero production callers (verified repo-wide). The superseded wrappers are deleted outright; the request-transform test rows now compose the surviving exported mechanisms (buildUpstreamRequest + applyRequestToolMasking) directly, preserving every assertion.
+
+- [`10fc89a`](https://github.com/other-yuka/kyoli-gam/commit/10fc89a2baa953a0f2fb31d9db84f15ee7a7c8f3) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the OAuth config detection fails typed on misconfiguration and failure, never silently runs the prod fallback (B-W7-14/B-W7-15/B-W7-16 closed)
+  
+  A set-but-missing ANTHROPIC_CC_PATH silently fell through to candidate auto-detection; it now fails typed naming the variable, the path, and the remediation. An unreadable or malformed OAuth override file was conflated with an absent override and silently ignored; it now fails typed naming the path (ENOENT stays a legitimate absent). A detection failure (unreadable binary, cache error) silently swapped in the hardcoded prod OAuth endpoints and memoized them with a source:"fallback" marker nothing ever read; the failure now propagates typed, memoization stays unset so a retry re-runs the detection, and only the no-binary-found path resolves the fallback.
+- Updated dependencies [[`2c897e3`](https://github.com/other-yuka/kyoli-gam/commit/2c897e3fb7bf063f95af04869053053b131cf449), [`10fc89a`](https://github.com/other-yuka/kyoli-gam/commit/10fc89a2baa953a0f2fb31d9db84f15ee7a7c8f3)]:
+  - opencode-multi-account-core@0.3.41
+
 ## 0.3.40
 
 ### Patch Changes
