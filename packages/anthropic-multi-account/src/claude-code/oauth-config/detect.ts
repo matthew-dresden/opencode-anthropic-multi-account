@@ -503,9 +503,31 @@ async function loadManualOverride(): Promise<Partial<DetectedOAuthConfigPayload>
 
   try {
     const fileOverride = JSON.parse(await readFile(getOverridePath(), "utf-8")) as unknown;
-    return normalizeOverride(fileOverride);
-  } catch {
-    return {};
+    const normalized = normalizeOverride(fileOverride);
+    if (Object.keys(fileOverride as object).length > 0 && Object.keys(normalized).length === 0) {
+      // Fail typed (B-W7-15): a set-but-unrecognizable override is a
+      // misconfiguration, not an absent override - silently ignoring it
+      // would run against endpoints the operator believed they overrode.
+      throw new Error(
+        `The OAuth override file ${getOverridePath()} carries no recognizable fields; remediation=fix the override keys or remove the file`,
+      );
+    }
+    return normalized;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {};
+    }
+    if (error instanceof Error && /recognizable fields/.test(error.message)) {
+      throw error;
+    }
+    if (error instanceof SyntaxError) {
+      throw new Error(
+        `The OAuth override file ${getOverridePath()} is not valid JSON (${error.message}); the detection refuses to silently ignore a set override`,
+      );
+    }
+    throw new Error(
+      `The OAuth override file ${getOverridePath()} is unreadable (${error instanceof Error ? error.message : String(error)}); the detection refuses to silently ignore a set override`,
+    );
   }
 }
 
@@ -524,7 +546,16 @@ async function applyManualOverride(baseConfig: DetectedOAuthConfig): Promise<Det
 
 export function findCCBinary(): string | null {
   const override = process.env.ANTHROPIC_CC_PATH;
-  if (override && fileExists(override)) {
+  if (override) {
+    // Fail typed (B-W7-16): a set-but-missing ANTHROPIC_CC_PATH is a
+    // misconfiguration, not an auto-detect hint - silently proceeding to
+    // candidate enumeration would run against a binary the operator did
+    // not choose.
+    if (!fileExists(override)) {
+      throw new Error(
+        `ANTHROPIC_CC_PATH is set to ${override} but that path does not exist; remediation=point ANTHROPIC_CC_PATH at the Claude Code binary or unset it to enable auto-detection`,
+      );
+    }
     return override;
   }
 
@@ -653,9 +684,14 @@ export async function detectOAuthConfig(): Promise<DetectedOAuthConfig> {
     await saveCache(ccHash, runtimeDetectedConfig);
     memoizedConfig = await applyManualOverride(buildResolvedConfig(runtimeDetectedConfig, "detected", ccPath, ccHash));
     return memoizedConfig;
-  } catch {
-    memoizedConfig = await applyManualOverride(FALLBACK);
-    return memoizedConfig;
+  } catch (error) {
+    // Fail typed (B-W7-14): a detection failure (unreadable binary, cache
+    // error, malformed override) must never silently swap in the hardcoded
+    // prod fallback endpoints - memoized stays unset so a retry re-runs the
+    // detection. Only the no-binary-found path resolves the fallback.
+    memoizedConfig = null;
+    const cause = error instanceof Error ? error.message : String(error);
+    throw new Error(`the Claude Code OAuth config detection failed; the fallback endpoints are not silently applied: ${cause}`);
   }
 }
 
