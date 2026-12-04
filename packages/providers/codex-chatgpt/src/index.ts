@@ -508,6 +508,12 @@ async function handleResponsesWebSocket(input: {
       safeCloseUpstreamWebSocket(relayState.active?.upstream, message.code, message.reason);
       return;
     }
+    if (message.type === "error") {
+      // Fail typed (B-W7-19): a client transport error stops the relay and
+      // tears down the upstream - never silently treated as data or ignored.
+      safeCloseUpstreamWebSocket(relayState.active?.upstream, 1011, message.message);
+      return;
+    }
     rememberReplayableWebSocketMessage(relayState, message);
 
     if (!relayState.active) {

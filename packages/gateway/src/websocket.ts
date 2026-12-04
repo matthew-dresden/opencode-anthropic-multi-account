@@ -113,8 +113,11 @@ export class NodeGatewayWebSocket implements GatewayWebSocket {
         reason: reason.byteLength > 0 ? reason.toString("utf8") : undefined,
       });
     });
-    websocket.on("error", () => {
-      this.#push({ type: "close" });
+    websocket.on("error", (error: Error) => {
+      // Fail typed (B-W7-19): a socket error carries its cause through to
+      // the consumer as a typed error message; repackaging it as a clean
+      // close hid transport failures behind a normal shutdown.
+      this.#push({ type: "error", message: error?.message || "websocket error" });
     });
   }
 
@@ -134,7 +137,14 @@ export class NodeGatewayWebSocket implements GatewayWebSocket {
   }
 
   #send(data: string | Uint8Array): void {
-    if (!this.#websocket || this.#websocket.readyState !== this.#websocket.OPEN) return;
+    // Fail typed (B-W7-18): a send over a non-OPEN socket is a failed
+    // delivery - silently discarding it left clients hanging on chunks
+    // that never arrived.
+    if (!this.#websocket || this.#websocket.readyState !== this.#websocket.OPEN) {
+      throw new Error(
+        `the websocket send failed: the socket is not open (state ${this.#websocket ? this.#websocket.readyState : "unaccepted"}); the peer will never receive this data`,
+      );
+    }
     this.#websocket.send(data);
   }
 }

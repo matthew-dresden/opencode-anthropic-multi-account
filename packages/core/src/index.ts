@@ -56,6 +56,7 @@ export interface GatewayRequestContext {
 export type GatewayWebSocketMessage =
   | { type: "text"; data: string }
   | { type: "binary"; data: Uint8Array }
+  | { type: "error"; message: string }
   | { type: "close"; code?: number; reason?: string };
 
 export interface GatewayWebSocket {
