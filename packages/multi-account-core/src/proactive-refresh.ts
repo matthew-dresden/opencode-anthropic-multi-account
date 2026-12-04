@@ -129,7 +129,12 @@ export function createProactiveRefreshQueueForProvider(dependencies: ProactiveRe
           }
         }
       } catch (error) {
-        debugLog(this.client, `Proactive refresh check error: ${error}`);
+        // Fail loud (B-W7-28): a proactive-refresh crash means tokens keep
+        // aging toward expiry with no visible cause - this is never a
+        // debug-only event.
+        console.error(
+          `[multi-account-core] proactive refresh check failed; tokens may silently expire: ${error instanceof Error ? error.message : String(error)}`,
+        );
       } finally {
         if (token === this.runToken) {
           const intervalMs = getConfig().proactive_refresh_interval_seconds * 1000;
@@ -174,7 +179,11 @@ export function createProactiveRefreshQueueForProvider(dependencies: ProactiveRe
           },
         );
       } catch {
-        debugLog(this.client, `Failed to persist auth failure for ${account.uuid}`);
+        // Fail loud (B-W7-28): a failed persist of an auth failure means the
+        // account's failure state silently drifts from reality.
+        console.error(
+          `[multi-account-core] proactive refresh failed to persist the auth failure for ${account.uuid}; the failure state is NOT silently dropped`,
+        );
       }
     }
 

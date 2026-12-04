@@ -298,14 +298,23 @@ function promptYesNo(message: string): Promise<boolean> {
   });
 }
 
-function openBrowser(url: string): void {
+export function openBrowser(url: string): void {
   const command = process.platform === "darwin" ? "open"
     : process.platform === "win32" ? "rundll32.exe"
     : "xdg-open";
   const args = process.platform === "win32"
     ? ["url.dll,FileProtocolHandler", url]
     : [url];
-  execFile(command, args, { windowsHide: true }, () => {});
+  // Fail loud (B-W7-30): a browser-spawn failure must not sit silently
+  // under a 5-minute OAuth wait - the operator learns immediately that the
+  // URL must be opened by hand.
+  execFile(command, args, { windowsHide: true }, (error) => {
+    if (error) {
+      console.error(
+        `[codex-multi-account] failed to open the browser with ${command}: ${error.message}. Open the OAuth URL manually: ${url}`,
+      );
+    }
+  });
 }
 
 async function addMoreAccountsLoop(
