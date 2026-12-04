@@ -41,6 +41,33 @@ export interface OAuthFlowResult {
   callback(): Promise<OAuthCallbackResponse>;
 }
 
+/**
+ * Typed partial failure (B-W7-05): the OAuth flow succeeded (a refresh
+ * token was minted) but the fallback account-store write failed, so the
+ * credential was never persisted. Carries the account id, the store's
+ * sanitized error message, and the remediation; never claims success.
+ */
+export class PersistFallbackError extends Error {
+  readonly accountId?: string;
+
+  constructor(options: { accountId?: string; storeError: unknown }) {
+    const storeMessage = options.storeError instanceof Error
+      ? options.storeError.message
+      : "unknown account-store error";
+    super(
+      "The account was authenticated but NOT stored"
+      + ` (the account-store write failed: ${storeMessage}).`
+      + (options.accountId ? ` Account id: ${options.accountId}.` : "")
+      + " The OAuth refresh token was minted but not persisted."
+      + " Re-run the login to store the account; repair the store first if it is corrupt.",
+      { cause: options.storeError },
+    );
+    this.name = "PersistFallbackError";
+    this.accountId = options.accountId;
+    Object.setPrototypeOf(this, PersistFallbackError.prototype);
+  }
+}
+
 const DeviceUserCodeResponseSchema = v.object({
   device_code: v.string(),
   user_code: v.string(),
@@ -242,7 +269,15 @@ function wrapCallbackWithManagerSync(
             console.log(`\nℹ️  Account already exists in multi-auth pool (${countAfter} total).\n`);
           }
         } else {
-          await persistFallback(auth, callbackResult.accountId);
+          // Partial failure (B-W7-05): the token was minted but the store
+          // write failed. The typed failure propagates to the operator and
+          // the success print fires only after the write succeeds - the
+          // same contract as the manager path, where an addAccount error
+          // propagates out of the callback.
+          const outcome = await persistFallback(auth, callbackResult.accountId);
+          if (!outcome.persisted) {
+            throw outcome.failure;
+          }
           console.log("\n✅ Account saved.\n");
         }
       }
@@ -331,7 +366,15 @@ async function addMoreAccountsLoop(
   }
 }
 
-async function persistFallback(auth: OAuthCredentials, accountId?: string): Promise<void> {
+/**
+ * The fallback persist's outcome (B-W7-05): the caller must check it so the
+ * "Account saved" print never follows a failed store write.
+ */
+type PersistFallbackOutcome =
+  | { persisted: true }
+  | { persisted: false; failure: PersistFallbackError };
+
+async function persistFallback(auth: OAuthCredentials, accountId?: string): Promise<PersistFallbackOutcome> {
   try {
     const store = new AccountStore();
     const now = Date.now();
@@ -350,9 +393,17 @@ async function persistFallback(auth: OAuthCredentials, accountId?: string): Prom
     };
     await store.addAccount(account);
     await store.setActiveUuid(account.uuid);
-  } catch {
-    // best-effort
+  } catch (error) {
+    // The store write failed (e.g. CorruptStorageError on a corrupt store):
+    // surface the typed partial failure - never swallow it, never claim
+    // success. The cause chain keeps the store's typed error; the message
+    // carries only the store's operator-facing text, never a token.
+    return {
+      persisted: false,
+      failure: new PersistFallbackError({ accountId, storeError: error }),
+    };
   }
+  return { persisted: true };
 }
 
 async function selectMethodAndStartFlow(): Promise<{ flow: OAuthFlowResult; method: "browser" | "headless" } | null> {

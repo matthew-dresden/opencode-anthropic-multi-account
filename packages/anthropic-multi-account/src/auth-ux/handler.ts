@@ -24,6 +24,37 @@ export interface OAuthFlowResult {
   _account?: Partial<StoredAccount>;
 }
 
+/**
+ * Typed partial failure (B-W7-06): the OAuth flow succeeded (a refresh
+ * token was minted) but the fallback account-store write failed, so the
+ * credential was never persisted. Carries the account identity, the
+ * store's sanitized error message, and the remediation; never claims
+ * success.
+ */
+export class PersistFallbackError extends Error {
+  readonly accountId?: string;
+  readonly email?: string;
+
+  constructor(options: { email?: string; accountId?: string; storeError: unknown }) {
+    const storeMessage = options.storeError instanceof Error
+      ? options.storeError.message
+      : "unknown account-store error";
+    super(
+      "The account was authenticated but NOT stored"
+      + ` (the account-store write failed: ${storeMessage}).`
+      + (options.accountId ? ` Account id: ${options.accountId}.` : "")
+      + (options.email ? ` Email: ${options.email}.` : "")
+      + " The OAuth refresh token was minted but not persisted."
+      + " Re-run the login to store the account; repair the store first if it is corrupt.",
+      { cause: options.storeError },
+    );
+    this.name = "PersistFallbackError";
+    this.accountId = options.accountId;
+    this.email = options.email;
+    Object.setPrototypeOf(this, PersistFallbackError.prototype);
+  }
+}
+
 function makeFailedFlowResult(message: string): OAuthFlowResult {
   return {
     url: "",
@@ -139,7 +170,15 @@ function wrapCallbackWithManagerSync(
             ? `\n✅ Account added to multi-auth pool (${countAfter} total).\n`
             : `\nℹ️  Account already exists in multi-auth pool (${countAfter} total).\n`);
         } else {
-          await persistFallback(auth, email, metadata);
+          // Partial failure (B-W7-06): the token was minted but the store
+          // write failed. The typed failure propagates to the operator and
+          // the success print fires only after the write succeeds - the
+          // same contract as the manager path, where an addAccount error
+          // propagates out of the callback.
+          const outcome = await persistFallback(auth, email, metadata);
+          if (!outcome.persisted) {
+            throw outcome.failure;
+          }
           console.log("\n✅ Account saved.\n");
         }
       }
@@ -149,11 +188,19 @@ function wrapCallbackWithManagerSync(
   };
 }
 
+/**
+ * The fallback persist's outcome (B-W7-06): the caller must check it so the
+ * "Account saved" print never follows a failed store write.
+ */
+type PersistFallbackOutcome =
+  | { persisted: true }
+  | { persisted: false; failure: PersistFallbackError };
+
 async function persistFallback(
   auth: OAuthCredentials,
   email?: string,
   metadata?: Partial<StoredAccount>,
-): Promise<void> {
+): Promise<PersistFallbackOutcome> {
   try {
     const store = new AccountStore();
     const now = Date.now();
@@ -176,9 +223,21 @@ async function persistFallback(
     if (metadata?.planTier !== undefined) account.planTier = metadata.planTier;
     await store.addAccount(account);
     await store.setActiveUuid(account.uuid);
-  } catch {
-    // best-effort
+  } catch (error) {
+    // The store write failed (e.g. CorruptStorageError on a corrupt store):
+    // surface the typed partial failure - never swallow it, never claim
+    // success. The cause chain keeps the store's typed error; the message
+    // carries only the store's operator-facing text, never a token.
+    return {
+      persisted: false,
+      failure: new PersistFallbackError({
+        email,
+        accountId: metadata?.accountId,
+        storeError: error,
+      }),
+    };
   }
+  return { persisted: true };
 }
 
 export async function handleAuthorize(

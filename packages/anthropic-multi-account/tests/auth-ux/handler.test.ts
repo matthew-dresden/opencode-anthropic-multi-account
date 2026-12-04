@@ -1,9 +1,13 @@
+import { promises as fs } from "node:fs";
+import { join } from "node:path";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import * as anthropicOAuth from "../../src/oauth/anthropic-oauth";
 import * as ansiModule from "../../src/auth-ux/menu/ansi";
 import * as authMenuModule from "../../src/auth-ux/menu/menu";
-import { handleAuthorize } from "../../src/auth-ux/handler";
+import { handleAuthorize, PersistFallbackError } from "../../src/auth-ux/handler";
 import { AccountStore } from "../../src/accounts/store";
+import { ACCOUNTS_FILENAME } from "../../src/shared/constants";
+import { CorruptStorageError } from "opencode-multi-account-core";
 import { createMockClient, setupTestEnv } from "../helpers";
 
 describe("auth-handler", () => {
@@ -226,5 +230,79 @@ describe("auth-handler", () => {
     );
     expect(printQuotaErrorSpy).toHaveBeenCalledWith(updatedAccount, "3 consecutive auth failures (refresh failed)");
 
+  });
+
+  test("surfaces a typed partial failure instead of Account saved when the fallback store write fails (B-W7-06)", async () => {
+    const { dir, cleanup } = await setupTestEnv();
+    try {
+      const storagePath = join(dir, ACCOUNTS_FILENAME);
+      const corruptBytes = Buffer.from("{ this-is-not-valid-json", "utf-8");
+      await fs.writeFile(storagePath, corruptBytes);
+
+      vi.spyOn(anthropicOAuth, "loginWithOAuth").mockImplementation(async (callbacks) => {
+        callbacks.onAuth({ url: "https://pi.ai/oauth/authorize?code=corrupt", instructions: "Authorize to continue." });
+        return {
+          refreshToken: "refresh-fallback-corrupt",
+          accessToken: "access-fallback-corrupt",
+          expiresAt: Date.now() + 3_600_000,
+          email: "fallback-corrupt@example.com",
+        };
+      });
+
+      const flow = await handleAuthorize(null, undefined, createMockClient());
+      const error: unknown = await flow.callback().then(
+        () => null,
+        (rejected: unknown) => rejected,
+      );
+
+      expect(error).toBeInstanceOf(PersistFallbackError);
+      if (!(error instanceof PersistFallbackError)) {
+        throw new Error("Expected PersistFallbackError");
+      }
+      expect(error.email).toBe("fallback-corrupt@example.com");
+      expect(error.message).toContain("authenticated but NOT stored");
+      expect(error.message).toContain("Re-run the login");
+      expect(error.cause).toBeInstanceOf(CorruptStorageError);
+
+      const loggedMessages = consoleLogSpy.mock.calls.map((args) => String(args[0]));
+      expect(loggedMessages.some((msg) => msg.includes("Account saved."))).toBe(false);
+
+      const after = await fs.readFile(storagePath);
+      expect(after.equals(corruptBytes)).toBe(true);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("prints Account saved and stores the account when the fallback persist succeeds (B-W7-06)", async () => {
+    const { cleanup } = await setupTestEnv();
+    try {
+      vi.spyOn(anthropicOAuth, "loginWithOAuth").mockImplementation(async (callbacks) => {
+        callbacks.onAuth({ url: "https://pi.ai/oauth/authorize?code=fallback-saved", instructions: "Authorize to continue." });
+        return {
+          refreshToken: "refresh-fallback-saved",
+          accessToken: "access-fallback-saved",
+          expiresAt: Date.now() + 3_600_000,
+          email: "fallback-saved@example.com",
+        };
+      });
+
+      const flow = await handleAuthorize(null, undefined, createMockClient());
+      const callbackResult = await flow.callback();
+      expect(callbackResult.type).toBe("success");
+
+      const loggedMessages = consoleLogSpy.mock.calls.map((args) => String(args[0]));
+      expect(loggedMessages.some((msg) => msg.includes("Account saved."))).toBe(true);
+
+      const storage = await new AccountStore().load();
+      expect(storage.accounts).toHaveLength(1);
+      expect(storage.accounts[0]).toMatchObject({
+        email: "fallback-saved@example.com",
+        refreshToken: "refresh-fallback-saved",
+      });
+      expect(storage.activeAccountUuid).toBe(storage.accounts[0]?.uuid);
+    } finally {
+      await cleanup();
+    }
   });
 });
