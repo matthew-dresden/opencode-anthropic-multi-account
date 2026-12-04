@@ -66,8 +66,8 @@ const verdictFixtures = [
     baseVerdict: "inconclusive",
     expandedVerdict: "rejected",
     expected: {
-      drifted: false,
-      message: "authorize probe inconclusive (inconclusive/rejected)",
+      drifted: true,
+      message: "authorize probe inconclusive (inconclusive/rejected); the gate is NOT green - investigate the probe",
     },
   },
 ] as const;
