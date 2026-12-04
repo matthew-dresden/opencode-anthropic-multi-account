@@ -1,5 +1,16 @@
 # @kyoli-gam/gateway
 
+## 0.0.109
+
+### Patch Changes
+
+- [`508be3b`](https://github.com/other-yuka/kyoli-gam/commit/508be3b4cceb686e0b0e046c2490ae3cab7a2b8e) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: gateway websocket errors and failed sends surface typed, never silently degrade (B-W7-18/B-W7-19 closed)
+  
+  A socket error was repackaged as a clean close with no code, reason, or log; it now surfaces as a typed error message carrying the cause, and the Claude bridge answers it with a typed failure frame plus a 1011 close. A send over a non-OPEN socket silently discarded the data, leaving clients hanging on chunks that never arrived; sends over a dead socket now fail typed. The codex relay tears down its upstream on a client transport error instead of treating it as data.
+- Updated dependencies [[`508be3b`](https://github.com/other-yuka/kyoli-gam/commit/508be3b4cceb686e0b0e046c2490ae3cab7a2b8e)]:
+  - @kyoli-gam/core@0.0.108
+  - @kyoli-gam/provider-codex-chatgpt@0.0.108
+
 ## 0.0.108
 
 ### Patch Changes
