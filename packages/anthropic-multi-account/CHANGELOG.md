@@ -1,5 +1,15 @@
 # opencode-anthropic-multi-account
 
+## 0.3.43
+
+### Patch Changes
+
+- [`314c630`](https://github.com/other-yuka/kyoli-gam/commit/314c63000499b4e39831cc6fed833ca661a95996) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the OAuth-drift CI gate is never green on inconclusive or broken probe infrastructure (B-W7-17 closed)
+  
+  The headless authorize probe repackaged Chromium-launch and navigation failures into an inconclusive verdict, and the contract summarized any inconclusive mix as drifted:false - so the CI gate exited 0 (green) precisely when the probe infrastructure was broken. Inconclusive verdicts now fail the gate (drifted true, naming the investigation), probe failures propagate as infrastructure failures with no report at all and a distinct exit 3, and only real classified verdicts drive the exit code through the report.
+- Updated dependencies [[`314c630`](https://github.com/other-yuka/kyoli-gam/commit/314c63000499b4e39831cc6fed833ca661a95996)]:
+  - opencode-multi-account-core@0.3.43
+
 ## 0.3.42
 
 ### Patch Changes
