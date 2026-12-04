@@ -1,5 +1,13 @@
 # opencode-multi-account-core
 
+## 0.3.45
+
+### Patch Changes
+
+- [`c9d7c39`](https://github.com/other-yuka/kyoli-gam/commit/c9d7c3971e0a3da4030930a2779b4f2e153f0ba9) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: background refresh, executor network errors, and the OAuth browser spawn surface loud (B-W7-28/B-W7-29/B-W7-30 closed)
+  
+  A proactive-refresh crash was visible only with debug:true - tokens silently expired toward expiry with no visible cause; the crash and the failed auth-failure persist now land on the error channel naming the consequence. The executor's network-error path continued on the next account with only a quiet_mode-suppressed TUI toast, and the exhausted-retries message blamed "auth errors, rate limits, or token issues" even when every observed failure was a network error; network errors now always surface on the error channel and the exhausted message names the observed network causes. The Codex OAuth browser spawn discarded the exec error callback, so a missing/broken browser binary sat silently under a five-minute callback wait; the failure now logs immediately with the command, the cause, and the URL to open by hand.
+
 ## 0.3.44
 
 ### Patch Changes
