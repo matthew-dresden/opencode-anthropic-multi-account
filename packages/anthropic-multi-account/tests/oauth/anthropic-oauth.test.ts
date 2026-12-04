@@ -296,16 +296,19 @@ describe("anthropic-oauth", () => {
       });
     });
 
-    test("never throws on filesystem error (EACCES-like)", async () => {
+    test("fails the detection typed on an unreadable binary (EACCES-like; the silent fallback is closed)", async () => {
       setOAuthConfigDetectionOverridesForTest({
         findCCBinary: () => "/nonexistent/path/eacces-sim",
       });
 
-      const config = await detectOAuthConfig();
-      expect(config.source).toBe("fallback");
+      // B-W7-14 migration: a detection failure used to resolve the prod
+      // fallback silently; it now rejects typed naming the cause.
+      await expect(detectOAuthConfig()).rejects.toThrow(
+        /detection failed.*(no such file|ENOENT)/i,
+      );
     });
 
-    test("silently falls back when the binary cannot be read", async () => {
+    test("fails the detection typed when the binary cannot be read (EACCES)", async () => {
       await withTempDir(async (dir) => {
         const ccPath = await writeTempFile(dir, "claude", "fake claude binary");
 
@@ -316,11 +319,9 @@ describe("anthropic-oauth", () => {
           },
         });
 
-        const detected = await detectOAuthConfig();
-
-        expect(detected.source).toBe("fallback");
-        expect(detected.clientId).toBe(FALLBACK.clientId);
-        expect(detected.tokenUrl).toBe(FALLBACK.tokenUrl);
+        // B-W7-14 migration: the silent fallback swap-in is closed; the
+        // failure names the cause and the fallback is never memoized.
+        await expect(detectOAuthConfig()).rejects.toThrow(/detection failed.*permission denied/i);
       });
     });
 
