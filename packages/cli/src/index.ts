@@ -324,6 +324,7 @@ async function handleRestoreCommand(argv: string[]): Promise<void> {
     }
 
     printCodexRestoreResult(result);
+    if (!result.restored) process.exitCode = 1;
     return;
   }
 
@@ -343,6 +344,7 @@ async function handleRestoreCommand(argv: string[]): Promise<void> {
   }
 
   printOpenCodeRestoreResult(result);
+  if (!result.restored) process.exitCode = 1;
 }
 
 async function handleDoctorCommand(argv: string[]): Promise<void> {
@@ -1102,7 +1104,7 @@ function printCodexInstallResult(result: CodexInstallResult): void {
 }
 
 function printOpenCodeRestoreResult(result: OpenCodeRestoreResult): void {
-  console.log(`OpenCode restore ${result.dryRun ? "dry-run" : "done"}: ${result.restored ? "backup selected" : "no backup restored"}`);
+  console.log(`OpenCode restore ${result.dryRun ? "dry-run" : result.restored ? "done" : "FAILED"}: ${result.restored ? "backup selected" : "no backup restored"}`);
   console.log(`Config: ${result.configPath}`);
   if (result.backupPath) console.log(`Backup: ${result.backupPath}`);
   if (result.authPath) console.log(`Auth: ${result.authPath}`);
@@ -1120,7 +1122,7 @@ function printOpenCodeRestoreResult(result: OpenCodeRestoreResult): void {
 }
 
 function printCodexRestoreResult(result: CodexRestoreResult): void {
-  console.log(`Codex CLI restore ${result.dryRun ? "dry-run" : "done"}: ${result.restored ? "backup selected" : "no backup restored"}`);
+  console.log(`Codex CLI restore ${result.dryRun ? "dry-run" : result.restored ? "done" : "FAILED"}: ${result.restored ? "backup selected" : "no backup restored"}`);
   console.log(`Config: ${result.configPath}`);
   if (result.backupPath) console.log(`Backup: ${result.backupPath}`);
 

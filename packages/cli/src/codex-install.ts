@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CliConfig } from "./config";
@@ -87,6 +87,15 @@ export async function restoreCodexCli(
   const backupPath = options.backupPath
     ? expandPath(options.backupPath)
     : await findLatestBackupPath(configPath);
+  if (options.backupPath && backupPath) {
+    try {
+      await stat(backupPath);
+    } catch {
+      throw new Error(
+        `The explicit backup ${backupPath} does not exist; remediation=pass an existing --backup <path> or omit it to restore the latest backup`,
+      );
+    }
+  }
 
   if (!backupPath) {
     return {
@@ -245,8 +254,11 @@ async function findLatestBackupPath(configPath: string): Promise<string | undefi
   let names: string[];
   try {
     names = await readdir(dir);
-  } catch {
-    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(
+      `The backup directory ${dir} is unreadable (${(error as Error).message}); the restore refuses to report "no backup found" over an unreadable directory`,
+    );
   }
   const prefix = `${base}.bak-`;
   const [latest] = names
