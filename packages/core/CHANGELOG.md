@@ -1,5 +1,12 @@
 # @kyoli-gam/core
 
+## 0.0.104
+
+### Patch Changes
+
+- Updated dependencies [[`a364cd1`](https://github.com/other-yuka/kyoli-gam/commit/a364cd1d523628e420f2cd50895dac963e083382)]:
+  - opencode-multi-account-core@0.3.38
+
 ## 0.0.103
 
 ### Patch Changes
