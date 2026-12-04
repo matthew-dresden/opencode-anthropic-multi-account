@@ -1,6 +1,6 @@
 {
   "name": "@kyoli-gam/cli",
-  "version": "0.0.108",
+  "version": "0.0.109",
   "private": true,
   "description": "CLI for kyoli-gam v1",
   "type": "module",

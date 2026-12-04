@@ -1,5 +1,15 @@
 # @kyoli-gam/cli
 
+## 0.0.109
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @kyoli-gam/core@0.0.105
+  - @kyoli-gam/provider-claude-code@0.0.107
+  - @kyoli-gam/gateway@0.0.106
+  - @kyoli-gam/provider-codex-chatgpt@0.0.105
+
 ## 0.0.108
 
 ### Patch Changes
