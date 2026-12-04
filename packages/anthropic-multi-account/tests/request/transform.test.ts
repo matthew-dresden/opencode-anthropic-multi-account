@@ -5,10 +5,10 @@ import {
   createResponseStreamTransform,
   extractModelIdFromBody,
   extractToolNamesFromRequestBody,
-  transformRequestBody,
-  transformRequestBodyWithLookup,
   transformRequestUrl,
 } from "../../src/request/transform";
+import { buildUpstreamRequest } from "../../src/request/upstream-request";
+import { claudeCodeIntegration } from "../../src/claude-code";
 import { getUserAgent } from "../../src/model/config";
 import { resetExcludedBetas } from "../../src/request/betas";
 import { loadTemplate } from "../../src/claude-code/fingerprint/capture";
@@ -224,14 +224,33 @@ describe("extractToolNamesFromRequestBody", () => {
   });
 });
 
+
+// B-W7-13 migration: the dead transformRequestBody/WithLookup wrappers were
+// deleted from src (zero production callers; the silent second entry point).
+// The rows compose the surviving exported mechanisms directly - identical
+// semantics, without the swallowed transform failures.
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function composeUpstream(body: string | undefined): { body: string | undefined; reverseLookup: Map<string, string> } {
+  if (!body) return { body, reverseLookup: new Map() };
+  const parsed = JSON.parse(body) as Record<string, unknown>;
+  if (!isRecordValue(parsed)) return { body, reverseLookup: new Map() };
+  const template = loadTemplate();
+  return applyRequestToolMasking(
+    buildUpstreamRequest(parsed, claudeCodeIntegration.loadIdentity(), template),
+    template.tool_names,
+  );
+}
+
 describe("transformRequestBody", () => {
   test("returns undefined for undefined input", () => {
-    expect(transformRequestBody(undefined)).toBeUndefined();
+    expect(composeUpstream(undefined).body).toBeUndefined();
   });
 
-  test("returns original body for non-JSON input", () => {
-    const body = "not-json-payload";
-    expect(transformRequestBody(body)).toBe(body);
+  test("returns the original body for a valid-JSON non-record payload (the passthrough guard)", () => {
+    const body = "[]";
+    expect(composeUpstream(body).body).toBe(body);
   });
 
   test("builds the upstream Claude Code request shape", async () => {
@@ -240,7 +259,7 @@ describe("transformRequestBody", () => {
     try {
       const template = loadTemplate();
       const body = JSON.stringify(createRealisticRequestPayload());
-      const transformed = transformRequestBody(body);
+      const transformed = composeUpstream(body).body;
 
       expect(transformed).toBeDefined();
 
@@ -298,7 +317,7 @@ describe("transformRequestBody", () => {
         messages: [{ role: "user", content: "hello" }],
       });
 
-      const transformed = transformRequestBody(body);
+      const transformed = composeUpstream(body).body;
       expect(transformed).toBeDefined();
 
       const parsed = JSON.parse(transformed as string) as { tools: Array<{ name?: string; input_schema?: unknown }> };
@@ -329,7 +348,7 @@ describe("transformRequestBody", () => {
         ],
       });
 
-      const transformed = transformRequestBody(body);
+      const transformed = composeUpstream(body).body;
       const parsed = JSON.parse(transformed as string) as {
         tools: Array<{ name?: string }>;
         messages: Array<{ content?: Array<{ name?: string }> }>;
@@ -378,8 +397,8 @@ describe("transformRequestBody", () => {
         messages: [{ role: "user", content: "second prompt" }],
       });
 
-      const parsedA = JSON.parse(transformRequestBody(bodyA) as string) as { tools: Array<{ name?: string }> };
-      const parsedB = JSON.parse(transformRequestBody(bodyB) as string) as { tools: Array<{ name?: string }> };
+      const parsedA = JSON.parse(composeUpstream(bodyA).body as string) as { tools: Array<{ name?: string }> };
+      const parsedB = JSON.parse(composeUpstream(bodyB).body as string) as { tools: Array<{ name?: string }> };
 
       expect(parsedA.tools[0]?.name).toBe(parsedB.tools[0]?.name);
     } finally {
@@ -391,20 +410,20 @@ describe("transformRequestBody", () => {
     const { cleanup } = await setupTestEnv();
 
     try {
-      const initial = JSON.parse(transformRequestBody(JSON.stringify({
+      const initial = JSON.parse(composeUpstream(JSON.stringify({
         tools: [{ name: "search_docs", input_schema: { type: "object" } }],
         messages: [{ role: "user", content: "hello" }],
-      })) as string) as { tools: Array<{ name?: string }> };
+      })).body as string) as { tools: Array<{ name?: string }> };
       const maskedName = initial.tools[0]?.name ?? "";
 
-      const transformed = transformRequestBody(JSON.stringify({
+      const transformed = composeUpstream(JSON.stringify({
         tools: [{ name: "search_docs", input_schema: { type: "object" } }],
         messages: [
           { role: "user", content: "hello" },
           { role: "assistant", content: [{ type: "tool_use", name: maskedName }] },
         ],
         tool_choice: { type: "tool", name: maskedName },
-      }));
+      })).body;
       const parsed = JSON.parse(transformed as string) as {
         tools: Array<{ name?: string }>;
         messages: Array<{ content?: Array<{ name?: string }> }>;
@@ -424,13 +443,13 @@ describe("transformRequestBody", () => {
     const { cleanup } = await setupTestEnv();
 
     try {
-      const transformed = transformRequestBody(JSON.stringify({
+      const transformed = composeUpstream(JSON.stringify({
         tools: [{ name: "tool_custom", input_schema: { type: "object" } }],
         messages: [
           { role: "user", content: "hello" },
           { role: "assistant", content: [{ type: "tool_use", name: "tool_custom" }] },
         ],
-      }));
+      })).body;
       const parsed = JSON.parse(transformed as string) as {
         tools: Array<{ name?: string }>;
         messages: Array<{ content?: Array<{ name?: string }> }>;
@@ -448,12 +467,12 @@ describe("transformRequestBody", () => {
     const { cleanup } = await setupTestEnv();
 
     try {
-      const initial = JSON.parse(transformRequestBody(JSON.stringify({
+      const initial = JSON.parse(composeUpstream(JSON.stringify({
         tools: [{ name: "search_docs", input_schema: { type: "object" } }],
         messages: [{ role: "user", content: "hello" }],
-      })) as string) as { tools: Array<{ name?: string }> };
+      })).body as string) as { tools: Array<{ name?: string }> };
       const maskedName = initial.tools[0]?.name ?? "";
-      const { reverseLookup } = transformRequestBodyWithLookup(JSON.stringify({
+      const { reverseLookup } = composeUpstream(JSON.stringify({
         tools: [{ name: "search_docs", input_schema: { type: "object" } }],
         messages: [
           { role: "user", content: "hello" },
@@ -471,13 +490,13 @@ describe("transformRequestBody", () => {
     const { cleanup } = await setupTestEnv();
 
     try {
-      const initial = JSON.parse(transformRequestBody(JSON.stringify({
+      const initial = JSON.parse(composeUpstream(JSON.stringify({
         tools: [{ name: "search_docs", input_schema: { type: "object" } }],
         messages: [{ role: "user", content: "hello" }],
-      })) as string) as { tools: Array<{ name?: string }> };
+      })).body as string) as { tools: Array<{ name?: string }> };
       const reservedName = initial.tools[0]?.name ?? "";
 
-      const { body, reverseLookup } = transformRequestBodyWithLookup(JSON.stringify({
+      const { body, reverseLookup } = composeUpstream(JSON.stringify({
         tools: [
           { name: "search_docs", input_schema: { type: "object" } },
           { name: reservedName, input_schema: { type: "object" } },

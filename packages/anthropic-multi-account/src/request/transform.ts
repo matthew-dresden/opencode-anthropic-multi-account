@@ -9,7 +9,6 @@ import {
 } from "./upstream-request";
 import {
   applyOutboundToolFlow,
-  buildRequestScopedToolLookup,
   type ReverseLookup,
 } from "../tools/flow";
 import {
@@ -110,46 +109,11 @@ function invertLookup(forwardLookup: ReadonlyMap<string, string>): ReverseLookup
   return reverseLookup;
 }
 
-export function extractRequestToolMaskMap(body: string | undefined): ReverseLookup {
-  if (!body) {
-    return new Map();
-  }
-
-  try {
-    const parsed = JSON.parse(body) as RequestPayload;
-    return isRecord(parsed) ? buildRequestScopedToolLookup(parsed, claudeCodeIntegration.loadTemplate().tool_names) : new Map();
-  } catch {
-    return new Map();
-  }
-}
-
 export function applyRequestToolMasking(
   parsed: RequestPayload,
   claudeToolNames: readonly string[],
 ): { body: string; reverseLookup: ReverseLookup } {
   return applyOutboundToolFlow(parsed, claudeToolNames);
-}
-
-export function transformRequestBodyWithLookup(
-  body: string | undefined,
-  identity = claudeCodeIntegration.loadIdentity(),
-): { body: string | undefined; reverseLookup: ReverseLookup } {
-  if (!body) {
-    return { body, reverseLookup: new Map() };
-  }
-
-  try {
-    const parsed = JSON.parse(body) as RequestPayload;
-    if (!isRecord(parsed)) {
-      return { body, reverseLookup: new Map() };
-    }
-
-    const template = claudeCodeIntegration.loadTemplate();
-    const upstreamRequest = buildUpstreamRequest(parsed, identity, template);
-    return applyRequestToolMasking(upstreamRequest as RequestPayload, template.tool_names);
-  } catch {
-    return { body, reverseLookup: new Map() };
-  }
 }
 
 export function buildRequestHeaders(
@@ -177,10 +141,6 @@ export function buildRequestHeaders(
   delete outboundHeaders["x-api-key"];
 
   return orderHeadersForOutbound(outboundHeaders);
-}
-
-export function transformRequestBody(body: string | undefined): string | undefined {
-  return transformRequestBodyWithLookup(body).body;
 }
 
 export function extractModelIdFromBody(body: BodyInit | null | undefined): string {
