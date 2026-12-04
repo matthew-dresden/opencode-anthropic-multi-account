@@ -1,5 +1,21 @@
 # opencode-codex-multi-account
 
+## 0.3.40
+
+### Patch Changes
+
+- [`b674f05`](https://github.com/other-yuka/kyoli-gam/commit/b674f057f8fb4a77b571bd269545763709de3807) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the plugin load and the fingerprint capture fail typed, never silently degrade (B-W7-07/B-W7-08 closed)
+  
+  The Anthropic plugin swallowed its lifecycle initialization failure (`lifecycle.load({type:"api"}).catch(() => {})`), so a corrupt or unreadable accounts store left the chat hooks running over an uninitialized lifecycle; the failure now propagates out of the plugin function and OpenCode surfaces the plugin load failure loudly. The fingerprint capture never read the spawned `claude --print` exit code or stderr, so a failing capture resolved like a success and the stale bundled fingerprint silently stayed in force; the spawn now pipes stderr and rejects with the exit code/signal plus a bounded excerpt, a claude that exits cleanly without reaching the capture server fails typed, and capture process failures propagate through `captureLiveTemplateAsync`/`refreshLiveFingerprintAsync` - null is reserved for the two legitimate forms (no claude binary; the bundled-mismatch guard).
+
+- [`b674f05`](https://github.com/other-yuka/kyoli-gam/commit/b674f057f8fb4a77b571bd269545763709de3807) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the admin API fails closed and an outbound transform failure never leaks the original body (B-W7-11/B-W7-12 closed)
+  
+  The gateway's admin authorization failed open: an unset KYOLI_ADMIN_TOKEN silently disabled ALL /admin/* authorization and served the admin API to anyone. The admin API is now disabled without a configured token - /admin/* requests are answered with a typed 503 admin_token_not_configured naming the remediation - and a configured token behaves exactly as before (401 over a wrong token, 200 over the correct bearer or x-kyoli-admin-token header). The CLI's missing-token warning now says the routes are disabled, not unprotected.
+  
+  The anthropic runtime's outbound body transform swallowed every failure and sent the original UNTRANSFORMED body upstream - no masking, no client identity, and a response reverse lookup that could never match. A transform failure now fails the request typed (a 500 internal_error whose message names the transform failure); the original body never reaches the upstream, and well-formed requests transform exactly as before.
+- Updated dependencies [[`b674f05`](https://github.com/other-yuka/kyoli-gam/commit/b674f057f8fb4a77b571bd269545763709de3807), [`b674f05`](https://github.com/other-yuka/kyoli-gam/commit/b674f057f8fb4a77b571bd269545763709de3807)]:
+  - opencode-multi-account-core@0.3.40
+
 ## 0.3.39
 
 ### Patch Changes
