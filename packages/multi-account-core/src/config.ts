@@ -25,7 +25,14 @@ function getConfigDir(): string {
 
 function parseConfig(raw: unknown): PluginConfig {
   const result = v.safeParse(PluginConfigSchema, raw);
-  return result.success ? result.output : DEFAULT_CONFIG;
+  if (!result.success) {
+    // Fail typed (B-W7-21): a schema-invalid config is a misconfiguration -
+    // silently becoming defaults quietly turns off claims, quotas, and
+    // refresh. The caller surfaces the path and the cause.
+    const issues = result.issues.map((issue) => `${issue.path?.map((p) => String(p.key)).join(".") || "root"}: ${issue.message}`).join("; ");
+    throw new Error(`the plugin config is invalid: ${issues}`);
+  }
+  return result.output;
 }
 
 export function createConfigLoader(filename: string = DEFAULT_CONFIG_FILENAME): ConfigLoader {
@@ -39,12 +46,30 @@ export function createConfigLoader(filename: string = DEFAULT_CONFIG_FILENAME): 
     if (cachedConfig) return cachedConfig;
 
     const path = getConfigPath();
+    let content: string;
     try {
-      const content = await fs.readFile(path, "utf-8");
-      cachedConfig = parseConfig(JSON.parse(content));
-    } catch {
-      cachedConfig = DEFAULT_CONFIG;
+      content = await fs.readFile(path, "utf-8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        cachedConfig = DEFAULT_CONFIG;
+        return cachedConfig;
+      }
+      // Fail typed (B-W7-21): an unreadable config never silently becomes
+      // defaults - claims, quotas, and refresh would quietly turn off.
+      throw new Error(
+        `the plugin config ${path} is unreadable (${error instanceof Error ? error.message : String(error)}); remediation=repair the file or remove it to accept the defaults`,
+      );
     }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(content);
+    } catch (error) {
+      throw new Error(
+        `the plugin config ${path} is not valid JSON (${error instanceof Error ? error.message : String(error)}); remediation=repair the file or remove it to accept the defaults`,
+      );
+    }
+    cachedConfig = parseConfig(parsed);
 
     return cachedConfig;
   }
@@ -64,10 +89,29 @@ export function createConfigLoader(filename: string = DEFAULT_CONFIG_FILENAME): 
     const path = getConfigPath();
 
     let existing: Record<string, unknown> = {};
+    let existingContent: string | undefined;
     try {
-      const content = await fs.readFile(path, "utf-8");
-      existing = JSON.parse(content) as Record<string, unknown>;
-    } catch {}
+      existingContent = await fs.readFile(path, "utf-8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        // Fail typed (B-W7-22): an unreadable config must never be replaced
+        // by a one-field file - that destroys every other field on disk.
+        throw new Error(
+          `the plugin config ${path} is unreadable; refusing the one-field update over it (${error instanceof Error ? error.message : String(error)})`,
+        );
+      }
+    }
+    if (existingContent !== undefined) {
+      try {
+        existing = JSON.parse(existingContent) as Record<string, unknown>;
+      } catch (error) {
+        // Fail typed (B-W7-22): a malformed config must never be rewritten
+        // with only the updated field - that silently destroys the rest.
+        throw new Error(
+          `the plugin config ${path} is not valid JSON; refusing the one-field update that would destroy it (${error instanceof Error ? error.message : String(error)})`,
+        );
+      }
+    }
 
     existing[key] = value;
 

@@ -68,12 +68,21 @@ function parsePoolChainConfig(content: string): PoolChainConfig | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
-  } catch {
-    return null;
+  } catch (error) {
+    // Fail typed (B-W7-23): a malformed pool/chain config is a
+    // misconfiguration - silently loading "no pools, no chains" turns
+    // cascade failover off with zero indication.
+    throw new Error(
+      `the pool/chain config is not valid JSON (${error instanceof Error ? error.message : String(error)}); cascade failover is NOT silently disabled`,
+    );
   }
 
   const validation = v.safeParse(PoolChainConfigSchema, parsed);
-  return validation.success ? validation.output : null;
+  if (!validation.success) {
+    const issues = validation.issues.map((issue) => `${issue.path?.map((p) => String(p.key)).join(".") || "root"}: ${issue.message}`).join("; ");
+    throw new Error(`the pool/chain config is invalid: ${issues}; cascade failover is NOT silently disabled`);
+  }
+  return validation.output;
 }
 
 export async function loadPoolChainConfig(): Promise<PoolChainConfig> {
@@ -81,8 +90,11 @@ export async function loadPoolChainConfig(): Promise<PoolChainConfig> {
   try {
     const content = await fs.readFile(path, "utf-8");
     return parsePoolChainConfig(content) ?? createEmptyConfig();
-  } catch {
-    return createEmptyConfig();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return createEmptyConfig();
+    }
+    throw error;
   }
 }
 
