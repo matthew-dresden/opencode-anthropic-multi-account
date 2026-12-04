@@ -503,16 +503,30 @@ async function runClaudeCapture(params: {
     );
 
     await new Promise<void>((resolve, reject) => {
+      // Fail typed (B-W7-08): stderr is captured and the close event's exit
+      // code/signal are read - a failing spawned claude rejects with the
+      // code and an excerpt instead of resolving like a success and leaving
+      // the stale bundled fingerprint silently in force.
       const child = spawn(invocation.command, invocation.args, {
         cwd: dirname(settingsPath),
         env: createClaudeCaptureEnv(params.baseUrl),
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "pipe"],
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      });
+
+      let stderrText = "";
+      child.stderr?.on("data", (chunk: Buffer | string) => {
+        stderrText = `${stderrText}${chunk.toString("utf8")}`;
+        if (stderrText.length > 4000) stderrText = stderrText.slice(-4000);
       });
 
       const timeout = setTimeout(() => {
         child.kill("SIGKILL");
-        reject(new Error("capture timed out"));
+        reject(
+          new Error(
+            `the claude fingerprint capture timed out after ${params.timeoutMs}ms and the spawned claude was killed`,
+          ),
+        );
       }, params.timeoutMs);
 
       child.once("error", (error) => {
@@ -520,8 +534,18 @@ async function runClaudeCapture(params: {
         reject(error);
       });
 
-      child.once("close", () => {
+      child.once("close", (code, signal) => {
         clearTimeout(timeout);
+        if (code !== 0 || signal) {
+          const excerpt = stderrText.trim().replace(/\s+/g, " ").slice(-400);
+          reject(
+            new Error(
+              `the claude fingerprint capture failed: the spawned claude exited ${signal ? `on signal ${signal}` : `with exit code ${code}`}`
+                + (excerpt ? `; stderr: ${excerpt}` : "; the spawned claude produced no stderr"),
+            ),
+          );
+          return;
+        }
         resolve();
       });
     });
@@ -669,11 +693,21 @@ export async function captureLiveTemplateAsync(
 
     const captured = capturedRequest as CapturedRequest | null;
     if (!captured) {
-      return null;
+      // Fail typed (B-W7-08): the spawned claude exited cleanly but never
+      // presented the capture nonce - previously this returned null and the
+      // stale bundled fingerprint silently stayed in force.
+      throw new Error(
+        "the claude fingerprint capture failed: the spawned claude exited cleanly without reaching the capture server",
+      );
     }
 
     const template = extractTemplate(captured);
-    if (template && options.cacheControlEvidencePath) {
+    if (!template) {
+      throw new Error(
+        "the claude fingerprint capture failed: the captured request body is not a recognizable Claude Code template",
+      );
+    }
+    if (options.cacheControlEvidencePath) {
       await writeFile(
         options.cacheControlEvidencePath,
         `${JSON.stringify({
@@ -684,8 +718,6 @@ export async function captureLiveTemplateAsync(
       );
     }
     return template;
-  } catch {
-    return null;
   } finally {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
@@ -712,19 +744,29 @@ export async function refreshLiveFingerprintAsync(options?: {
   try {
     const live = await captureLiveTemplateAsync(options?.timeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS);
     if (!live) {
+      // captureLiveTemplateAsync resolves null only when no claude binary is
+      // available (already probed above; defensive) - not a failure.
       return null;
     }
 
     const scrubbed = scrubTemplate(live, { dropMcpTools: false });
     const comparableTemplate = prepareBundledTemplate(scrubTemplate(live, { dropMcpTools: true }));
     if (!matchesBundledClaudeCodeFingerprint(comparableTemplate)) {
+      // The deliberate guard: the capture succeeded but produced a template
+      // that does not match the bundled fingerprint identity - refusing the
+      // live template is a decision, not a silent process failure.
       return null;
     }
 
     await writeLiveCache(scrubbed);
     return applyBundledTemplateFallbacks(scrubbed);
-  } catch {
-    return null;
+  } catch (error) {
+    // Fail typed (B-W7-08): a capture process failure (spawn exit, timeout,
+    // never reached the server) propagates to the caller so the reason is
+    // visible; the stale bundled fingerprint never silently stays in force.
+    throw error instanceof Error
+      ? error
+      : new Error(`the claude fingerprint refresh failed: ${String(error)}`);
   }
 }
 

@@ -398,7 +398,12 @@ describe("fingerprint-capture", () => {
       },
     });
 
-    await captureLiveTemplateAsync(3_000);
+    // B-W7-08 migration: the no-op capture override simulates a claude that
+    // exits cleanly without reaching the capture server, which now fails
+    // typed; the row's intent - the requested capture model - is unchanged.
+    await expect(captureLiveTemplateAsync(3_000)).rejects.toThrow(
+      /exited cleanly without reaching the capture server/,
+    );
 
     expect(requestedModel).toBe("claude-opus-4-8");
   });
