@@ -209,7 +209,15 @@ export function notImplementedResponse(provider: ProviderId, route: GatewayRoute
 function readPort(value: string | undefined, fallback: number): number {
   if (!value) return fallback;
   const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    // B-W7-83: an explicitly-set invalid port is a misconfiguration - it
+    // must never silently start the gateway on the default port while the
+    // operator believes their port is honored.
+    throw new Error(
+      `KYOLI_PORT="${value}" is not a valid port; remediation=set a positive integer or unset it to use the default ${fallback}`,
+    );
+  }
+  return parsed;
 }
 
 function readBodySessionId(body: unknown): string | undefined {
