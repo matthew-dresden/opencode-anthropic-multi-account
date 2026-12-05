@@ -448,8 +448,11 @@ async function recordAccountResult(
     return;
   }
 
-  // B-W7-81: a non-ok response with no failure signal used to fall through every
-  // ledger branch unrecorded - the transport class now lands in the failure ledger
+  // B-W7-81: a signal-less non-ok response lands in the failure ledger as a transport
+  // failure only when the status is outside {401,403,429} and is transport class (>= 500) -
+  // failureClassFromStatus itself returns nothing below 500, and a neutral signal means
+  // the layer below explicitly classified the result benign, which the ledger respects
+  if (failure || response.status < 500) return;
   await input.accounts.recordFailure(accountId, {
     status: response.status,
     message: `transport failure (status ${response.status})`,

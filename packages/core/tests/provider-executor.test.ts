@@ -550,4 +550,79 @@ describe("executeWithAccountFailover", () => {
     expect(recorded?.lastFailureMessage).toContain("502");
     expect(recorded?.lastUsedAt).toBeUndefined();
   });
+
+  it("records nothing for a non-ok response carrying an explicit neutral failure signal", async () => {
+    const store = new MemoryAccountStore();
+    const account = await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: { accessToken: "token" },
+    });
+
+    const response = await executeWithAccountFailover({
+      provider: "codex",
+      kind: "oauth",
+      accounts: new StickyAccountPool(store),
+      configuredCredential: {
+        value: "token",
+        accountId: account.id,
+      },
+      sessionKey: "neutral-verdict-respected",
+      maxAttempts: 1,
+      missingCredentialResponse: () => new Response("missing", { status: 401 }),
+      failureMessage: (status) => `failed ${status}`,
+      selectCredential: async () => undefined,
+      execute: async () => ({
+        response: new Response("benign verdict", { status: 400 }),
+        downstreamVisible: true,
+        failure: {
+          class: "neutral",
+          phase: "terminal",
+          message: "benign verdict - not an account failure",
+          httpStatus: 400,
+          retryScope: "none",
+        },
+      }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe("benign verdict");
+    const recorded = await store.get(account.id);
+    expect(recorded?.failureCount).toBe(0);
+    expect(recorded?.lastFailureClass).toBeUndefined();
+    expect(recorded?.lastFailureMessage).toBeUndefined();
+    expect(recorded?.lastUsedAt).toBeUndefined();
+  });
+
+  it("records nothing for a signal-less non-ok response below the transport class", async () => {
+    const store = new MemoryAccountStore();
+    const account = await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: { accessToken: "token" },
+    });
+
+    const response = await executeWithAccountFailover({
+      provider: "codex",
+      kind: "oauth",
+      accounts: new StickyAccountPool(store),
+      configuredCredential: {
+        value: "token",
+        accountId: account.id,
+      },
+      sessionKey: "sub-transport-4xx-unrecorded",
+      maxAttempts: 1,
+      missingCredentialResponse: () => new Response("missing", { status: 401 }),
+      failureMessage: (status) => `failed ${status}`,
+      selectCredential: async () => undefined,
+      execute: async () => new Response("caller error", { status: 400 }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe("caller error");
+    const recorded = await store.get(account.id);
+    expect(recorded?.failureCount).toBe(0);
+    expect(recorded?.lastFailureMessage).toBeUndefined();
+    expect(recorded?.lastUsedAt).toBeUndefined();
+  });
 });
