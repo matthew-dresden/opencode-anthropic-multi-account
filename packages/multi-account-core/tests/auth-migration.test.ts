@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { setupTestEnv } from "./helpers";
 import { AccountStore } from "../src/account-store";
-import { migrateFromAuthJson } from "../src/auth-migration";
+import { isAuthMigrationReadError, migrateFromAuthJson } from "../src/auth-migration";
 
 describe("migrateFromAuthJson", () => {
   let dir: string;
@@ -87,11 +87,70 @@ describe("migrateFromAuthJson", () => {
     expect(result).toBe(false);
   });
 
-  it("returns false when auth.json contains invalid JSON", async () => {
+  // B-W7-70: a corrupt auth.json is NOT "nothing to migrate" - the file
+  // exists and may hold real credentials, so swallowing the corruption
+  // into `false` strands the user's credential at first use with zero
+  // signal. File-level corruption fails typed; entry-level gaps (no
+  // matching provider key, non-oauth entry, empty refresh) stay the
+  // legitimate `false` contract.
+  it("rejects typed when auth.json contains invalid JSON", async () => {
     await fs.writeFile(join(dir, "auth.json"), "not valid json {{{", "utf-8");
 
-    const result = await migrateFromAuthJson("anthropic", store);
+    let caught: unknown;
+    try {
+      await migrateFromAuthJson("anthropic", store);
+    } catch (error) {
+      caught = error;
+    }
+    expect(isAuthMigrationReadError(caught)).toBe(true);
+    if (!isAuthMigrationReadError(caught)) return;
+    expect(caught.reason).toBe("corrupt");
+    expect(caught.message).toMatch(/auth\.json/);
+    expect(caught.message).toMatch(/nothing to migrate/);
+    expect(caught.path).toBe(join(dir, "auth.json"));
+    const storage = await store.load();
+    expect(storage.accounts).toHaveLength(0);
+  });
 
+  it("rejects typed when auth.json holds JSON that is not an object", async () => {
+    await fs.writeFile(join(dir, "auth.json"), '["not","an","auth","object"]', "utf-8");
+
+    let caught: unknown;
+    try {
+      await migrateFromAuthJson("anthropic", store);
+    } catch (error) {
+      caught = error;
+    }
+    expect(isAuthMigrationReadError(caught)).toBe(true);
+    if (!isAuthMigrationReadError(caught)) return;
+    expect(caught.reason).toBe("corrupt");
+  });
+
+  it("rejects typed when auth.json exists but is unreadable (EACCES)", async () => {
+    const authPath = join(dir, "auth.json");
+    await fs.writeFile(authPath, JSON.stringify({
+      anthropic: { type: "oauth", refresh: "rt_locked", access: "at_locked", expires: 1700000000000 },
+    }), "utf-8");
+
+    try {
+      await fs.chmod(authPath, 0o000);
+      let caught: unknown;
+      try {
+        await migrateFromAuthJson("anthropic", store);
+      } catch (error) {
+        caught = error;
+      }
+      expect(isAuthMigrationReadError(caught)).toBe(true);
+      if (!isAuthMigrationReadError(caught)) return;
+      expect(caught.reason).toBe("unreadable");
+      expect(caught.code).toBe("EACCES");
+    } finally {
+      await fs.chmod(authPath, 0o600);
+    }
+  });
+
+  it("still returns false when auth.json is simply missing (the fresh path, unchanged)", async () => {
+    const result = await migrateFromAuthJson("anthropic", store);
     expect(result).toBe(false);
   });
 
