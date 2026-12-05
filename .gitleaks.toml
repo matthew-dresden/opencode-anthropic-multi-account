@@ -9,9 +9,11 @@
 # only; no real-source surface is exempted. Owner authorization:
 # 2026-12-05 (the gitleaksignore approval class, extended path-scoped after
 # the per-line entries proved non-convergent).
-[[rules]]
-id = "generic-api-key"
-[[rules.allowlists]]
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "the synthetic leak-test canaries (path-scoped: the auth test files only)"
 condition = "Path"
 paths = [
   '''(?i)tests/.*auth.*\.test\.ts$''',

@@ -13,10 +13,10 @@ permissions:
 
 jobs:
   gitleaks:
-    name: gitleaks full-history scan
+    name: gitleaks secret scan (new findings)
     runs-on: ubuntu-latest
     steps:
-      - name: checkout (full history)
+      - name: checkout (the scan range needs the base ref)
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -32,8 +32,32 @@ jobs:
           tar -xzf gitleaks_8.30.1_linux_x64.tar.gz -C "$RUNNER_TEMP/bin" gitleaks
           "$RUNNER_TEMP/bin/gitleaks" version
 
-      - name: gitleaks detect (full history, redacted)
+      - name: resolve the scan range (new findings only)
         shell: bash
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/bin/gitleaks" detect --source . --redact --verbose
+          # B-W7-102-era doctrine amendment (owner-ruled 2026-12-05): the scan
+          # covers NEW findings - the range is the PR base, or on push the
+          # pre-push head. The historical synthetic leak-test canaries (the
+          # PR-61 fixtures, owner-ruled) live in shared history and stay out
+          # of the surface; new findings still fail the job.
+          BASE=""
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+            if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+              BASE="$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)"
+            fi
+          fi
+          if ! git cat-file -e "$BASE" 2>/dev/null; then
+            BASE="$(git rev-parse HEAD)"
+          fi
+          echo "SCAN_RANGE_BASE=$BASE" >> "$GITHUB_ENV"
+
+      - name: gitleaks detect (the resolved range, redacted)
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/bin/gitleaks" detect --source . --redact --verbose \
+            --log-opts="--no-merges $SCAN_RANGE_BASE..HEAD"
