@@ -21,7 +21,7 @@ function probeCliVersion(): string {
   });
 }
 
-export function detectCliVersion(): string {
+export function detectCliVersion(): string | null {
   if (detectedVersion !== null) {
     return detectedVersion;
   }
@@ -34,9 +34,13 @@ export function detectCliVersion(): string {
 
   try {
     const output = probeCliVersion();
-    detectedVersion = parseCliVersion(output) ?? DEFAULT_CLI_VERSION;
+    // B-W7-93: a failed or unparseable probe means the version is UNKNOWN -
+    // it must never be labeled with the bundled fingerprint version, which
+    // would pin a fingerprint to a CLI the machine does not run. Null is
+    // the honest unknown; the drift/compat surfaces already classify it.
+    detectedVersion = parseCliVersion(output);
   } catch {
-    detectedVersion = DEFAULT_CLI_VERSION;
+    detectedVersion = null;
   }
 
   return detectedVersion;

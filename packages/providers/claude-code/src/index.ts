@@ -1213,7 +1213,11 @@ function transformRequestBody(
       bodyFieldOrder: templateMetadata.bodyFieldOrder,
       cacheControl,
       ccVersion: CLAUDE_CODE_VERSION,
-      cch: randomCch(),
+      // B-W7-98: an unseeded version never ships a random cch - the
+      // deterministic stamp (stampClaudeCodeCch post-assembly) fills the
+      // seeded case, and unknown seeds keep the placeholder per the cch
+      // doctrine. A per-request random value is fabricated client evidence.
+      cch: undefined,
       defaultTools: getClaudeCodeTemplateTools(),
       identity: {
         accountUuid: options.identity.accountUuid,
@@ -1236,10 +1240,6 @@ function transformRequestBody(
 
 function readClaudeRequestModel(body: unknown, fallback: string | undefined): string | undefined {
   return readString(readRecord(body)?.model) ?? fallback;
-}
-
-function randomCch(): string {
-  return randomBytes(3).toString("hex").slice(0, 5);
 }
 
 function buildUpstreamHeaders(input: {

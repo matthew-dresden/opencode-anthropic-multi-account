@@ -57,18 +57,18 @@ describe("detectCliVersion", () => {
     });
   });
 
-  test("falls back when the Claude binary is missing", () => {
+  test("reports unknown (null) when the Claude binary is missing - never the bundled version (B-W7-93)", () => {
     execFileSyncMock.mockImplementation(() => {
       throw new Error("missing");
     });
 
-    expect(detectCliVersion()).toBe(DEFAULT_CLI_VERSION);
+    expect(detectCliVersion()).toBeNull();
   });
 
-  test("falls back when the version output does not contain a strict semver", () => {
+  test("reports unknown (null) when the version output does not contain a strict semver (B-W7-93)", () => {
     execFileSyncMock.mockReturnValue("claude dev-build\n");
 
-    expect(detectCliVersion()).toBe(DEFAULT_CLI_VERSION);
+    expect(detectCliVersion()).toBeNull();
   });
 
   test("uses the env override before probing the binary", () => {
