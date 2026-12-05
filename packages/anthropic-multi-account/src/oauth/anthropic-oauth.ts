@@ -6,7 +6,7 @@ import { claudeCodeIntegration } from "../claude-code";
 import { startCallbackServer } from "./callback-server";
 import { generatePKCE, generateState } from "./pkce";
 import { runNodeTokenRequest } from "./token-node-request";
-import { fetchProfile, fetchUsage } from "../usage";
+import { fetchProfile } from "../usage";
 import { getJsonErrorPosition } from "../shared/error-utils";
 import {
   TokenResponseSchema,
@@ -25,7 +25,6 @@ let browserExec: BrowserExec = (command, callback) => {
 
 let callbackServerStarter: typeof startCallbackServer = startCallbackServer;
 let profileFetcher: typeof fetchProfile = fetchProfile;
-let usageFetcher: typeof fetchUsage = fetchUsage;
 
 interface NodeTokenEnvelope {
   ok?: boolean;
@@ -102,10 +101,23 @@ function getOpenBrowserCommand(url: string, platform = process.platform): string
 }
 
 function openBrowser(url: string): void {
+  const command = getOpenBrowserCommand(url);
+  // B-W7-122: a failed launch used to vanish into an empty exec callback and
+  // a silent catch - the login flow announced "waiting for browser
+  // authorization" and the user was stranded without the authorize URL.
+  // Launch failures now surface typed, naming the command and the authorize
+  // URL to open manually (mirrors the cli B-W7-141 fix). The best-effort
+  // nature stays: the OAuth flow can continue with manual URL entry, so a
+  // failed launch never throws.
+  const reportFailure = (detail: string): void => {
+    console.error(`Browser launch failed (${command}: ${detail}); open the authorize URL manually: ${url}`);
+  };
   try {
-    browserExec(getOpenBrowserCommand(url), () => {});
-  } catch {
-    // best-effort
+    browserExec(command, (error) => {
+      if (error) reportFailure(error.message);
+    });
+  } catch (error) {
+    reportFailure(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -257,11 +269,15 @@ export async function loginWithOAuth(callbacks: LoginCallbacks): Promise<Partial
 
     callbacks.onProgress?.("Fetching profile...");
     const profileResult = await profileFetcher(tokens.access_token);
-    try {
-      await usageFetcher(tokens.access_token);
-    } catch {
-      // best-effort
-    }
+    // B-W7-123: the post-exchange usage fetch was removed as dead code. Its
+    // result was discarded from birth (cb9c1c3) - nothing in the
+    // login→store path (addAccount / persistFallback /
+    // replaceAccountCredentials metadata) carries usage, and the usage cache
+    // is populated exclusively by the quota-check flow
+    // (checkAccountQuota → applyUsageCache*, which fetches usage fresh on
+    // demand). fetchUsage also never rejects (fully wrapped, returns
+    // {ok:false, reason}), so the surrounding catch was unreachable. No
+    // consumer could observe the call's removal.
     const profileData = profileResult.ok ? profileResult.data : undefined;
     const now = Date.now();
 
@@ -332,9 +348,6 @@ export const anthropicOAuthTestExports = {
   },
   setProfileFetcherForTest(next: typeof fetchProfile | null): void {
     profileFetcher = next ?? fetchProfile;
-  },
-  setUsageFetcherForTest(next: typeof fetchUsage | null): void {
-    usageFetcher = next ?? fetchUsage;
   },
   setBrowserExecForTest(next: BrowserExec | null): void {
     browserExec = next ?? ((command, callback) => {

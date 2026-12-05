@@ -62,10 +62,6 @@ describe("identity and fingerprint silent degradations surface typed", () => {
         ok: true,
         data: { email: "b54@example.com", planTier: "max" },
       }));
-      anthropicOAuthTestExports.setUsageFetcherForTest(async () => ({
-        ok: false,
-        reason: "not needed",
-      }));
       setNodeTokenRequestRunnerForTest(async () => JSON.stringify({
         ok: true,
         body: JSON.stringify({
