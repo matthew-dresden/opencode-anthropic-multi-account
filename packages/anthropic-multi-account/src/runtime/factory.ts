@@ -236,6 +236,13 @@ async function applyResponseReverseLookup(
     return createStreamingReverseMapper(response, reverseLookup);
   }
 
+  // The remap only applies to deliverable success payloads; error statuses
+  // keep their upstream semantics - the rotation and rate-limit handlers
+  // own those bodies.
+  if (!response.ok) {
+    return response;
+  }
+
   if (!contentType.includes("application/json") || reverseLookup.size === 0) {
     return response;
   }
@@ -248,8 +255,21 @@ async function applyResponseReverseLookup(
       statusText: response.statusText,
       headers: new Headers(response.headers),
     });
-  } catch {
-    return response;
+  } catch (error) {
+    // Fail typed (B-W7-53): an application/json success whose body cannot
+    // be parsed is never returned un-remapped - the client would receive
+    // upstream masked tool names its pending tool lookups can never
+    // resolve, stranding the tool call silently.
+    const cause = error instanceof Error ? error.message : String(error);
+    return new Response(JSON.stringify({
+      error: {
+        message: `the upstream response could not be reverse-remapped to the client tool names; serving it un-remapped would strand the pending tool lookup: ${cause}`,
+        type: "internal_error",
+      },
+    }), {
+      status: 500,
+      headers: { "content-type": "application/json" },
+    });
   }
 }
 
@@ -424,7 +444,23 @@ export class AccountRuntimeFactory {
           expires: refreshedAccount.expiresAt,
         },
       })
-      .catch(() => {});
+      .catch((error) => {
+        // Fail loud (B-W7-50): refreshed credentials that cannot be
+        // persisted to the OpenCode auth store are never a silent no-op -
+        // the next process would reload the stale token with no signal
+        // anywhere. The request still proceeds with the fresh token.
+        this.client.app.log({
+          body: {
+            service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
+            level: "error",
+            message: `refreshed credentials for account ${uuid} could not be persisted to the OpenCode auth store`,
+            extra: {
+              accountUuid: uuid,
+              error: sanitizeError(error),
+            },
+          },
+        }).catch(() => {});
+      });
 
     return { accessToken: refreshedAccount.accessToken, expiresAt: refreshedAccount.expiresAt };
   }
