@@ -1,5 +1,15 @@
 # opencode-anthropic-multi-account
 
+## 0.3.57
+
+### Patch Changes
+
+- [`f327938`](https://github.com/other-yuka/kyoli-gam/commit/f3279383f8839c40841d94cd01e18b7229a49c6c) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the identity and fingerprint silent degradations surface typed (B-W7-54/B-W7-55/B-W7-56/B-W7-57/B-W7-58 closed)
+  
+  Five spots in the anthropic multi-account plugin degraded silently. The OAuth login's identity resolution replaced a missing account identity with a random uuid (B-W7-54) - with no uuid from the token response and no readable local Claude identity, every login minted a fresh identity no stored account could match, so identity continuity broke on every re-login; a login with neither a token-carried uuid nor a stored local uuid now mints a fresh account uuid AND persists it to the local Claude identity store - the next login keeps the same identity (continuity via persistence; the random-UUID-per-login churn is gone), a uuid-bearing token still wins over the stored local uuid, a corrupt/unparsable identity file is never clobbered, and the deviceId random mint stays legitimate bootstrap behaviour. The Claude identity loader silently skipped unreadable `~/.claude.json` candidates (B-W7-55) - a present-but-unreadable or malformed candidate collapsed into the empty identity, disabling the session heartbeat with no signal anywhere; the loader now reports each skipped candidate as a typed read failure (`loadClaudeIdentityWithFailures`) naming the path and the cause, the plugin init surfaces them at error level naming the heartbeat consequence, while candidates that are simply absent stay legitimate silence and the empty identity remains the non-fatal contract. The auth menu's OAuth start swallowed its own failure (B-W7-56) - a bare catch replaced the real failure with the generic "Failed to start OAuth flow", so a probe-gate refusal looked identical to any other breakdown; the failed flow result now carries the actual cause sanitized of credential-shaped fragments, while the flow still ends in the non-fatal failed result. The plugin init's live fingerprint refresh logged its failure at debug level only (B-W7-57) - a failed refresh left the stale bundled fingerprint template in force with no signal anywhere; the failure now logs at error level naming that the stale bundled template remains in force, while the stale-template-in-force contract is unchanged. The release-PR classifier's manifest annotation swallowed manifest I/O errors (B-W7-58) - a manifest that could not be read or parsed came back without a packageName, which the classifier then misread as "package manifest differs from the release plan"; `addPackageNames` now fails loud naming the manifest path and the underlying cause, aborting the classification instead of emitting a wrong reason, while readable manifests still annotate and non-generated files pass through untouched.
+- Updated dependencies [[`f327938`](https://github.com/other-yuka/kyoli-gam/commit/f3279383f8839c40841d94cd01e18b7229a49c6c)]:
+  - opencode-multi-account-core@0.3.57
+
 ## 0.3.56
 
 ### Patch Changes
