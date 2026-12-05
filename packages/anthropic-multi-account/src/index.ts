@@ -153,6 +153,10 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
       sessionId,
       deviceId,
       accessToken,
+      // Fail loud (B-W7-52): persistent heartbeat failures (including
+      // post-revocation 401s) surface through the client log; individual
+      // failures still never propagate to callers.
+      client,
     });
   };
 
@@ -225,11 +229,16 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
       debugLog(client, "Bootstrap auth sync completed", { phase, synced });
       return synced;
     } catch (error) {
+      // Fail loud (B-W7-49): a bootstrap auth sync failure is never a
+      // debug-only footnote - the plugin would proceed with zero synced
+      // accounts and no signal anywhere. The failure is surfaced at error
+      // level naming the phase; the plugin still proceeds (returning false
+      // stays the non-fatal contract).
       client.app.log({
         body: {
           service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-          level: "debug",
-          message: "bootstrap auth sync failed",
+          level: "error",
+          message: `bootstrap auth sync failed (${phase}); the plugin proceeds without synced accounts`,
           extra: {
             phase,
             error: sanitizeError(error),

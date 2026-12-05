@@ -1,15 +1,25 @@
 import { getUpstreamSessionId } from "./request/upstream-request";
 import { claudeCodeIntegration } from "./claude-code";
 import { getAnthropicVersion } from "./request/headers";
+import { ANTHROPIC_OAUTH_ADAPTER } from "./shared/constants";
+import type { PluginClient } from "./shared/types";
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const CLIENT_PLATFORM = "cli";
+// The heartbeat never propagates failures to callers (the presence endpoint
+// is fire-and-forget), but persistent failures are never silent: once the
+// streak reaches this threshold the failure surfaces loud, and it resurfaces
+// on every REPEAT_EVERY-th additional consecutive failure while the outage
+// lasts. A single success resets the streak.
+const HEARTBEAT_PERSISTENT_FAILURE_THRESHOLD = 3;
+const HEARTBEAT_PERSISTENT_FAILURE_REPEAT_EVERY = 10;
 
 interface HeartbeatOptions {
   sessionId: string;
   deviceId: string;
   accessToken: string;
   intervalMs?: number;
+  client?: PluginClient;
 }
 
 interface HeartbeatHandle {
@@ -31,6 +41,12 @@ function fetchFn(): typeof globalThis.fetch {
   return testOverrides.fetch ?? globalThis.fetch;
 }
 
+function shouldReportPersistentFailure(consecutiveFailures: number): boolean {
+  return consecutiveFailures === HEARTBEAT_PERSISTENT_FAILURE_THRESHOLD
+    || (consecutiveFailures > HEARTBEAT_PERSISTENT_FAILURE_THRESHOLD
+      && (consecutiveFailures - HEARTBEAT_PERSISTENT_FAILURE_THRESHOLD) % HEARTBEAT_PERSISTENT_FAILURE_REPEAT_EVERY === 0);
+}
+
 export function startHeartbeat(options: HeartbeatOptions): HeartbeatHandle {
   testOverrides.onStart?.(options);
 
@@ -39,10 +55,30 @@ export function startHeartbeat(options: HeartbeatOptions): HeartbeatHandle {
     deviceId,
     accessToken,
     intervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS,
+    client,
   } = options;
 
   let activeController: AbortController | null = null;
   let stopped = false;
+  let consecutiveFailures = 0;
+
+  const reportPersistentFailure = (detail: { status?: number; error?: string }): void => {
+    if (!client) return;
+    client.app.log({
+      body: {
+        service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
+        level: "error",
+        message: `session heartbeat persistently failing (${consecutiveFailures} consecutive attempts${
+          detail.status !== undefined ? `, last status ${detail.status}` : ""
+        }${detail.error !== undefined ? `, last error: ${detail.error}` : ""})`,
+        extra: {
+          sessionId,
+          consecutiveFailures,
+          ...detail,
+        },
+      },
+    }).catch(() => {});
+  };
 
   const sendPresence = async (): Promise<void> => {
     if (stopped) return;
@@ -51,7 +87,7 @@ export function startHeartbeat(options: HeartbeatOptions): HeartbeatHandle {
     activeController = controller;
 
     try {
-      await fetchFn()(presenceUrl(sessionId), {
+      const response = await fetchFn()(presenceUrl(sessionId), {
         method: "POST",
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -65,9 +101,30 @@ export function startHeartbeat(options: HeartbeatOptions): HeartbeatHandle {
         }),
         signal: controller.signal,
       });
-    } catch {
-      // Intentional silent catch: the presence endpoint is undocumented
-      // and heartbeat failures must never propagate to callers.
+
+      if (!response.ok) {
+        // A resolved non-OK response (e.g. a post-revocation 401) is a
+        // heartbeat failure just like a network error - the endpoint is
+        // telling us the presence write was rejected.
+        consecutiveFailures += 1;
+        if (shouldReportPersistentFailure(consecutiveFailures)) {
+          reportPersistentFailure({ status: response.status });
+        }
+        return;
+      }
+
+      consecutiveFailures = 0;
+    } catch (error) {
+      if (stopped) {
+        // A stop()-triggered abort is shutdown, not a heartbeat failure.
+        return;
+      }
+      consecutiveFailures += 1;
+      if (shouldReportPersistentFailure(consecutiveFailures)) {
+        reportPersistentFailure({
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     } finally {
       if (activeController === controller) {
         activeController = null;

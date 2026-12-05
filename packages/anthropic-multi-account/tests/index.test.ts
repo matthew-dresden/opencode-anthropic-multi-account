@@ -411,6 +411,7 @@ describe("index", () => {
         sessionId: "session-test",
         deviceId: expect.stringMatching(/.+/),
         accessToken: expect.stringMatching(/.+/),
+        client: expect.objectContaining({ app: expect.anything() }),
       });
     } finally {
       await cleanup();
