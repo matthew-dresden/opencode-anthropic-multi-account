@@ -1,7 +1,8 @@
 import { promises as fs } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
-import { getConfigDir } from "./utils";
+import { getErrorCode, getConfigDir } from "./utils";
+import { getJsonErrorPosition } from "./parse-error";
 
 const CLAIMS_FILENAME = "multiauth-claims.json";
 const CLAIM_EXPIRY_MS = 60_000;
@@ -14,6 +15,56 @@ export interface ClaimsManager {
   writeClaim(accountId: string): Promise<void>;
   releaseClaim(accountId: string): Promise<void>;
   isClaimedByOther(claims: ClaimsMap, accountId: string | undefined): boolean;
+}
+
+export type ClaimsReadErrorReason = "unreadable" | "parse";
+
+/**
+ * Typed failure raised when the claims file exists but cannot be loaded.
+ *
+ * B-W7-59: a claim read that fails (EACCES and every other fs error) or a
+ * file that holds no valid claims object used to resolve as "no claims" -
+ * the double-booking class: this process believes it can claim an account
+ * another process holds a live claim on. Only a MISSING file (ENOENT)
+ * reads as "no claims"; every other read failure rejects with this error.
+ */
+export class ClaimsReadError extends Error {
+  readonly path: string;
+  readonly reason: ClaimsReadErrorReason;
+  readonly code?: string;
+
+  constructor(
+    path: string,
+    reason: ClaimsReadErrorReason,
+    options?: { cause?: unknown; code?: string },
+  ) {
+    const detail = reason === "unreadable"
+      ? `the file could not be read (${options?.code ?? "unknown fs error"})`
+      : "the file is not a valid claims object";
+    super(
+      `The cross-process claims file could not be loaded (${detail}): ${path}. `
+        + "Claims count as absent ONLY when the file does not exist; an unreadable or corrupt claims file fails typed "
+        + "because assuming \"no claims\" while another process holds a live claim enables double-booking. "
+        + "Remediation: repair the file's permissions or content; deleting it is safe (claims self-expire and dead "
+        + "owners are ignored) but forfeits this process's knowledge of other processes' live claims.",
+      options,
+    );
+    this.name = "ClaimsReadError";
+    this.path = path;
+    this.reason = reason;
+    this.code = options?.code;
+    Object.setPrototypeOf(this, ClaimsReadError.prototype);
+  }
+}
+
+export function isClaimsReadError(error: unknown): error is ClaimsReadError {
+  if (error instanceof ClaimsReadError) return true;
+  if (!(error instanceof Error)) return false;
+
+  const candidate = error as Error & Partial<ClaimsReadError>;
+  return candidate.name === "ClaimsReadError"
+    && typeof candidate.path === "string"
+    && (candidate.reason === "unreadable" || candidate.reason === "parse");
 }
 
 function getClaimsPath(filename: string): string {
@@ -32,17 +83,21 @@ function isClaimShape(value: unknown): value is { pid: number; at: number } {
   );
 }
 
-function parseClaims(raw: string): ClaimsMap {
+function parseClaims(path: string, raw: string): ClaimsMap {
   let parsed: unknown;
 
   try {
     parsed = JSON.parse(raw);
-  } catch {
-    return {};
+  } catch (error) {
+    // Fragment-free doctrine (B-W7-59): the position figure only - the
+    // raw parser message embeds a content snippet, never surfaced.
+    throw new ClaimsReadError(path, "parse", {
+      cause: new Error(`JSON parse failed at position ${getJsonErrorPosition(error)}`),
+    });
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {};
+    throw new ClaimsReadError(path, "parse");
   }
 
   const claims: ClaimsMap = {};
@@ -103,12 +158,18 @@ async function writeClaimsFile(path: string, claims: ClaimsMap): Promise<void> {
 }
 
 async function readClaimsFile(path: string): Promise<ClaimsMap> {
+  let data: string;
   try {
-    const data = await fs.readFile(path, "utf-8");
-    return parseClaims(data);
-  } catch {
-    return {};
+    data = await fs.readFile(path, "utf-8");
+  } catch (error) {
+    // Fail typed (B-W7-59): only a MISSING file reads as "no claims";
+    // every other read failure (EACCES, EISDIR, ...) rejects - treating
+    // it as no-claims is the double-booking class.
+    const code = getErrorCode(error);
+    if (code === "ENOENT") return {};
+    throw new ClaimsReadError(path, "unreadable", { cause: error, code });
   }
+  return parseClaims(path, data);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -158,28 +219,32 @@ async function withClaimsLock<T>(path: string, fn: () => Promise<T>): Promise<T>
 export function createClaimsManager(filename: string = CLAIMS_FILENAME): ClaimsManager {
   async function readClaims(): Promise<ClaimsMap> {
     const claimsPath = getClaimsPath(filename);
-    try {
-      const parsed = await readClaimsFile(claimsPath);
-      const now = Date.now();
-      const { cleaned, changed } = cleanClaims(parsed, now);
+    // Fail typed (B-W7-59): readClaimsFile's typed failure propagates -
+    // the outer catch that used to swallow it into "no claims" is gone.
+    const parsed = await readClaimsFile(claimsPath);
+    const now = Date.now();
+    const { cleaned, changed } = cleanClaims(parsed, now);
 
-      if (changed) {
-        try {
-          await withClaimsLock(claimsPath, async () => {
-            const current = await readClaimsFile(claimsPath);
-            const latest = cleanClaims(current, Date.now());
-            if (latest.changed) {
-              await writeClaimsFile(claimsPath, latest.cleaned);
-            }
-          });
-        } catch {
-        }
+    if (changed) {
+      try {
+        await withClaimsLock(claimsPath, async () => {
+          const current = await readClaimsFile(claimsPath);
+          const latest = cleanClaims(current, Date.now());
+          if (latest.changed) {
+            await writeClaimsFile(claimsPath, latest.cleaned);
+          }
+        });
+      } catch (error) {
+        // Loud (B-W7-59 adjacent): the claims were read successfully, so
+        // the read succeeds - but the opportunistic cleanup rewrite is
+        // never silently dropped.
+        console.error(
+          `[multi-account-core] claims cleanup rewrite failed for ${claimsPath}; the claims were read but expired entries remain on disk: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
-
-      return cleaned;
-    } catch {
-      return {};
     }
+
+    return cleaned;
   }
 
   async function writeClaim(accountId: string): Promise<void> {
