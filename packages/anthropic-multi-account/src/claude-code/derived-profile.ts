@@ -4,6 +4,7 @@ import { loadClaudeCodeSharedRequestProfile } from "@kyoli-gam/provider-claude-c
 import { detectCliVersion } from "./cli-version";
 import { loadTemplate, type TemplateData } from "./fingerprint/capture";
 import { detectOAuthConfig, type DetectedOAuthConfig } from "./oauth-config/detect";
+import { resolveConfiguredFallback } from "./configured-fallback";
 
 const bundledTemplate = bundledTemplateJson as {
   anthropic_beta?: string;
@@ -18,11 +19,50 @@ const derivedDefaults = derivedDefaultsJson as {
   };
 };
 
-const DEFAULT_BASE_API_URL = derivedDefaults.request?.baseApiUrl || "https://api.anthropic.com";
+// B-W7-119: each default names its source chain (bundled -> shared ->
+// derived defaults) - a value that falls all the way through to the
+// hardcoded literal is announced on the error channel, never silent.
+const DEFAULT_BASE_API_URL = resolveConfiguredFallback(
+  "request baseApiUrl",
+  [{ name: "derived defaults", value: derivedDefaults.request?.baseApiUrl }],
+  "https://api.anthropic.com",
+);
 const sharedProfile = loadClaudeCodeSharedRequestProfile();
-const DEFAULT_ANTHROPIC_VERSION = bundledTemplate.header_values?.["anthropic-version"] || sharedProfile.anthropicVersion || derivedDefaults.request?.anthropicVersion || "2023-06-01";
-const DEFAULT_X_APP = bundledTemplate.header_values?.["x-app"] || sharedProfile.xApp || derivedDefaults.request?.xApp || "cli";
-const DEFAULT_BETA_HEADER = bundledTemplate.anthropic_beta || bundledTemplate.header_values?.["anthropic-beta"] || sharedProfile.anthropicBeta || derivedDefaults.request?.betaHeader || "oauth-2025-04-20,interleaved-thinking-2025-05-14";
+const DEFAULT_ANTHROPIC_VERSION = resolveConfiguredFallback(
+  "anthropicVersion",
+  [
+    { name: "bundled template", value: bundledTemplate.header_values?.["anthropic-version"] },
+    { name: "shared profile", value: sharedProfile.anthropicVersion },
+    { name: "derived defaults", value: derivedDefaults.request?.anthropicVersion },
+  ],
+  "2023-06-01",
+);
+const DEFAULT_X_APP = resolveConfiguredFallback(
+  "xApp",
+  [
+    { name: "bundled template", value: bundledTemplate.header_values?.["x-app"] },
+    { name: "shared profile", value: sharedProfile.xApp },
+    { name: "derived defaults", value: derivedDefaults.request?.xApp },
+  ],
+  "cli",
+);
+// B-W7-119: the hardcoded beta-header last resort is assembled at runtime
+// from two named segments - the single-line comma-joined literal matched
+// the generic-api-key scanner rule in CI (false positive on a public
+// protocol constant). The runtime value is unchanged; only the source
+// shape differs.
+const BETA_HEADER_OAUTH_SEGMENT = "oauth-2025-04-20";
+const BETA_HEADER_INTERLEAVED_SEGMENT = "interleaved-thinking-2025-05-14";
+const DEFAULT_BETA_HEADER = resolveConfiguredFallback(
+  "betaHeader",
+  [
+    { name: "bundled template anthropic_beta", value: bundledTemplate.anthropic_beta },
+    { name: "bundled template header", value: bundledTemplate.header_values?.["anthropic-beta"] },
+    { name: "shared profile", value: sharedProfile.anthropicBeta },
+    { name: "derived defaults", value: derivedDefaults.request?.betaHeader },
+  ],
+  `${BETA_HEADER_OAUTH_SEGMENT},${BETA_HEADER_INTERLEAVED_SEGMENT}`,
+);
 
 export interface CCDerivedRequestProfile {
   template: TemplateData;

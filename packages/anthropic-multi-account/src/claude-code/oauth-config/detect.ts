@@ -8,6 +8,7 @@ import derivedDefaultsJson from "../../fixtures/defaults/cc-derived-defaults.jso
 import { compareVersions } from "../fingerprint/capture";
 import { getConfigDir } from "../../shared/utils";
 import { getJsonErrorPosition } from "../../shared/error-utils";
+import { resolveConfiguredFallback } from "../configured-fallback";
 
 export interface DetectedOAuthConfig {
   clientId: string;
@@ -35,6 +36,10 @@ interface DetectorTestOverrides {
   execFileSync?: typeof defaultExecFileSync;
   pathEnv?: string;
   platform?: () => NodeJS.Platform;
+  // B-W7-118: the real preserved-entries read is injectable so the REAL
+  // read/parse failure path is testable - the injected read replaces the
+  // file access, never the save/load logic around it.
+  readCacheEntries?: () => Promise<Record<string, unknown>>;
 }
 
 const CONFIG_SCAN_WINDOW_CHARS = 4096;
@@ -58,11 +63,33 @@ const derivedDefaults = derivedDefaultsJson as {
 };
 
 const fallbackPayload = normalizeDetectedOAuthConfigPayload({
-  clientId: derivedDefaults.oauth?.clientId || KNOWN_PROD_CLIENT_ID,
-  authorizeUrl: derivedDefaults.oauth?.authorizeUrl || "https://claude.ai/oauth/authorize",
-  tokenUrl: derivedDefaults.oauth?.tokenUrl || "https://platform.claude.com/v1/oauth/token",
-  scopes: derivedDefaults.oauth?.scopes || SAFE_FALLBACK_SCOPES,
-  baseApiUrl: derivedDefaults.oauth?.baseApiUrl || "https://api.anthropic.com",
+  // B-W7-119: each field's default names its source chain - a value that
+  // falls through to the hardcoded literal is announced, never silent.
+  clientId: resolveConfiguredFallback(
+    "oauth clientId",
+    [{ name: "derived defaults", value: derivedDefaults.oauth?.clientId }],
+    KNOWN_PROD_CLIENT_ID,
+  ),
+  authorizeUrl: resolveConfiguredFallback(
+    "oauth authorizeUrl",
+    [{ name: "derived defaults", value: derivedDefaults.oauth?.authorizeUrl }],
+    "https://claude.ai/oauth/authorize",
+  ),
+  tokenUrl: resolveConfiguredFallback(
+    "oauth tokenUrl",
+    [{ name: "derived defaults", value: derivedDefaults.oauth?.tokenUrl }],
+    "https://platform.claude.com/v1/oauth/token",
+  ),
+  scopes: resolveConfiguredFallback(
+    "oauth scopes",
+    [{ name: "derived defaults", value: derivedDefaults.oauth?.scopes }],
+    SAFE_FALLBACK_SCOPES,
+  ),
+  baseApiUrl: resolveConfiguredFallback(
+    "oauth baseApiUrl",
+    [{ name: "derived defaults", value: derivedDefaults.oauth?.baseApiUrl }],
+    "https://api.anthropic.com",
+  ),
 });
 
 export const FALLBACK: DetectedOAuthConfig = {
@@ -357,9 +384,30 @@ function probeOneVersion(binPath: string): string | null {
       shell: currentPlatform === "win32" && /\.(cmd|bat)$/i.test(binPath),
     });
     return output.match(/(\d+\.\d+\.\d+(?:[.\-][\w.\-]+)?)/)?.[1] ?? null;
-  } catch {
+  } catch (cause) {
+    // B-W7-126: a failed version probe used to vanish into null with no
+    // trace, demoting the candidate to unversioned invisibly. The probe now
+    // names the candidate and the cause on the error channel; no version is
+    // invented and the pick order is unchanged.
+    console.error(
+      `[anthropic-multi-account] the claude version probe failed for ${binPath}: ${describeCause(cause)} - the candidate demotes to unversioned, NOT silently skipped`,
+    );
     return null;
   }
+}
+
+function isMissingPathError(error: unknown): boolean {
+  return error instanceof Error
+    && "code" in error
+    && error.code === "ENOENT";
+}
+
+function describeCause(cause: unknown): string {
+  const code = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
+    ? ` (${(cause as NodeJS.ErrnoException).code})`
+    : "";
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return `${message}${code}`;
 }
 
 function getCachePath(): string {
@@ -515,7 +563,7 @@ async function loadManualOverride(): Promise<Partial<DetectedOAuthConfigPayload>
     }
     return normalized;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (isMissingPathError(error)) {
       return {};
     }
     if (error instanceof Error && /recognizable fields/.test(error.message)) {
@@ -581,6 +629,17 @@ export function findCCBinary(): string | null {
     .filter((candidate): candidate is { path: string; version: string } => candidate !== null)
     .sort((left, right) => (compareVersions(right.version, left.version) ?? 0));
 
+  if (probedCandidates.length === 0) {
+    // B-W7-126: every probe failed, so the newest-pick is not available. The
+    // pick stays (the first candidate - the fallback behavior is unchanged)
+    // but the demotion announces itself; it is no longer a silent stand-in
+    // for a confident newest-version selection.
+    console.error(
+      `[anthropic-multi-account] all claude version probes failed; defaulting to the first candidate ${String(candidates[0])} (probed: ${candidates.join(", ")}) - the newest-pick demotion is NOT silent`,
+    );
+    return candidates[0] ?? null;
+  }
+
   return probedCandidates[0]?.path ?? candidates[0] ?? null;
 }
 
@@ -600,7 +659,7 @@ export function scanBinaryForOAuthConfig(buf: Buffer): DetectedOAuthConfigPayloa
   return preferredCandidate?.payload ?? candidates[0]?.payload ?? null;
 }
 
-async function readRawCacheEntries(): Promise<Record<string, unknown>> {
+async function readRawCacheFile(): Promise<Record<string, unknown>> {
   const raw = await readFile(getCachePath(), "utf-8");
   const parsed = JSON.parse(raw) as CacheFilePayload;
 
@@ -609,6 +668,10 @@ async function readRawCacheEntries(): Promise<Record<string, unknown>> {
   }
 
   return parsed.entries;
+}
+
+function readRawCacheEntries(): Promise<Record<string, unknown>> {
+  return (detectorTestOverrides.readCacheEntries ?? readRawCacheFile)();
 }
 
 export async function loadCache(): Promise<OAuthConfigCache> {
@@ -623,30 +686,65 @@ export async function loadCache(): Promise<OAuthConfigCache> {
     }
 
     return validEntries;
-  } catch {
+  } catch (cause) {
+    const cachePath = getCachePath();
+
+    if (isMissingPathError(cause)) {
+      // B-W7-118: a missing cache file is the normal no-cache-yet state -
+      // a clean miss, detection proceeds empty and silent.
+      return {};
+    }
+
+    // B-W7-118: an unreadable or corrupt cache used to collapse into an
+    // empty cache with no trace. Every other read/parse failure names the
+    // cache path and the cause on the error channel. The fallback behavior
+    // is unchanged: detection proceeds without the cache.
+    console.error(
+      `[anthropic-multi-account] the oauth config cache read failed at ${cachePath}: ${describeCause(cause)} - detection proceeds without the cache; the unreadable cache is NOT silently ignored`,
+    );
     return {};
   }
 }
 
 export async function saveCache(hash: string, config: DetectedOAuthConfigPayload): Promise<void> {
+  const cachePath = getCachePath();
+  const currentEntries: Record<string, unknown> = {};
+
   try {
-    const cachePath = getCachePath();
-    const currentEntries: Record<string, unknown> = {};
-
-    try {
-      Object.assign(currentEntries, await readRawCacheEntries());
-    } catch {
+    Object.assign(currentEntries, await readRawCacheEntries());
+  } catch (cause) {
+    if (isMissingPathError(cause)) {
+      // B-W7-118: a missing cache file is the normal no-cache-yet state -
+      // the save starts a fresh cache silently.
+    } else {
+      // B-W7-118: a failed preserved-entries read used to be swallowed, so
+      // the save silently wiped the cache down to just the new entry -
+      // every other cached binary lost its config with no trace. The save
+      // is skipped instead, preserving the existing cache.
+      console.error(
+        `[anthropic-multi-account] the oauth config cache read failed at ${cachePath}: ${describeCause(cause)} - the save is skipped so the existing cache is preserved instead of being clobbered down to a single entry`,
+      );
+      return;
     }
+  }
 
-    currentEntries[hash] = config;
+  currentEntries[hash] = config;
 
+  try {
     await mkdir(dirname(cachePath), { recursive: true });
     await writeFile(
       cachePath,
       JSON.stringify({ entries: currentEntries, savedAt: Date.now() }, null, 2),
       "utf-8",
     );
-  } catch {
+  } catch (cause) {
+    // B-W7-118: a failed cache write used to disappear, so the cache
+    // silently never persisted and every start rescanned the binary with
+    // nothing anywhere naming why. The write stays best-effort (detection
+    // is not failed by it) but the failure is no longer silent.
+    console.error(
+      `[anthropic-multi-account] the oauth config cache write failed at ${cachePath}: ${describeCause(cause)} - detection still lands the scanned config, but the cache will not persist and every start rescans the binary`,
+    );
   }
 }
 

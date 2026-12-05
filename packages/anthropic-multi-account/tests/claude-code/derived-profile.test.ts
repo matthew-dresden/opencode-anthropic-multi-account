@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { writeFile } from "node:fs/promises";
 import {
   loadCCDerivedAuthProfile,
@@ -91,6 +91,56 @@ test("request profile falls back to JSON-derived defaults when template lacks op
       expect(profile.betaHeader).toContain("advisor-tool-2026-03-01");
     } finally {
       await cleanup();
+    }
+  });
+});
+
+describe("B-W7-119: the derived-profile fallback chains name their source", () => {
+  const fixturePath = "../../src/fixtures/defaults/cc-derived-defaults.json";
+
+  function loggedLines(spy: ReturnType<typeof vi.spyOn>): string {
+    return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
+  }
+
+  test("no configured source lands on the hardcoded literal, loudly", async () => {
+    vi.doMock(fixturePath, () => ({ default: {} }));
+    vi.resetModules();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      process.env.ANTHROPIC_CLI_VERSION = "1.2.3";
+      const { loadCCDerivedRequestProfile } = await import("../../src/claude-code/derived-profile");
+      const profile = loadCCDerivedRequestProfile();
+
+      expect(profile.baseApiUrl).toMatch(/^https:\/\//);
+      const logged = loggedLines(errorSpy);
+      expect(logged).toMatch(/hardcoded fallback/);
+      expect(logged).toMatch(/no configured source/);
+      expect(logged).toContain("baseApiUrl");
+      expect(logged).toContain("https://api.anthropic.com");
+    } finally {
+      errorSpy.mockRestore();
+      delete process.env.ANTHROPIC_CLI_VERSION;
+      vi.doUnmock(fixturePath);
+      vi.resetModules();
+    }
+  });
+
+  test("a configured source supplies the values without a hardcoded-fallback warn", async () => {
+    vi.resetModules();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      process.env.ANTHROPIC_CLI_VERSION = "1.2.3";
+      const { loadCCDerivedRequestProfile } = await import("../../src/claude-code/derived-profile");
+      const profile = loadCCDerivedRequestProfile();
+
+      expect(profile.baseApiUrl).toBe("https://api.anthropic.com");
+      expect(loggedLines(errorSpy)).not.toMatch(/hardcoded fallback/);
+    } finally {
+      errorSpy.mockRestore();
+      delete process.env.ANTHROPIC_CLI_VERSION;
+      vi.resetModules();
     }
   });
 });
