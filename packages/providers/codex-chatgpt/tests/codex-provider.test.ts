@@ -3497,6 +3497,54 @@ describe("createCodexChatGPTProvider", () => {
     expect(finalizeCalls).toBe(2);
   });
 
+  it("fails typed when the Codex file finalize poll budget lapses on a retry response", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+    let finalizeCalls = 0;
+
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fileFinalizePollDelayMs: 1,
+      fileFinalizeBudgetMs: 25,
+      fetch: async () => {
+        finalizeCalls += 1;
+        return new Response(JSON.stringify({ status: "retry" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+
+    const response = await provider.handleRequest({
+      request: new Request("http://127.0.0.1:2021/backend-api/files/file_123/uploaded", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      route: "/backend-api/files/uploaded",
+      sessionKey: "session-a",
+      body: {},
+    });
+
+    expect(response.status).toBe(504);
+    expect(await response.json()).toEqual({
+      error: {
+        type: "file_finalize_timeout",
+        code: "file_finalize_timeout",
+        message: expect.stringContaining('still reported status "retry"'),
+      },
+    });
+    expect(finalizeCalls).toBeGreaterThan(1);
+  });
+
   it("rejects oversized Codex file create requests before upstream", async () => {
     const store = new MemoryAccountStore();
     await store.create({
@@ -4652,6 +4700,122 @@ describe("createCodexChatGPTProvider", () => {
     expect(parsed[2]).not.toHaveProperty("choices");
   });
 
+  it("terminates a Codex stream with a typed error when a malformed SSE frame is dropped mid-stream", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () =>
+        new Response(
+          [
+            "event: response.output_text.delta",
+            'data: {"type":"response.output_text.delta","delta":"partial"}',
+            "",
+            "event: response.output_text.delta",
+            "data: {malformed",
+            "",
+            "event: response.completed",
+            'data: {"type":"response.completed","response":{"status":"completed"}}',
+            "",
+          ].join("\n"),
+          {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          },
+        ),
+    });
+
+    const response = await provider.handleRequest({
+      request: new Request("http://127.0.0.1:2021/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "codex/gpt-5.3-codex",
+          messages: [{ role: "user", content: "hello" }],
+          stream: true,
+        }),
+      }),
+      route: "/v1/chat/completions",
+      sessionKey: "session-a",
+      body: {
+        model: "codex/gpt-5.3-codex",
+        messages: [{ role: "user", content: "hello" }],
+        stream: true,
+      },
+      model: "codex/gpt-5.3-codex",
+    });
+
+    const frames = parseSseData(await response.text());
+    const parsed = frames.slice(0, -1).map((frame) => JSON.parse(frame));
+    expect(frames.at(-1)).toBe("[DONE]");
+    expect(parsed).toHaveLength(3);
+    expect(parsed[1]).toMatchObject({
+      choices: [{ delta: { content: "partial" }, finish_reason: null }],
+    });
+    expect(parsed[2]).toMatchObject({
+      error: {
+        type: "upstream_stream_truncated",
+        code: "upstream_stream_truncated",
+        message:
+          "Codex upstream ended the stream mid-response without a completion event; the delivered content may be incomplete.",
+      },
+    });
+    expect(parsed[2]).not.toHaveProperty("choices");
+  });
+
+  it("fails a non-streaming Responses request typed when a malformed SSE frame is dropped mid-stream", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () =>
+        new Response(
+          [
+            "event: response.output_text.delta",
+            'data: {"type":"response.output_text.delta","delta":"partial"}',
+            "",
+            "data: [malformed-frame",
+            "",
+            "event: response.completed",
+            'data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}',
+            "",
+          ].join("\n"),
+          {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          },
+        ),
+    });
+
+    const response = await provider.handleRequest(codexResponsesRequest("session-a"));
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        type: "upstream_stream_truncated",
+        code: "upstream_stream_truncated",
+        message:
+          "Codex upstream ended the stream mid-response without a completion event; the delivered content may be incomplete.",
+      },
+    });
+  });
+
   it("fails a non-streaming chat completion when the Codex stream is empty", async () => {
     const store = new MemoryAccountStore();
     await store.create({
@@ -5069,6 +5233,54 @@ describe("createCodexChatGPTProvider", () => {
     expect(upstreamHeaders["sec-websocket-key"]).toBeUndefined();
     expect(upstreamSocket?.sent).toEqual(['{"type":"response.create"}']);
     expect(upstreamSocket?.closed).toEqual({ code: 1000, reason: "done" });
+  });
+
+  it("fails typed when a malformed response.create frame would be buffered forever", async () => {
+    let upstreamSocket: FakeUpstreamWebSocket | undefined;
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+        accountId: "acct_test",
+      },
+    });
+
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      webSocketFactory: (url, _protocols, init) => {
+        upstreamSocket = new FakeUpstreamWebSocket();
+        queueMicrotask(() => upstreamSocket?.emit("open", {}));
+        return upstreamSocket;
+      },
+    });
+    const downstream = new FakeGatewayWebSocket([
+      { type: "text", data: '{"type":"response.create"' },
+      { type: "close", code: 1000, reason: "done" },
+    ]);
+
+    await provider.handleWebSocket?.({
+      request: new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+        headers: {
+          "sec-websocket-key": "client-key",
+          "sec-websocket-version": "13",
+          "x-codex-turn-state": "turn-test",
+        },
+      }),
+      route: "/backend-api/codex/responses",
+      sessionKey: "session-a",
+      websocket: downstream,
+    });
+
+    expect(downstream.sentText).toHaveLength(1);
+    const terminal = JSON.parse(downstream.sentText[0] ?? "{}");
+    expect(terminal.type).toBe("error");
+    expect(terminal.error?.code).toBe("invalid_turn_frame");
+    expect(downstream.closed?.code).toBe(1008);
+    expect(upstreamSocket).toBeUndefined();
   });
 
   it("normalizes invalid downstream WebSocket close codes before closing upstream", async () => {

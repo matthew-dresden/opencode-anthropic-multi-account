@@ -17,6 +17,17 @@ export function readCodexWebSocketTurn(message: GatewayWebSocketMessage): CodexW
   };
 }
 
+export function readMalformedCodexWebSocketTurn(message: GatewayWebSocketMessage): string | undefined {
+  if (message.type !== "text") return undefined;
+  if (readCodexWebSocketTurn(message) !== undefined) return undefined;
+  if (readJsonRecordFromString(message.data) !== undefined) return undefined;
+  // B-W7-92: a text frame that announces a response.create turn but cannot be
+  // parsed can never become a turn - buffering it would leave the relay waiting
+  // on the replay buffer forever, so the malformed attempt is named instead.
+  if (!message.data.includes("response.create")) return undefined;
+  return `Codex WebSocket received a malformed response.create frame: the payload is not valid JSON, so no turn can start.`;
+}
+
 export function hasCodexResponseCreate(messages: GatewayWebSocketMessage[]): boolean {
   return messages.some((message) => readCodexWebSocketTurn(message) !== undefined);
 }
