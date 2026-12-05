@@ -3759,11 +3759,11 @@ function relayUpstreamMessages(
     if (state.active?.upstream !== upstream) return;
     const data = readWebSocketEventData(event);
     if (typeof data === "string") {
-      void handleUpstreamWebSocketText(state, upstream, credential, data);
+      guardRelayHandler(state, "text-forward", handleUpstreamWebSocketText(state, upstream, credential, data));
       return;
     }
     if (data) {
-      void sendWebSocketBinaryDownstream(state, data);
+      guardRelayHandler(state, "binary-forward", sendWebSocketBinaryDownstream(state, data));
     }
   });
   upstream.addEventListener("close", (event) => {
@@ -3772,13 +3772,40 @@ function relayUpstreamMessages(
     const record = readRecord(event);
     const code = readNumber(record?.code) ?? 1000;
     const reason = readString(record?.reason) ?? "Upstream closed";
-    void safeCloseDownstreamWebSocket(state.context, code, reason, 1011);
+    guardRelayHandler(state, "upstream-close", safeCloseDownstreamWebSocket(state.context, code, reason, 1011));
   });
   upstream.addEventListener("error", (event) => {
     if (state.retiredUpstreams.has(upstream)) return;
     if (state.active?.upstream !== upstream) return;
-    void sendWebSocketError(state.context, "upstream_error", readWebSocketError(event).message)
-      .finally(() => safeCloseDownstreamWebSocket(state.context, 1011, "Upstream error"));
+    guardRelayHandler(
+      state,
+      "upstream-error",
+      sendWebSocketError(state.context, "upstream_error", readWebSocketError(event).message)
+        .finally(() => safeCloseDownstreamWebSocket(state.context, 1011, "Upstream error")),
+    );
+  });
+}
+
+function guardRelayHandler(
+  state: WebSocketRelayState,
+  label: string,
+  handler: Promise<void>,
+): void {
+  void handler.catch((error: unknown) => {
+    // B-W7-42: a relay handler rejection must surface typed and loud - never
+    // die as a silent unhandled rejection with the in-flight frame dropped.
+    const message = error instanceof Error ? error.message : String(error);
+    state.options.onTrace?.({
+      requestId: state.traceRequestId,
+      type: "metadata",
+      provider: "codex",
+      kind: "oauth",
+      sessionKey: state.context.sessionKey,
+      accountId: state.active?.credential.accountId,
+      route: state.context.route,
+      model: state.traceModel,
+      message: `Codex WebSocket relay handler failed (${label}): ${message}`,
+    });
   });
 }
 
@@ -3831,7 +3858,19 @@ async function tryReplayWebSocketFailure(
     preferredAccountId: state.routePlan?.preferredAccountId,
     requirePreferredAccount: state.routePlan?.requirePreferredAccount,
   });
-  if (!next.upstream || !next.credential) return false;
+  if (!next.upstream || !next.credential) {
+    // B-W7-43: every account is dead or unreachable - terminate the relay
+    // downstream with a typed error instead of hanging silently. The frame is
+    // fully handled: the raw upstream failure is never forwarded past the
+    // terminal envelope.
+    await sendWebSocketError(
+      state.context,
+      "upstream_unavailable",
+      next.error?.message ?? "All Codex accounts are exhausted; the relay cannot continue.",
+    );
+    await safeCloseDownstreamWebSocket(state.context, 1011, "All Codex accounts exhausted");
+    return true;
+  }
 
   state.active = { upstream: next.upstream, credential: next.credential };
   relayUpstreamMessages(state, next.upstream, next.credential);

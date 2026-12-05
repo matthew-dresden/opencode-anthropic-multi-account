@@ -5516,7 +5516,283 @@ describe("createCodexChatGPTProvider", () => {
     downstream.pushMessage({ type: "close", code: 1000, reason: "done" });
     await websocketPromise;
   });
+
+  it("surfaces binary relay send failures typed instead of dropping frames as unhandled rejections", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "relay-access",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "relay-refresh",
+        accountId: "acct_relay",
+      },
+    });
+    const traces: AccountExecutionTraceEvent[] = [];
+    const upstreamSockets: FakeUpstreamWebSocket[] = [];
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      onTrace: (event) => traces.push(event),
+      webSocketFactory: () => {
+        const socket = new FakeUpstreamWebSocket();
+        upstreamSockets.push(socket);
+        queueMicrotask(() => socket.emit("open", {}));
+        return socket;
+      },
+    });
+
+    class ClosedBinaryDownstream extends FakeGatewayWebSocket {
+      override async sendBinary(): Promise<void> {
+        throw new Error("downstream binary transport is closed");
+      }
+    }
+    const downstream = new ClosedBinaryDownstream(
+      [{ type: "text", data: '{"type":"response.create"}' }],
+      { waitWhenEmpty: true },
+    );
+    const unhandledRejections: unknown[] = [];
+    const unhandledListener = (reason: unknown): void => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", unhandledListener);
+
+    const websocketPromise = provider.handleWebSocket?.({
+      request: new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+        headers: {
+          "sec-websocket-key": "client-key",
+          "sec-websocket-version": "13",
+          originator: "codex_vscode",
+          "user-agent": "codex_vscode/0.0.0",
+        },
+      }),
+      route: "/backend-api/codex/responses",
+      sessionKey: "session-a",
+      websocket: downstream,
+    });
+
+    await waitFor(() => upstreamSockets[0]?.sent.length === 1);
+    upstreamSockets[0]!.emit("message", { data: new Uint8Array([1, 2, 3]) });
+    await settleUnhandledRejections();
+    process.off("unhandledRejection", unhandledListener);
+
+    expect(unhandledRejections).toEqual([]);
+    expect(traces.some((event) =>
+      event.type === "metadata" &&
+      event.message?.startsWith("Codex WebSocket relay handler failed (binary-forward)") === true
+    )).toBe(true);
+
+    downstream.pushMessage({ type: "close", code: 1000, reason: "done" });
+    await websocketPromise;
+  });
+
+  it("surfaces text relay send failures typed instead of dropping frames as unhandled rejections", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "relay-access",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "relay-refresh",
+        accountId: "acct_relay",
+      },
+    });
+    const traces: AccountExecutionTraceEvent[] = [];
+    const upstreamSockets: FakeUpstreamWebSocket[] = [];
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      onTrace: (event) => traces.push(event),
+      webSocketFactory: () => {
+        const socket = new FakeUpstreamWebSocket();
+        upstreamSockets.push(socket);
+        queueMicrotask(() => socket.emit("open", {}));
+        return socket;
+      },
+    });
+
+    class ClosedTextDownstream extends FakeGatewayWebSocket {
+      override async sendText(): Promise<void> {
+        throw new Error("downstream text transport is closed");
+      }
+    }
+    const downstream = new ClosedTextDownstream(
+      [{ type: "text", data: '{"type":"response.create"}' }],
+      { waitWhenEmpty: true },
+    );
+    const unhandledRejections: unknown[] = [];
+    const unhandledListener = (reason: unknown): void => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", unhandledListener);
+
+    const websocketPromise = provider.handleWebSocket?.({
+      request: new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+        headers: {
+          "sec-websocket-key": "client-key",
+          "sec-websocket-version": "13",
+          originator: "codex_vscode",
+          "user-agent": "codex_vscode/0.0.0",
+        },
+      }),
+      route: "/backend-api/codex/responses",
+      sessionKey: "session-a",
+      websocket: downstream,
+    });
+
+    await waitFor(() => upstreamSockets[0]?.sent.length === 1);
+    upstreamSockets[0]!.emit("message", { data: new Uint8Array([1, 2, 3]) });
+    await waitFor(() => downstream.sentBinary.length === 1);
+    upstreamSockets[0]!.emit("message", {
+      data: '{"type":"response.completed","response":{"id":"resp_relay","status":"completed"}}',
+    });
+    await settleUnhandledRejections();
+    process.off("unhandledRejection", unhandledListener);
+
+    expect(unhandledRejections).toEqual([]);
+    expect(traces.some((event) =>
+      event.type === "metadata" &&
+      event.message?.startsWith("Codex WebSocket relay handler failed (text-forward)") === true
+    )).toBe(true);
+
+    downstream.pushMessage({ type: "close", code: 1000, reason: "done" });
+    await websocketPromise;
+  });
+
+  it("surfaces upstream error relay failures typed instead of dropping them as unhandled rejections", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "relay-access",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "relay-refresh",
+        accountId: "acct_relay",
+      },
+    });
+    const traces: AccountExecutionTraceEvent[] = [];
+    const upstreamSockets: FakeUpstreamWebSocket[] = [];
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      onTrace: (event) => traces.push(event),
+      webSocketFactory: () => {
+        const socket = new FakeUpstreamWebSocket();
+        upstreamSockets.push(socket);
+        queueMicrotask(() => socket.emit("open", {}));
+        return socket;
+      },
+    });
+
+    class ClosedTextDownstream extends FakeGatewayWebSocket {
+      override async sendText(): Promise<void> {
+        throw new Error("downstream text transport is closed");
+      }
+    }
+    const downstream = new ClosedTextDownstream(
+      [{ type: "text", data: '{"type":"response.create"}' }],
+      { waitWhenEmpty: true },
+    );
+    const unhandledRejections: unknown[] = [];
+    const unhandledListener = (reason: unknown): void => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", unhandledListener);
+
+    const websocketPromise = provider.handleWebSocket?.({
+      request: new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+        headers: {
+          "sec-websocket-key": "client-key",
+          "sec-websocket-version": "13",
+          originator: "codex_vscode",
+          "user-agent": "codex_vscode/0.0.0",
+        },
+      }),
+      route: "/backend-api/codex/responses",
+      sessionKey: "session-a",
+      websocket: downstream,
+    });
+
+    await waitFor(() => upstreamSockets[0]?.sent.length === 1);
+    upstreamSockets[0]!.emit("error", { error: new Error("upstream exploded") });
+    await settleUnhandledRejections();
+    process.off("unhandledRejection", unhandledListener);
+
+    expect(unhandledRejections).toEqual([]);
+    expect(traces.some((event) =>
+      event.type === "metadata" &&
+      event.message?.startsWith("Codex WebSocket relay handler failed (upstream-error)") === true
+    )).toBe(true);
+    expect(downstream.closed?.code).toBe(1011);
+
+    downstream.pushMessage({ type: "close", code: 1000, reason: "done" });
+    await websocketPromise;
+  });
+
+  it("terminates the relay with a typed error when every account is dead instead of hanging silently", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "only-access",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-only",
+        accountId: "acct_only",
+      },
+    });
+    const upstreamSockets: FakeUpstreamWebSocket[] = [];
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      webSocketFactory: () => {
+        const socket = new FakeUpstreamWebSocket();
+        socket.onSend = () => {
+          queueMicrotask(() => {
+            socket.emit("message", {
+              data: '{"type":"error","status":429,"error":{"code":"usage_limit_reached","message":"The usage limit has been reached"}}',
+            });
+          });
+        };
+        upstreamSockets.push(socket);
+        queueMicrotask(() => socket.emit("open", {}));
+        return socket;
+      },
+    });
+    const downstream = new FakeGatewayWebSocket(
+      [{ type: "text", data: '{"type":"response.create"}' }],
+      { waitWhenEmpty: true },
+    );
+
+    const websocketPromise = provider.handleWebSocket?.({
+      request: new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+        headers: {
+          "sec-websocket-key": "client-key",
+          "sec-websocket-version": "13",
+          originator: "codex_vscode",
+          "user-agent": "codex_vscode/0.0.0",
+        },
+      }),
+      route: "/backend-api/codex/responses",
+      sessionKey: "session-a",
+      websocket: downstream,
+    });
+
+    await waitFor(() => downstream.sentText.length === 1);
+    const terminal = JSON.parse(downstream.sentText[0] ?? "{}");
+    expect(terminal.type).toBe("error");
+    expect(terminal.error?.code).toBe("upstream_unavailable");
+    await waitFor(() => downstream.closed !== undefined);
+    expect(downstream.closed?.code).toBe(1011);
+    expect(downstream.sentText.join("\n")).not.toContain("usage_limit_reached");
+
+    downstream.pushMessage({ type: "close", code: 1000, reason: "done" });
+    await websocketPromise;
+  });
 });
+
+function settleUnhandledRejections(): Promise<void> {
+  return new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+}
 
 function parseSseData(value: string): string[] {
   return value
