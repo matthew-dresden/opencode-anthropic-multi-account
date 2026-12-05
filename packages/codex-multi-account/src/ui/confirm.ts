@@ -1,1 +1,1 @@
-export { confirm } from "opencode-multi-account-core";
+export { confirm, ConfirmCancelledError } from "opencode-multi-account-core";

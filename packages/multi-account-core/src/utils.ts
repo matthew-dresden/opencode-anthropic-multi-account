@@ -57,8 +57,19 @@ export async function showToast(
   if (getConfig().quiet_mode) return;
   try {
     await client.tui.showToast({ body: { message, variant } });
-  } catch {
-    // TUI may not be available
+  } catch (error) {
+    // B-W7-142: the toast DELIVERY failure is never invisible - the
+    // quiet_mode gate above stays (pinned contract), but the failure
+    // itself is named on the app log channel.
+    const failure = error instanceof Error ? error.message : String(error);
+    await client.app.log({
+      body: {
+        service: "claude-multiauth",
+        level: "error",
+        message: `Toast delivery failed (TUI may be unavailable): ${failure}`,
+        extra: { toastMessage: message, variant },
+      },
+    }).catch(() => {});
   }
 }
 

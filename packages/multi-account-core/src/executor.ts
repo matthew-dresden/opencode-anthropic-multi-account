@@ -87,7 +87,10 @@ function readStickyHeaderFromInit(headers: HeadersInit | undefined): string | un
   return undefined;
 }
 
-function extractFirstUserTextFromBody(body: BodyInit | null | undefined): string | undefined {
+function extractFirstUserTextFromBody(
+  body: BodyInit | null | undefined,
+  onParseFailure?: (error: unknown) => void,
+): string | undefined {
   if (typeof body !== "string") {
     return undefined;
   }
@@ -126,7 +129,10 @@ function extractFirstUserTextFromBody(body: BodyInit | null | undefined): string
       .trim();
 
     return text || undefined;
-  } catch {
+  } catch (error) {
+    // B-W7-143: the parse failure is named before the header fallback -
+    // the fallback priority stays (pinned), the silence does not.
+    onParseFailure?.(error);
     return undefined;
   }
 }
@@ -139,9 +145,15 @@ function buildStickyKeyFromFirstUserText(text: string | undefined): string | und
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
 
-function extractStickyKey(input: RequestInfo | URL, init?: RequestInit): string | undefined {
+function extractStickyKey(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  onParseFailure?: (error: unknown) => void,
+): string | undefined {
   const bodyText = init?.body ?? (input instanceof Request ? input.body : undefined);
-  const firstUserStickyKey = buildStickyKeyFromFirstUserText(extractFirstUserTextFromBody(bodyText));
+  const firstUserStickyKey = buildStickyKeyFromFirstUserText(
+    extractFirstUserTextFromBody(bodyText, onParseFailure),
+  );
   if (firstUserStickyKey) {
     return firstUserStickyKey;
   }
@@ -208,7 +220,13 @@ export function createExecutorForProvider(
     let networkErrorCount = 0;
     let corruptAccountSkips = 0;
     const startupFailureAccounts = new Set<string>();
-    const stickyKey = extractStickyKey(input, init);
+    const stickyKey = extractStickyKey(input, init, (error) => {
+      // B-W7-143: the sticky-key parse failure announces itself on the
+      // loud channel before the session-id header fallback applies.
+      console.error(
+        `[multi-account-core] sticky-key extraction: the request body failed to parse; falling back to the session-id header: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
     const createFetchArguments = responseSupervisor
       ? await createFetchArgumentsFactory(input, init)
       : () => [input, init] as FetchArguments;

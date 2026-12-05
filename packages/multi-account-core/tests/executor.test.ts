@@ -234,6 +234,41 @@ describe("core/executor", () => {
     expect(manager.selectAccount).toHaveBeenCalledWith(expectedStickyKey);
   });
 
+  // B-W7-143: a sticky-key parse failure is never silent - the header
+  // fallback stays (its priority is pinned), but the parse failure is
+  // named on the loud channel first.
+  test("an unparseable body warns on the loud channel and still falls back to the session header", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const account = createAccount();
+    const manager = createSingleAccountManager(account);
+    const runtimeFactory = createQueuedRuntimeFactory({
+      "acct-1": [jsonResponse(200, { ok: true })],
+    });
+    const { executeWithAccountRotation } = createExecutor("Codex");
+
+    try {
+      await executeWithAccountRotation(
+        manager,
+        runtimeFactory,
+        client,
+        "https://api.example.com",
+        {
+          headers: {
+            "x-claude-code-session-id": "session-143",
+          },
+          body: "{ this-is-not-valid-json",
+        },
+      );
+
+      const logged = errorSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(logged).toMatch(/sticky-key/i);
+      expect(logged).toMatch(/parse/i);
+      expect(manager.selectAccount).toHaveBeenCalledWith("session-143");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   test("handles 429 by calling rate-limit handler", async () => {
     const account = createAccount();
     const manager = createSingleAccountManager(account);

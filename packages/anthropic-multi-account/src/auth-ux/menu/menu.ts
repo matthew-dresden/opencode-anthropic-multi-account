@@ -1,6 +1,6 @@
 import { ANSI } from "./ansi";
 import { select, type MenuItem } from "./select";
-import { confirm } from "./confirm";
+import { confirm, ConfirmCancelledError } from "./confirm";
 import { getAccountLabel } from "../../shared/utils";
 import { getPlanLabel } from "../../usage";
 import type { AccountSelectionStrategy, ManagedAccount, UsageLimits } from "../../shared/types";
@@ -96,8 +96,15 @@ export async function showAuthMenu(accounts: ManagedAccount[]): Promise<AuthMenu
     if (!result) return { type: "cancel" };
 
     if (result.type === "delete-all") {
-      const confirmed = await confirm("Delete ALL accounts? This cannot be undone.");
-      if (!confirmed) continue;
+      // B-W7-144: escape/SIGINT on the confirm is a cancellation - the
+      // menu aborts without recording a "No".
+      try {
+        const confirmed = await confirm("Delete ALL accounts? This cannot be undone.");
+        if (!confirmed) continue;
+      } catch (error) {
+        if (error instanceof ConfirmCancelledError) return { type: "cancel" };
+        throw error;
+      }
     }
 
     return result;
@@ -155,8 +162,15 @@ async function showAccountDetails(account: ManagedAccount): Promise<{ action: Ac
     });
 
     if (result === "delete") {
-      const confirmed = await confirm(`Delete ${label}?`);
-      if (!confirmed) continue;
+      // B-W7-144: escape/SIGINT on the confirm is a cancellation - the
+      // details view aborts without recording a "No".
+      try {
+        const confirmed = await confirm(`Delete ${label}?`);
+        if (!confirmed) continue;
+      } catch (error) {
+        if (error instanceof ConfirmCancelledError) return { action: "cancel", account };
+        throw error;
+      }
     }
 
     return { action: result ?? "cancel", account };
