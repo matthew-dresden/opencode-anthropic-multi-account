@@ -1,5 +1,17 @@
 # opencode-multi-account-core
 
+## 0.3.52
+
+### Patch Changes
+
+- [`4fd9734`](https://github.com/other-yuka/kyoli-gam/commit/4fd973429f5674756c9303a8b76ee561825392a2) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the claude-code silent degradations surface typed (B-W7-44/B-W7-45/B-W7-46/B-W7-47 closed)
+  
+  Four spots in the claude-code provider degraded silently. The OAuth account-metadata refresh collapsed profile and usage fetch failures into `undefined` fields (B-W7-44) - a failed fetch was indistinguishable from a success that simply carried no data, so a stale email/plan/usage snapshot looked fresh; each failure now rides on the result as a typed error (`profileError`/`usageError`) naming the source, the message, and the cause, while the surviving source still lands and a full success carries neither error. The OAuth config detector caught everything its detection path threw (B-W7-45) - an unreadable or unhashable claude binary silently swapped the required OAuth config for the bundled constants; a read/hash failure now throws the typed `ClaudeCodeOAuthConfigReadError` naming the binary path, the errno cause class, and the remediation, while a missing binary (an availability result, not a failure) stays the legitimate fallback and a readable binary that scans to nothing still lands the fallback constants. The claude-code model catalog's outer catch ate exactly what the inner loop deliberately preserved (B-W7-46) - a rethrown non-credential selection failure or a network-level request failure was masked as an empty catalog silently serving the verified fallback list; those now fail loud to the caller, while the inner loop's preserved results (credential rotation via `CredentialUnavailableError`, non-401/403 statuses, unparseable bodies, no credentials available) keep serving the verified fallback catalog unchanged. The live fingerprint capture discarded its own purpose (B-W7-47) - a capture that succeeded but revealed the installed CLI drifted from the bundled fingerprint identity was thrown away as a silent null, leaving the stale bundled fingerprint in force with no signal; the drift now fails typed naming the drifted axes (agent identity / tool set) and the remediation, while a matching capture still writes the live cache and returns the template and a missing binary stays a legitimate null. The anthropic-multi-account fingerprint capture suite (a re-export of this module) keeps its Agent SDK-style-capture guard under the new contract: the capture is still rejected, the bundled template stays in force, and no cache is written - the rejection is typed instead of a silent null.
+
+- [`a366669`](https://github.com/other-yuka/kyoli-gam/commit/a366669eb791d79d46940fdf1c3fcd45f1202f63) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: dashboard session releases surface failures typed, never as invisible rejections (B-W7-48 closed)
+  
+  The dashboard's session-release actions were invoked through `void`-discarded promises with no catch in the action callbacks, so a failed sticky-session delete or purge died as an unhandled rejection while the UI implied success. A failed release or purge now surfaces its error message in the dashboard's error banner (a 401 still routes to the admin token prompt instead), matching the account-action error handling.
+
 ## 0.3.51
 
 ### Patch Changes
