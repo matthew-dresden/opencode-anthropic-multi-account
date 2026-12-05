@@ -106,21 +106,40 @@ async function fetchCodexModelCatalogWithCredential(
   };
   if (credential.chatgptAccountId) headers["ChatGPT-Account-ID"] = credential.chatgptAccountId;
 
-  const response = await input.fetchImpl(url, { headers }).catch(() => undefined);
-  if (!response) return { ok: true, models: [] };
+  const response = await input.fetchImpl(url, { headers }).catch((error) => {
+    throw createCodexModelCatalogError(
+      `Codex model catalog request failed: ${error instanceof Error ? error.message : String(error)}`,
+      "codex_model_catalog_network_error",
+      { cause: error },
+    );
+  });
   if (response.status === 401 || response.status === 403) {
     const payload = await response.json().catch(() => undefined);
     return {
       ok: false,
       error: createCodexModelCatalogError(
         readCodexModelCatalogErrorMessage(payload) ?? `Codex model catalog failed with ${response.status}`,
-        response.status,
+        "codex_model_catalog_error",
+        { status: response.status },
       ),
     };
   }
-  if (!response.ok) return { ok: true, models: [] };
+  if (!response.ok) {
+    const payload = await response.json().catch(() => undefined);
+    throw createCodexModelCatalogError(
+      readCodexModelCatalogErrorMessage(payload) ?? `Codex model catalog failed with ${response.status}`,
+      "codex_model_catalog_error",
+      { status: response.status },
+    );
+  }
 
-  const payload = await response.json().catch(() => undefined);
+  const payload = await response.json().catch((error) => {
+    throw createCodexModelCatalogError(
+      "Codex model catalog returned an unparseable JSON body",
+      "codex_model_catalog_unparseable",
+      { status: response.status, cause: error },
+    );
+  });
   return { ok: true, models: mapCodexModelCatalog(payload) };
 }
 
@@ -130,8 +149,15 @@ function readCodexModelCatalogErrorMessage(payload: unknown): string | undefined
   return readString(error?.message) ?? readString(record?.message);
 }
 
-function createCodexModelCatalogError(message: string, status: number): Error {
-  return Object.assign(new Error(message), { status, code: "codex_model_catalog_error" });
+function createCodexModelCatalogError(
+  message: string,
+  code: string,
+  detail?: { status?: number; cause?: unknown },
+): Error {
+  return Object.assign(new Error(message, detail?.cause !== undefined ? { cause: detail.cause } : undefined), {
+    ...(detail?.status !== undefined ? { status: detail.status } : {}),
+    code,
+  });
 }
 
 function pushUnique(values: string[], value: string): void {

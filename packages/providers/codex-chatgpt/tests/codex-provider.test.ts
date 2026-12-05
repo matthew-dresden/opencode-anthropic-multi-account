@@ -442,6 +442,109 @@ describe("createCodexChatGPTProvider", () => {
     });
   });
 
+  it("does not hide Codex catalog network failures behind fallback models", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () => {
+        throw new Error("connection reset by peer");
+      },
+    });
+
+    await expect(provider.listModels()).rejects.toMatchObject({
+      code: "codex_model_catalog_network_error",
+      message: expect.stringContaining("connection reset by peer"),
+    });
+  });
+
+  it("does not hide Codex catalog HTTP failures behind fallback models", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () => new Response(JSON.stringify({ error: { message: "upstream exploded" } }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      }),
+    });
+
+    await expect(provider.listModels()).rejects.toMatchObject({
+      status: 500,
+      code: "codex_model_catalog_error",
+      message: "upstream exploded",
+    });
+  });
+
+  it("does not hide Codex catalog parse failures behind fallback models", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () => new Response("<html>gateway timeout</html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+    });
+
+    await expect(provider.listModels()).rejects.toMatchObject({
+      code: "codex_model_catalog_unparseable",
+    });
+  });
+
+  it("serves the verified fallback catalog when a live catalog legitimately reports no models", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "access-test",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "refresh-test",
+      },
+    });
+
+    const provider = createCodexChatGPTProvider({
+      accounts: new StickyAccountPool(store),
+      fetch: async () => new Response(JSON.stringify({ models: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    });
+
+    const models = await provider.listModels();
+    const ids = models.map((model) => model.upstreamId);
+
+    expect(ids).toEqual(expect.arrayContaining(["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]));
+  });
+
   it("records OAuth refresh error codes when compact refresh fails", async () => {
     const store = new MemoryAccountStore();
     const account = await store.create({
