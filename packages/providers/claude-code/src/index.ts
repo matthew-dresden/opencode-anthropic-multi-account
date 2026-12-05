@@ -250,8 +250,7 @@ export function createClaudeCodeProvider(
   const pacer = createClaudeCodePacer(resolvePacingOptions(options.pacing));
   const drainOnCancel = options.drainOnCancel ?? readBooleanEnv("KYOLI_CLAUDE_DRAIN_ON_CANCEL");
   const drainTimeoutMs = readNonNegativeInteger(options.drainTimeoutMs) ??
-    readNonNegativeInteger(process.env.KYOLI_CLAUDE_DRAIN_TIMEOUT_MS) ??
-    5 * 60 * 1000;
+    readNonNegativeIntegerEnv("KYOLI_CLAUDE_DRAIN_TIMEOUT_MS", 5 * 60 * 1000);
   const retryContext1m = options.retryContext1m ?? true;
   const retryRejectedBetas = options.retryRejectedBetas ?? true;
   const sessionRotation = resolveSessionRotationOptions(options.sessionRotation);
@@ -422,7 +421,7 @@ async function fetchWithClaudeRetries(input: {
 
   if (response.status !== 400 && response.status !== 429) return response;
 
-  let bodyText = await response.clone().text().catch(() => "");
+  let bodyText = await readClaudeCodeErrorBody(response);
   const effortRejection = response.status === 400
     ? parseEffortCapabilityRejection(bodyText)
     : null;
@@ -436,7 +435,7 @@ async function fetchWithClaudeRetries(input: {
       body = clamped.body;
       response = await dispatchClaudeRequest(dispatchInput(body), excludedBetas, 1);
       if (response.status !== 400 && response.status !== 429) return response;
-      bodyText = await response.clone().text().catch(() => "");
+      bodyText = await readClaudeCodeErrorBody(response);
     }
   }
 
@@ -483,6 +482,22 @@ async function dispatchClaudeRequest(
     body,
     duplex: "half",
   } as RequestInit);
+}
+
+// B-W7-133: an unreadable error body used to collapse into "" via
+// `.catch(() => ""`) - effort and beta rejection detection silently
+// disabled for that response with no trace.
+async function readClaudeCodeErrorBody(response: Response): Promise<string> {
+  try {
+    return await response.clone().text();
+  } catch (cause) {
+    console.error(
+      `[provider-claude-code] the ${response.status} error body is unreadable (${
+        cause instanceof Error ? cause.message : String(cause)
+      }); effort and beta rejection detection are skipped for this response - the skip is NOT silent`,
+    );
+    return "";
+  }
 }
 
 async function normalizeClaudeCodeStartupFailure(response: Response): Promise<AccountExecutionResult> {
@@ -1128,11 +1143,9 @@ function resolvePacingOptions(
 
   return {
     jitterMs: readNonNegativeInteger(explicit?.jitterMs) ??
-      readNonNegativeInteger(process.env.KYOLI_CLAUDE_PACE_JITTER_MS) ??
-      0,
+      readNonNegativeIntegerEnv("KYOLI_CLAUDE_PACE_JITTER_MS", 0),
     minGapMs: readNonNegativeInteger(explicit?.minGapMs) ??
-      readNonNegativeInteger(process.env.KYOLI_CLAUDE_PACE_MIN_MS) ??
-      0,
+      readNonNegativeIntegerEnv("KYOLI_CLAUDE_PACE_MIN_MS", 0),
   };
 }
 
@@ -1159,14 +1172,11 @@ function resolveSessionRotationOptions(
 ): ClaudeCodeSessionRotationOptions {
   return {
     idleTtlMs: readNonNegativeInteger(explicit?.idleTtlMs) ??
-      readNonNegativeInteger(process.env.KYOLI_CLAUDE_SESSION_IDLE_MS) ??
-      0,
+      readNonNegativeIntegerEnv("KYOLI_CLAUDE_SESSION_IDLE_MS", 0),
     idleJitterMs: readNonNegativeInteger(explicit?.idleJitterMs) ??
-      readNonNegativeInteger(process.env.KYOLI_CLAUDE_SESSION_JITTER_MS) ??
-      0,
+      readNonNegativeIntegerEnv("KYOLI_CLAUDE_SESSION_JITTER_MS", 0),
     maxAgeMs: readNonNegativeInteger(explicit?.maxAgeMs) ??
-      readNonNegativeInteger(process.env.KYOLI_CLAUDE_SESSION_MAX_AGE_MS) ??
-      0,
+      readNonNegativeIntegerEnv("KYOLI_CLAUDE_SESSION_MAX_AGE_MS", 0),
   };
 }
 
@@ -1179,6 +1189,22 @@ function readNonNegativeInteger(value: number | string | undefined): number | un
   if (value === undefined || value === "") return undefined;
   const parsed = typeof value === "number" ? value : Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
+}
+
+// B-W7-136: a set-but-garbage numeric env used to collapse into undefined
+// and silently fall through to the default - the operator believed the
+// override was honored. Env values are configuration, not secrets.
+function readNonNegativeIntegerEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = readNonNegativeInteger(raw);
+  if (parsed === undefined) {
+    console.error(
+      `[provider-claude-code] ${name}="${raw}" is not a non-negative integer; the default ${fallback} applies - the override is NOT honored`,
+    );
+    return fallback;
+  }
+  return parsed;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1373,15 +1399,34 @@ async function transformResponse(
 
   if (!contentType.includes("application/json")) return response;
 
+  let payload: unknown;
   try {
-    const payload = await response.clone().json();
+    payload = await response.clone().json();
+  } catch {
+    // B-W7-133: a non-JSON response body used to bypass the reverse tool
+    // flow silently - the client received unremapped payloads with no
+    // trace. The pass-through fallback stays; the silence closes.
+    console.error(
+      `[provider-claude-code] the ${response.status} response body is not parseable JSON; response tool-flow remapping is skipped for this response - the skip is NOT silent`,
+    );
+    return response;
+  }
+
+  try {
     const transformed = reverseClaudeToolFlow(enrichClaudeCodeErrorPayload(payload, response), reverseLookup);
     return new Response(JSON.stringify(transformed), {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
     });
-  } catch {
+  } catch (cause) {
+    // B-W7-133: a remap failure used to return the untransformed response
+    // silently - same diagnosability gap, different trigger.
+    console.error(
+      `[provider-claude-code] response tool-flow remapping failed (${
+        cause instanceof Error ? cause.message : String(cause)
+      }); the unremapped response is passed through - the skip is NOT silent`,
+    );
     return response;
   }
 }
@@ -1533,6 +1578,12 @@ function remapSseChunk(chunk: string, reverseLookup: ReverseToolLookup): string 
       try {
         return `data: ${JSON.stringify(reverseClaudeToolFlow(JSON.parse(payload), reverseLookup))}`;
       } catch {
+        // B-W7-133: an unparseable SSE data line used to pass through
+        // unremapped with no trace. The pass-through stays; the silence
+        // closes.
+        console.error(
+          "[provider-claude-code] an SSE data line failed to parse/remap through the tool flow; it is passed through unremapped - the skip is NOT silent",
+        );
         return line;
       }
     })
