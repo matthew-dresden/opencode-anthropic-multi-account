@@ -30,7 +30,7 @@ import {
 import { WebSocket as WsWebSocket } from "ws";
 import { canReplayCodexWebSocketFailure } from "./websocket/replay-policy";
 import { CodexWebSocketTurnRouter, type CodexWebSocketRoutePlan } from "./websocket/turn-router";
-import { readCodexWebSocketTurn } from "./websocket/turn-state";
+import { readCodexWebSocketTurn, readMalformedCodexWebSocketTurn } from "./websocket/turn-state";
 import { createCodexModelCatalog } from "./model-catalog";
 
 const CODEX_API_ENDPOINT = "https://chatgpt.com/backend-api/codex/responses";
@@ -513,6 +513,17 @@ async function handleResponsesWebSocket(input: {
       // tears down the upstream - never silently treated as data or ignored.
       safeCloseUpstreamWebSocket(relayState.active?.upstream, 1011, message.message);
       return;
+    }
+    if (!relayState.active) {
+      const malformedTurnReason = readMalformedCodexWebSocketTurn(message);
+      if (malformedTurnReason) {
+        // B-W7-92: a malformed response.create frame can never become a turn -
+        // buffering it would park the relay on the replay buffer forever with
+        // no upstream and no signal. The lapse surfaces typed and terminal.
+        await sendWebSocketError(relayState.context, "invalid_turn_frame", malformedTurnReason);
+        await safeCloseDownstreamWebSocket(relayState.context, 1008, "Malformed response.create frame");
+        return;
+      }
     }
     rememberReplayableWebSocketMessage(relayState, message);
 
@@ -2198,7 +2209,12 @@ async function fetchCodexFile(input: {
   let response = await postCodexFile(input);
 
   while (input.shouldPoll && response.ok && await isRetryFileResponse(response.clone())) {
-    if (Date.now() - startedAt >= input.pollBudgetMs) return response;
+    if (Date.now() - startedAt >= input.pollBudgetMs) {
+      // B-W7-90: a lapsed poll budget must never hand the intermediate retry
+      // response back as the final answer - the upload never finalized, so the
+      // lapse surfaces typed instead of masquerading as a completed response.
+      return createCodexFileFinalizeTimeoutResponse(input.pollBudgetMs);
+    }
     await sleep(input.pollDelayMs);
     response = await postCodexFile(input);
   }
@@ -2597,7 +2613,12 @@ function convertResponsesStreamToChatCompletions(
     transform(chunk, controller) {
       buffer += STREAM_TEXT_DECODER.decode(chunk, { stream: true });
       buffer = drainSseFrames(buffer, (frame) => {
-        for (const output of convertResponsesSseFrame(frame, { id, created, model }, { includeUsage, state })) {
+        if (done) return;
+        for (const output of convertResponsesSseFrame(frame, { id, created, model }, {
+          includeUsage,
+          state,
+          deliveredOutput: () => sawStreamOutput,
+        })) {
           if (output === "[DONE]") {
             if (!done) {
               done = true;
@@ -2612,7 +2633,12 @@ function convertResponsesStreamToChatCompletions(
     },
     flush(controller) {
       if (buffer.trim()) {
-        for (const output of convertResponsesSseFrame(buffer, { id, created, model }, { includeUsage, state })) {
+        for (const output of convertResponsesSseFrame(buffer, { id, created, model }, {
+          includeUsage,
+          state,
+          deliveredOutput: () => sawStreamOutput,
+        })) {
+          if (done) break;
           if (output === "[DONE]") {
             if (!done) {
               done = true;
@@ -2657,6 +2683,7 @@ async function convertResponsesStreamToResponsePayload(
   let finalResponse: Record<string, unknown> | undefined;
   let status = "completed";
   let sawValidFrame = false;
+  let droppedMalformedFrame = false;
 
   for (const frame of splitSseFrames(responseText)) {
     const event = readSseEvent(frame);
@@ -2670,9 +2697,16 @@ async function convertResponsesStreamToResponsePayload(
     try {
       payload = readRecord(JSON.parse(data));
     } catch {
+      // B-W7-91: a malformed data frame is never silently dropped - the drop
+      // means the stream is missing content the upstream sent, so the lapse
+      // surfaces typed below instead of a fabricated complete payload.
+      droppedMalformedFrame = true;
       continue;
     }
-    if (!payload) continue;
+    if (!payload) {
+      droppedMalformedFrame = true;
+      continue;
+    }
     sawValidFrame = true;
 
     const failure = classifyCodexJsonEventFailure(payload, "terminal");
@@ -2699,6 +2733,17 @@ async function convertResponsesStreamToResponsePayload(
 
   if (!sawValidFrame) {
     return { ok: false, failure: createCodexUnparseableStreamFailure() };
+  }
+  if (droppedMalformedFrame) {
+    // B-W7-91: malformed frames dropped mid-stream mean the collapsed payload
+    // may be missing content the upstream sent - fail typed, never fabricate
+    // a complete answer from a corrupted stream.
+    return {
+      ok: false,
+      failure: createCodexStreamDiedFailure({
+        deliveredOutput: outputTextParts.length > 0 || outputItems.size > 0 || finalResponse !== undefined,
+      }),
+    };
   }
 
   const outputText = outputTextParts.join("") || (finalResponse ? extractResponsesText(finalResponse) : "");
@@ -2794,6 +2839,14 @@ function chatChunkCarriesContent(chunk: Record<string, unknown>): boolean {
   return false;
 }
 
+function createCodexMalformedFrameFailureOutput(
+  options: { deliveredOutput?: () => boolean },
+): Record<string, unknown> {
+  return createChatCompletionError(
+    createCodexStreamDiedFailure({ deliveredOutput: options.deliveredOutput?.() ?? false }),
+  );
+}
+
 function splitSseFrames(value: string): string[] {
   const frames: string[] = [];
   drainSseFrames(`${value}\n\n`, (frame) => frames.push(frame));
@@ -2803,7 +2856,7 @@ function splitSseFrames(value: string): string[] {
 function convertResponsesSseFrame(
   frame: string,
   chunkBase: { id: string; created: number; model: string },
-  options: { includeUsage?: boolean; state?: ChatToolCallState } = {},
+  options: { includeUsage?: boolean; state?: ChatToolCallState; deliveredOutput?: () => boolean } = {},
 ): Array<Record<string, unknown> | "[DONE]"> {
   const event = readSseEvent(frame);
   const data = readSseData(frame);
@@ -2813,9 +2866,11 @@ function convertResponsesSseFrame(
   try {
     payload = readRecord(JSON.parse(data));
   } catch {
-    return [];
+    // B-W7-91: a malformed data frame dropped mid-stream is silent content
+    // loss - terminate with the typed truncation failure instead of skipping.
+    return [createCodexMalformedFrameFailureOutput(options), "[DONE]"];
   }
-  if (!payload) return [];
+  if (!payload) return [createCodexMalformedFrameFailureOutput(options), "[DONE]"];
 
   const outputs: Array<Record<string, unknown> | "[DONE]"> = [];
   const state = options.state;
@@ -3294,6 +3349,22 @@ function collectInputFileIds(value: unknown, found: Set<string>): void {
 async function isRetryFileResponse(response: Response): Promise<boolean> {
   const payload = await readJsonRecord(response);
   return payload?.status === "retry";
+}
+
+function createCodexFileFinalizeTimeoutResponse(pollBudgetMs: number): Response {
+  const message =
+    `Codex file finalize did not leave retry within the ${pollBudgetMs}ms poll budget; ` +
+    'the last upstream response still reported status "retry".';
+  return jsonResponse(
+    {
+      error: {
+        type: "file_finalize_timeout",
+        code: "file_finalize_timeout",
+        message,
+      },
+    },
+    { status: 504 },
+  );
 }
 
 async function readJsonRecord(response: Response): Promise<Record<string, unknown> | undefined> {
