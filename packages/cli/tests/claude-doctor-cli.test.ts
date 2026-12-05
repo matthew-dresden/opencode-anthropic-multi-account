@@ -1,6 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 
 const cliPath = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -34,6 +37,45 @@ describe("doctor claude CLI", () => {
     expect(check.detail).toContain("1.3.14");
   });
 });
+
+describe("B-W7-140: binary-probe read failures warn instead of masquerading as marker-absent", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length) rmSync(tempDirs.pop() as string, { recursive: true, force: true });
+  });
+
+  it("warns typed with the path and the cause when the selected binary cannot be read", () => {
+    // A directory passes the detector's existsSync check but readFileSync
+    // on it always fails (EISDIR) - a deterministic read failure.
+    const unreadablePath = mkdtempSync(join(tmpdir(), "kyoli-unreadable-claude-binary-"));
+    tempDirs.push(unreadablePath);
+
+    const result = runClaudeBinaryDoctorRaw(unreadablePath);
+
+    expect(result.stderr).toContain(`Binary probe failed for ${unreadablePath}`);
+    expect(result.stderr).toMatch(/EISDIR/);
+  });
+});
+
+function runClaudeBinaryDoctorRaw(selectedPath: string): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync(
+    process.execPath,
+    ["--conditions=source", "--import", tsxLoaderPath, cliPath, "doctor", "claude", "--binary", "--json"],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      timeout: 30_000,
+      env: {
+        ...process.env,
+        KYOLI_CLAUDE_CODE_PATH: selectedPath,
+        KYOLI_DATABASE_PATH: join(selectedPath, "unused-kyoli.db"),
+        KYOLI_CONFIG_PATH: join(selectedPath, "absent-config.json"),
+      },
+    },
+  );
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
 
 function runClaudeDoctor(bunVersion?: string, ...claudeArgs: string[]): DoctorReport {
   const bunShim = bunVersion
