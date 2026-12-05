@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/@changesets/config@4.0.0/schema.json",
-  "changelog": ["@changesets/changelog-github", { "repo": "other-yuka/kyoli-gam" }],
+  "changelog": ["@changesets/changelog-github", { "repo": "matthew-dresden/opencode-anthropic-multi-account" }],
   "commit": false,
   "fixed": [["opencode-multi-account-core", "opencode-anthropic-multi-account", "opencode-codex-multi-account"]],
   "linked": [],

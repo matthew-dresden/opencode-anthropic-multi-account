@@ -266,8 +266,14 @@ if (command === "serve") {
   await handleConfigCommand(process.argv, cliConfig);
 } else if (command === "doctor") {
   await handleDoctorCommand(process.argv);
-} else {
+} else if (command === "help") {
   printHelp();
+} else {
+  // B-W7-140: an unknown command used to fall into help and exit 0, so a
+  // typo'd invocation silently "succeeded". Unknown commands now fail
+  // typed with a non-zero exit; only help (explicit or no-arg) prints usage.
+  console.error(`Unknown command: ${command}. Run \`kyoli help\` to list the available commands.`);
+  process.exitCode = 1;
 }
 
 async function handleInstallCommand(
@@ -1053,8 +1059,10 @@ function printOAuthLoginInstructions(
   browserMode: OAuthBrowserMode,
 ): void {
   if (shouldOpenOAuthBrowser(browserMode)) {
-    openOAuthBrowser(authorizeUrl);
+    // B-W7-141: announce before launching so a typed launch failure (with the
+    // manual authorize URL) follows the attempt line, never precedes it.
     console.log(`Attempting to open your browser to sign in with ${providerLabel}.`);
+    openOAuthBrowser(authorizeUrl);
     console.log("Paste this URL into your browser if it does not open automatically:");
   } else if (browserMode === "headless") {
     console.log(`Headless login requested for ${providerLabel}. Open this URL in a browser on this machine:`);
@@ -2344,7 +2352,13 @@ function findShellClaudeBinary(): string | undefined {
 function binaryContains(path: string, marker: string): boolean {
   try {
     return readFileSync(path).includes(marker);
-  } catch {
+  } catch (error) {
+    // B-W7-140: a failed read used to masquerade as "marker absent", so a
+    // probe against an unreadable binary silently degraded the doctor
+    // verdict. Warn typed with the path and the cause, then keep the
+    // boolean contract.
+    const reason = error instanceof Error ? error.message : String(error);
+    console.warn(`Binary probe failed for ${path}: ${reason}; treating the marker as absent`);
     return false;
   }
 }

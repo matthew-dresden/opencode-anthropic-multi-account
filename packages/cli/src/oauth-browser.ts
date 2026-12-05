@@ -40,10 +40,19 @@ export function getOpenBrowserCommand(
 }
 
 export function openOAuthBrowser(url: string): void {
+  const { command, args } = getOpenBrowserCommand(url);
+  // B-W7-141: a failed launch used to vanish into an empty execFile callback
+  // and a silent catch - the caller announced the attempt and the user was
+  // stranded without the URL. Launch failures now surface typed, naming the
+  // command and the authorize URL to open manually.
+  const reportFailure = (detail: string): void => {
+    console.error(`Browser launch failed (${command}: ${detail}); open the authorize URL manually: ${url}`);
+  };
   try {
-    const { command, args } = getOpenBrowserCommand(url);
-    execFile(command, args, { windowsHide: true }, () => {});
-  } catch {
-    // Browser launch is best-effort; callers always print the URL fallback.
+    execFile(command, args, { windowsHide: true }, (error) => {
+      if (error) reportFailure(error.message);
+    });
+  } catch (error) {
+    reportFailure(error instanceof Error ? error.message : String(error));
   }
 }
