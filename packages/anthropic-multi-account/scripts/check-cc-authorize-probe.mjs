@@ -5,12 +5,9 @@ import {
   buildAuthorizeProbePayload,
   buildAuthorizeUrl,
 } from "./_authorize-probe-contract.mjs";
+import { readAuthorizeResponseBody } from "./_authorize-probe-read.mjs";
 
 const PROBE_TIMEOUT_MS = Number(process.env.PROBE_TIMEOUT_MS ?? "15000");
-
-async function readResponseBody(response) {
-  return response.text().catch(() => "");
-}
 
 async function fetchOnce(url) {
   const controller = new AbortController();
@@ -26,7 +23,7 @@ async function fetchOnce(url) {
     return {
       status: response.status,
       location: response.headers.get("location"),
-      bodyText: await readResponseBody(response),
+      bodyText: await readAuthorizeResponseBody(response),
     };
   } finally {
     clearTimeout(timeout);

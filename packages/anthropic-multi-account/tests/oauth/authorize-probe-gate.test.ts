@@ -1,5 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { buildAuthorizeProbePayload } from "../../scripts/_authorize-probe-contract.mjs";
+import { readAuthorizeResponseBody } from "../../scripts/_authorize-probe-read.mjs";
 import { runHeadlessAuthorizeProbe } from "../../scripts/_authorize-probe-headless-run.mjs";
 
 describe("B-W7-17: the OAuth-drift gate is never green on inconclusive or broken probe infrastructure", () => {
@@ -61,5 +62,67 @@ describe("B-W7-17: the OAuth-drift gate is never green on inconclusive or broken
     expect(result.exitCode).toBe(3);
     expect(result.report).toBeNull();
     expect(result.error).toMatch(/probe failed|navigation failed/i);
+  });
+});
+
+describe("B-W7-128: a failed response body read degrades visibly - the empty-body fallback is never silent", () => {
+  test("a failed response read warns typed on stderr and returns an empty body", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const failing = {
+      text: async () => {
+        throw new Error("body stream aborted");
+      },
+    } as unknown as Response;
+    try {
+      await expect(readAuthorizeResponseBody(failing)).resolves.toBe("");
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/response body read failed/i));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/body stream aborted/));
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test("a readable response body passes through with no warn (no over-tightening)", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const readable = { text: async () => "Invalid request format" } as unknown as Response;
+    try {
+      await expect(readAuthorizeResponseBody(readable)).resolves.toBe("Invalid request format");
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test("a body read failure inside the headless probe warns typed and the gate still fails loud", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fakeResponse = {
+      status: () => 200,
+      headers: () => ({}),
+      text: async () => {
+        throw new Error("body stream aborted");
+      },
+    };
+    const fakePage = {
+      on: () => {},
+      goto: async () => fakeResponse,
+    };
+    const fakeBrowser = {
+      newContext: async () => ({ newPage: async () => fakePage, close: async () => {} }),
+      close: async () => {},
+    };
+    try {
+      const result = await runHeadlessAuthorizeProbe({ launchChromium: async () => fakeBrowser });
+
+      // The read failure degraded the evidence to an empty body, so the
+      // verdict is inconclusive - and the gate is still NOT green.
+      expect(result.exitCode).toBe(1);
+      expect(result.report?.baseVerdict).toBe("inconclusive");
+      expect(result.report?.drifted).toBe(true);
+
+      // ... and the evidence degradation is visible at the source.
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/response body read failed/i));
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

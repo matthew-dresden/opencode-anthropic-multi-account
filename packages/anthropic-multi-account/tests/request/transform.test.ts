@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   applyRequestToolMasking,
   buildRequestHeaders,
@@ -206,8 +206,43 @@ describe("extractModelIdFromBody", () => {
   });
 
   test("returns unknown for invalid JSON or missing model", () => {
-    expect(extractModelIdFromBody("not-json")).toBe("unknown");
-    expect(extractModelIdFromBody(JSON.stringify({ messages: [] }))).toBe("unknown");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(extractModelIdFromBody("not-json")).toBe("unknown");
+      // B-W7-127: the "unknown" contract stays, but the degraded attribution
+      // is loud - the warn names the parse failure.
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/model attribution degraded to "unknown"/));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/not valid JSON/));
+
+      warnSpy.mockClear();
+      expect(extractModelIdFromBody(JSON.stringify({ messages: [] }))).toBe("unknown");
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/model attribution degraded to "unknown"/));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/no string "model" field/));
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  // B-W7-127 boundary: absent bodies (GET requests) attribute "unknown"
+  // silently - that is the expected attribution, not a degradation. A
+  // defined non-string body (binary/multipart) is a real degradation and
+  // warns, like every other silent "unknown".
+  test("absent bodies attribute unknown silently; non-string bodies and healthy attributions stay in contract", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(extractModelIdFromBody(undefined)).toBe("unknown");
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      extractModelIdFromBody(new ArrayBuffer(8));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/model attribution degraded to "unknown"/));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/not a JSON string/));
+
+      warnSpy.mockClear();
+      expect(extractModelIdFromBody(JSON.stringify({ model: "claude-sonnet-4-6" }))).toBe("claude-sonnet-4-6");
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 
@@ -219,8 +254,47 @@ describe("extractToolNamesFromRequestBody", () => {
   });
 
   test("returns an empty array for invalid payloads", () => {
-    expect(extractToolNamesFromRequestBody(undefined)).toEqual([]);
-    expect(extractToolNamesFromRequestBody("not-json")).toEqual([]);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // An absent body is a legitimate model-less request: the [] contract
+      // holds silently.
+      expect(extractToolNamesFromRequestBody(undefined)).toEqual([]);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      // B-W7-125: the [] contract stays for a lost parse, but the
+      // degradation is loud - the warn names the lost observation.
+      expect(extractToolNamesFromRequestBody("not-json")).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/tool-name observation lost/));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/not valid JSON/));
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  // Security redaction pin: V8 SyntaxError messages embed a content snippet
+  // of the parsed input verbatim (the live proxy request body - user
+  // prompts, potentially keys preceding valid JSON) and span newlines (a
+  // log-injection vector too). The warns name the parse position or a fixed
+  // cause class, never error.message (shared/error-utils.ts doctrine).
+  test("parse-failure warns never echo request-body content", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      extractModelIdFromBody("not-json-SECRETMARKER-here");
+      extractToolNamesFromRequestBody("not-json-SECRETMARKER-here");
+      extractModelIdFromBody('{"model":"claude-sonnet-4-6"} trailing-SECRETMARKER');
+      // Unterminated string: V8 reports a tail-anchored "at position N"
+      // (no content snippet) - pins the position branch of the shape.
+      extractModelIdFromBody('{"model":"x');
+
+      expect(warnSpy).toHaveBeenCalledTimes(4);
+      for (const call of warnSpy.mock.calls) {
+        const text = call.map(String).join(" ");
+        expect(text).not.toContain("SECRETMARKER");
+        expect(text).toMatch(/not valid JSON \((?:at position \d+|parse position unavailable)\)/);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 

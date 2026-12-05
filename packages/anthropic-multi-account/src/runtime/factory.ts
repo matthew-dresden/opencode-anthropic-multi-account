@@ -459,7 +459,15 @@ export class AccountRuntimeFactory {
               error: sanitizeError(error),
             },
           },
-        }).catch(() => {});
+        }).catch((logError) => {
+          // Fail loud (B-W7-125): the client log channel itself is down, so
+          // the undeliverable persistence-failure report escalates to stderr -
+          // the terminal channel that cannot fail. The delivery failure never
+          // vanishes silently on top of the persistence failure.
+          console.error(
+            `[anthropic-multi-account] client log delivery failed; refreshed credentials for account ${uuid} could not be reported as un-persisted (${sanitizeError(logError)})`,
+          );
+        });
       });
 
     return { accessToken: refreshedAccount.accessToken, expiresAt: refreshedAccount.expiresAt };
@@ -512,7 +520,30 @@ export class AccountRuntimeFactory {
     );
 
     if (typeof init?.body === "string") {
-      void recordObservedToolNames(extractToolNamesFromRequestBody(init.body)).catch(() => {});
+      const observedToolNames = extractToolNamesFromRequestBody(init.body);
+      void recordObservedToolNames(observedToolNames).catch((error) => {
+        // Fail typed (B-W7-125): the observation stays best-effort - it must
+        // never break the request - but a lost observation is never silent:
+        // the names that were not recorded and the cause surface typed.
+        this.client.app.log({
+          body: {
+            service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
+            level: "warn",
+            message: `observed-tool inventory update failed; observation lost for ${observedToolNames.length} tool(s): ${observedToolNames.join(", ") || "(none)"}`,
+            extra: {
+              toolNames: observedToolNames,
+              error: sanitizeError(error),
+            },
+          },
+        }).catch((logError) => {
+          // Fail loud (B-W7-125): the client log channel itself is down, so
+          // the lost observation escalates to stderr - the terminal channel
+          // that cannot fail.
+          console.error(
+            `[anthropic-multi-account] client log delivery failed; observed-tool inventory update lost (${sanitizeError(logError)}); tools: ${observedToolNames.join(", ") || "(none)"}`,
+          );
+        });
+      });
     }
 
     let transformedRequest: {

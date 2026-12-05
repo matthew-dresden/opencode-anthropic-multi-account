@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveClaudeCodeModelAlias } from "@kyoli-gam/provider-claude-code/opencode";
+import { getJsonErrorPosition } from "../shared/error-utils";
 import { ensureOauthBeta, filterModelBetas, getModelBetas } from "./betas";
 import { claudeCodeIntegration } from "../claude-code";
 import { ANTHROPIC_OAUTH_ADAPTER } from "../shared/constants";
@@ -30,6 +31,27 @@ type RequestPayload = {
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null;
+}
+
+// Fail typed (B-W7-127): the "unknown" attribution contract stays, but a
+// degraded attribution is never silent - the warn names why the model could
+// not be attributed so the diagnosability gap closes. Absent bodies (GET
+// requests) attribute "unknown" silently: that is the expected attribution,
+// not a degradation.
+function warnModelAttributionDegraded(cause: string): void {
+  console.warn(`[anthropic-multi-account] model attribution degraded to "unknown": ${cause}`);
+}
+
+// Security redaction (shared/error-utils.ts doctrine): the V8 SyntaxError
+// message embeds a content snippet of the parsed input verbatim - the live
+// proxy request body (user prompts, potentially keys preceding valid JSON) -
+// and spans newlines (a log-injection vector). The cause carries the
+// tail-anchored parse position or a fixed class, never error.message.
+function jsonParseCause(error: unknown): string {
+  const position = getJsonErrorPosition(error);
+  return position === "unknown"
+    ? "not valid JSON (parse position unavailable)"
+    : `not valid JSON (at position ${position})`;
 }
 
 function mergeHeaders(target: Record<string, string>, headers: HeadersInit | undefined): void {
@@ -145,13 +167,28 @@ export function buildRequestHeaders(
 
 export function extractModelIdFromBody(body: BodyInit | null | undefined): string {
   if (typeof body !== "string") {
+    // B-W7-127: a DEFINED non-string body (binary/multipart) cannot carry a
+    // JSON model field - that degradation warns. An absent body (GET
+    // requests) attributes "unknown" legitimately and stays silent.
+    if (body !== null && body !== undefined) {
+      warnModelAttributionDegraded(`request body is ${typeof body}, not a JSON string`);
+    }
     return "unknown";
   }
 
   try {
     const parsed = JSON.parse(body) as RequestPayload;
-    return typeof parsed.model === "string" ? resolveClaudeCodeModelAlias(parsed.model) : "unknown";
-  } catch {
+    if (typeof parsed.model !== "string") {
+      // B-W7-127: the "unknown" contract stays; the missing-model attribution
+      // is loud.
+      warnModelAttributionDegraded("parsed request body carries no string \"model\" field");
+      return "unknown";
+    }
+    return resolveClaudeCodeModelAlias(parsed.model);
+  } catch (error) {
+    // B-W7-127: the "unknown" contract stays; the parse failure is loud but
+    // never echoes body content (see jsonParseCause).
+    warnModelAttributionDegraded(`request body is ${jsonParseCause(error)}`);
     return "unknown";
   }
 }
@@ -195,7 +232,12 @@ export function extractToolNamesFromRequestBody(body: string | undefined): strin
     return parsed.tools
       .map((tool) => (typeof tool.name === "string" ? tool.name : null))
       .filter((toolName): toolName is string => Boolean(toolName));
-  } catch {
+  } catch (error) {
+    // Fail typed (B-W7-125): the [] contract stays - the observation
+    // degrades, never throws - but a lost parse is never silent: the warn
+    // names the lost tool-name observation with a redacted cause (never
+    // error.message; see jsonParseCause).
+    console.warn(`[anthropic-multi-account] tool-name observation lost: request body is ${jsonParseCause(error)}`);
     return [];
   }
 }
