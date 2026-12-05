@@ -10,6 +10,9 @@ const workflow = readFileSync(
 );
 const rootPackage = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
 const changesetConfig = JSON.parse(readFileSync(join(repoRoot, ".changeset/config.json"), "utf8"));
+const trioManifests = ["anthropic-multi-account", "codex-multi-account", "multi-account-core"].map((name) =>
+  JSON.parse(readFileSync(join(packageRoot, "..", name, "package.json"), "utf8")),
+);
 
 describe("Release provenance", () => {
   test("hands a merged release to its version commit run before publishing", () => {
@@ -48,5 +51,13 @@ describe("Release provenance", () => {
     });
     expect(changesetConfig.$schema).toBe("https://unpkg.com/@changesets/config@4.0.0/schema.json");
     expect(changesetConfig.privatePackages).toEqual({ version: true, tag: false });
+  });
+
+  test("keeps the git-tag-distributed fixed trio private so npm publish stays off the table", () => {
+    expect(trioManifests).toEqual([
+      expect.objectContaining({ name: "opencode-anthropic-multi-account", private: true }),
+      expect.objectContaining({ name: "opencode-codex-multi-account", private: true }),
+      expect.objectContaining({ name: "opencode-multi-account-core", private: true }),
+    ]);
   });
 });

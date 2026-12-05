@@ -1,5 +1,6 @@
 {
   "name": "opencode-multi-account-core",
+  "private": true,
   "version": "0.3.66",
   "description": "Shared core for OpenCode Plugin Mode",
   "type": "module",

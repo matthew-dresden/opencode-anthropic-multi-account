@@ -1,5 +1,6 @@
 {
   "name": "opencode-anthropic-multi-account",
+  "private": true,
   "version": "0.3.66",
   "description": "OpenCode plugin for Anthropic multi-account management with automatic rate limit switching",
   "main": "./dist/index.js",
