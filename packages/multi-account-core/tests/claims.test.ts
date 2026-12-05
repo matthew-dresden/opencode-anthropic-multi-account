@@ -158,19 +158,17 @@ describe("writeClaim", () => {
     expect(claims["same-account"]?.at).toBeGreaterThan(initialAt);
   });
 
-  test("writes file with secure permissions when supported", async () => {
-    await writeClaim("perm-account");
+  test.skipIf(process.platform === "win32")(
+    "writes file with secure permissions when supported",
+    async () => {
+      await writeClaim("perm-account");
 
-    if (process.platform === "win32") {
-      expect(true).toBe(true);
-      return;
-    }
+      const stat = await fs.stat(claimsPath);
+      const mode = stat.mode & 0o777;
 
-    const stat = await fs.stat(claimsPath);
-    const mode = stat.mode & 0o777;
-
-    expect(mode).toBe(0o600);
-  });
+      expect(mode).toBe(0o600);
+    },
+  );
 });
 
 describe("releaseClaim", () => {
