@@ -277,9 +277,21 @@ async function postTokenEndpoint(
       signal: controller.signal,
     });
 
-    const payload = (await response.json().catch(() => ({}))) as TokenEndpointResponse;
+    // B-W7-101: the token endpoint's error bodies carry the OAuth failure
+    // reason (invalid_grant, expired_token, ...) as JSON - losing it to a
+    // silent .catch(() => ({})) leaves the operator only a bare status.
+    const rawBody = await response.text();
+    let payload: TokenEndpointResponse;
+    try {
+      payload = JSON.parse(rawBody) as TokenEndpointResponse;
+    } catch {
+      payload = {} as TokenEndpointResponse;
+    }
     if (!response.ok) {
-      throw new Error(`Claude Code token request failed with ${response.status}`);
+      const oauthReason = typeof (payload as Record<string, unknown>).error === "string"
+        ? ` (${(payload as Record<string, unknown>).error as string}${typeof (payload as Record<string, unknown>).error_description === "string" ? `: ${(payload as Record<string, unknown>).error_description as string}` : ""})`
+        : (rawBody.trim().length > 0 && rawBody.trim().length <= 200 ? ` (body: ${rawBody.trim().slice(0, 200)})` : "");
+      throw new Error(`Claude Code token request failed with ${response.status}${oauthReason}`);
     }
 
     return payload;

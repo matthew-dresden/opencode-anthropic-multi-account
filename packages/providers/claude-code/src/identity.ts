@@ -70,15 +70,31 @@ function getCandidatePaths(): string[] {
   return paths;
 }
 
+export function corruptIdentityReadError(path: string, cause: unknown): Error {
+  return new Error(
+    `the claude identity file ${path} is corrupt or unreadable (${cause instanceof Error ? cause.message : String(cause)}); a corrupt identity must not degrade to a per-restart random device id - remediation=repair or remove the file`,
+  );
+}
+
 function readIdentityFile(path: string): ClaudeCodeIdentity {
+  let raw: string;
   try {
-    const payload = JSON.parse(readFileSync(path, "utf-8")) as ClaudeIdentityFile;
+    raw = readFileSync(path, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw corruptIdentityReadError(path, error);
+  }
+  try {
+    const payload = JSON.parse(raw) as ClaudeIdentityFile;
     return {
       accountUuid: readString(payload.oauthAccount?.accountUuid) ?? readString(payload.accountUuid),
       deviceId: readString(payload.userID) ?? readString(payload.installId) ?? readString(payload.deviceId),
     };
-  } catch {
-    return {};
+  } catch (error) {
+    // B-W7-99: a corrupt identity file must fail typed - silently degrading
+    // to an empty identity yields a per-restart random device id (sticky
+    // sessions break on every restart, invisibly).
+    throw corruptIdentityReadError(path, error);
   }
 }
 

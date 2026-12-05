@@ -117,7 +117,17 @@ export function resetClaudeCodeOAuthConfigForTest(): void {
 
 export function findClaudeCodeBinary(): string | undefined {
   const override = process.env.KYOLI_CLAUDE_CODE_PATH;
-  if (override && existsSync(override)) return override;
+  if (override) {
+    // B-W7-94: a set-but-missing override is a misconfiguration, never an
+    // auto-scan hint - silently enumerating PATH would run against a binary
+    // the operator did not choose (the B-W7-16 class, this file's twin).
+    if (!existsSync(override)) {
+      throw new Error(
+        `KYOLI_CLAUDE_CODE_PATH is set to ${override} but that path does not exist; remediation=point KYOLI_CLAUDE_CODE_PATH at the claude binary or unset it to enable PATH detection`,
+      );
+    }
+    return override;
+  }
 
   const currentPlatform = platform();
   const delimiter = currentPlatform === "win32" ? ";" : ":";

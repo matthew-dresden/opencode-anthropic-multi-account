@@ -248,7 +248,9 @@ function filterInjectedSystemTexts(
 }
 
 export function getCcVersion(template?: TemplateData): string {
-  return template?.cc_version ?? claudeCodeIntegration.detectCliVersion();
+  // B-W7-93: a failed probe declares unknown - the billing header never
+  // fabricates the bundled version as the installed version.
+  return template?.cc_version ?? claudeCodeIntegration.detectCliVersion() ?? "unknown";
 }
 
 export { stampClaudeCodeCch };

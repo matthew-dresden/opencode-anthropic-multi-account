@@ -207,8 +207,12 @@ async function captureClaudeCodeRequest(
       timeoutMs,
     );
     return capturedRequest;
-  } catch {
-    return undefined;
+  } catch (error) {
+    // B-W7-104: a drift-check capture failure propagates typed - discarding
+    // it as undefined made every drift check silently inconclusive.
+    throw error instanceof Error
+      ? error
+      : new Error(`the drift-check capture failed: ${String(error)}`);
   } finally {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());

@@ -93,6 +93,8 @@ export interface CapturedRequest {
 
 export interface DriftResult {
   drifted: boolean;
+  /** B-W7-97: false when the probe failed - the drift state is UNKNOWN, never clean. */
+  driftKnown: boolean;
   cachedVersion: string | null;
   installedVersion: string | null;
   message: string;
@@ -274,9 +276,17 @@ function quarantineCache(cachePath: string, suffix: string): void {
   try {
     const quarantinedPath = `${cachePath}${suffix}-${now()}-${process.pid}`;
     renameSync(cachePath, quarantinedPath);
-  } catch {
+  } catch (error) {
+    // B-W7-95: a failed quarantine must surface - silently looping the
+    // corrupt cache through read-after-read forever hides both the corrupt
+    // data and the quarantine failure.
+    throw new Error(
+      `the fingerprint cache at ${cachePath} is corrupt and could not be quarantined (${error instanceof Error ? error.message : String(error)}); remediation=remove the file manually - the reader refuses to keep serving unquarantined corrupt data`,
+    );
   }
 }
+
+export { quarantineCache as quarantineCacheForTest };
 
 function quarantineCorruptCache(cachePath: string): void {
   quarantineCache(cachePath, CORRUPT_SUFFIX);
@@ -288,8 +298,15 @@ function readLiveCacheSync(sourceOverride: TemplateSource = "cached"): TemplateD
   if (process.platform !== "win32") {
     try {
       chmodSync(cachePath, 0o600);
-    } catch {
-      return null;
+    } catch (error) {
+      // B-W7-96: a chmod failure on an existing cache is an environment
+      // fault that must not hide a valid fresh fingerprint behind a silent
+      // bundled-fallback swap. A missing cache file stays a legitimate
+      // null (the fresh-install path).
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw new Error(
+        `the fingerprint cache at ${cachePath} is unreadable (chmod failed: ${error instanceof Error ? error.message : String(error)}); remediation=repair the file's permissions - the cached fingerprint was NOT silently discarded`,
+      );
     }
   }
 
@@ -684,9 +701,11 @@ export async function captureLiveTemplateAsync(
         "anthropic-ratelimit-unified-status": "accepted",
       });
       res.end(responseBody);
-    } catch {
+    } catch (error) {
+      // B-W7-102: the 500 names the parse failure - an unrecoverable reason
+      // converts every capture failure into guesswork.
       res.writeHead(500, { "content-type": "application/json" });
-      res.end('{"error":"capture_failed"}');
+      res.end(JSON.stringify({ error: "capture_failed", reason: error instanceof Error ? error.message : String(error) }));
     }
   });
 
@@ -729,14 +748,23 @@ export async function captureLiveTemplateAsync(
       );
     }
     if (options.cacheControlEvidencePath) {
-      await writeFile(
-        options.cacheControlEvidencePath,
-        `${JSON.stringify({
-          cc_version: template.cc_version,
-          cache_controls: summarizeClaudeCodeCacheControls(captured.body),
-        }, null, 2)}\n`,
-        "utf8",
-      );
+      // B-W7-103: the evidence write is best-effort - its failure must not
+      // throw away a successful extraction (the template returns; the write
+      // failure surfaces loud).
+      try {
+        await writeFile(
+          options.cacheControlEvidencePath,
+          `${JSON.stringify({
+            cc_version: template.cc_version,
+            cache_controls: summarizeClaudeCodeCacheControls(captured.body),
+          }, null, 2)}\n`,
+          "utf8",
+        );
+      } catch (error) {
+        console.error(
+          `[claude-code] the capture evidence write to ${options.cacheControlEvidencePath} failed; the extracted template is preserved: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
     return template;
   } finally {
@@ -744,7 +772,7 @@ export async function captureLiveTemplateAsync(
       server.close(() => resolve());
     });
   }
-}
+  }
 
 export async function refreshLiveFingerprintAsync(options?: {
   force?: boolean;
@@ -834,6 +862,7 @@ export function detectDrift(template: TemplateData, installedOverride?: string |
   if (!cachedVersion) {
     return {
       drifted: false,
+      driftKnown: true,
       cachedVersion: null,
       installedVersion,
       message: "template version unavailable",
@@ -841,17 +870,21 @@ export function detectDrift(template: TemplateData, installedOverride?: string |
   }
 
   if (!installedVersion) {
+    // B-W7-97: a probe failure is an UNKNOWN drift state - drifted:false
+    // here masqueraded a broken probe as a clean bill of health.
     return {
       drifted: false,
+      driftKnown: false,
       cachedVersion,
       installedVersion: null,
-      message: "probe failed",
+      message: "probe failed: the installed claude version could not be determined; drift state unknown",
     };
   }
 
   if (installedVersion === cachedVersion) {
     return {
       drifted: false,
+      driftKnown: true,
       cachedVersion,
       installedVersion,
       message: `cache v${cachedVersion} matches installed v${installedVersion}`,
@@ -860,6 +893,7 @@ export function detectDrift(template: TemplateData, installedOverride?: string |
 
   return {
     drifted: true,
+    driftKnown: true,
     cachedVersion,
     installedVersion,
     message: `cache v${cachedVersion} != installed v${installedVersion}`,

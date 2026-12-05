@@ -503,12 +503,14 @@ describe("fingerprint-capture", () => {
 
     expect(drift).toEqual({
       drifted: true,
+      driftKnown: true,
       cachedVersion: "2.1.80",
       installedVersion: "2.1.90",
       message: "cache v2.1.80 != installed v2.1.90",
     });
     expect(noDrift).toEqual({
       drifted: false,
+      driftKnown: true,
       cachedVersion: "2.1.80",
       installedVersion: "2.1.80",
       message: "cache v2.1.80 matches installed v2.1.80",

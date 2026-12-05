@@ -48,8 +48,10 @@ export function loadCCDerivedRequestProfile(): CCDerivedRequestProfile {
 
   return {
     template,
-    cliVersion,
-    userAgent: `claude-cli/${cliVersion} (external, cli)`,
+    cliVersion: cliVersion ?? "unknown",
+    // B-W7-93: a failed probe declares unknown - it never fabricates the
+    // bundled version into the client identity.
+    userAgent: `claude-cli/${cliVersion ?? "unknown"} (external, cli)`,
     anthropicVersion,
     betaHeader,
     xApp,
