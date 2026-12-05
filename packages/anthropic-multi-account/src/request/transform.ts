@@ -32,6 +32,19 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null;
 }
 
+// Fail typed (B-W7-127): the "unknown" attribution contract stays, but a
+// degraded attribution is never silent - the warn names why the model could
+// not be attributed so the diagnosability gap closes. Absent bodies (GET
+// requests) attribute "unknown" silently: that is the expected attribution,
+// not a degradation.
+function warnModelAttributionDegraded(cause: string): void {
+  console.warn(`[anthropic-multi-account] model attribution degraded to "unknown": ${cause}`);
+}
+
+function errorCause(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function mergeHeaders(target: Record<string, string>, headers: HeadersInit | undefined): void {
   if (!headers) {
     return;
@@ -145,13 +158,27 @@ export function buildRequestHeaders(
 
 export function extractModelIdFromBody(body: BodyInit | null | undefined): string {
   if (typeof body !== "string") {
+    // B-W7-127: a DEFINED non-string body (binary/multipart) cannot carry a
+    // JSON model field - that degradation warns. An absent body (GET
+    // requests) attributes "unknown" legitimately and stays silent.
+    if (body !== null && body !== undefined) {
+      warnModelAttributionDegraded(`request body is ${typeof body}, not a JSON string`);
+    }
     return "unknown";
   }
 
   try {
     const parsed = JSON.parse(body) as RequestPayload;
-    return typeof parsed.model === "string" ? resolveClaudeCodeModelAlias(parsed.model) : "unknown";
-  } catch {
+    if (typeof parsed.model !== "string") {
+      // B-W7-127: the "unknown" contract stays; the missing-model attribution
+      // is loud.
+      warnModelAttributionDegraded("parsed request body carries no string \"model\" field");
+      return "unknown";
+    }
+    return resolveClaudeCodeModelAlias(parsed.model);
+  } catch (error) {
+    // B-W7-127: the "unknown" contract stays; the parse failure is loud.
+    warnModelAttributionDegraded(`request body is not valid JSON (${errorCause(error)})`);
     return "unknown";
   }
 }
@@ -195,7 +222,11 @@ export function extractToolNamesFromRequestBody(body: string | undefined): strin
     return parsed.tools
       .map((tool) => (typeof tool.name === "string" ? tool.name : null))
       .filter((toolName): toolName is string => Boolean(toolName));
-  } catch {
+  } catch (error) {
+    // Fail typed (B-W7-125): the [] contract stays - the observation
+    // degrades, never throws - but a lost parse is never silent: the warn
+    // names the lost tool-name observation and its cause.
+    console.warn(`[anthropic-multi-account] tool-name observation lost: request body is not valid JSON (${errorCause(error)})`);
     return [];
   }
 }

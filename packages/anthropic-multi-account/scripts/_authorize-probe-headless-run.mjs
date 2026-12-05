@@ -5,15 +5,12 @@ import {
   buildAuthorizeProbePayload,
   buildAuthorizeUrl,
 } from "./_authorize-probe-contract.mjs";
+import { readAuthorizeResponseBody } from "./_authorize-probe-read.mjs";
 
 const PROBE_TIMEOUT_MS = Number(process.env.PROBE_TIMEOUT_MS ?? "15000");
 
 function formatError(error) {
   return error instanceof Error ? error.message : String(error);
-}
-
-async function readResponseBody(response) {
-  return response.text().catch(() => "");
 }
 
 async function navigateOnce(browser, url) {
@@ -51,7 +48,7 @@ async function navigateOnce(browser, url) {
     return {
       status: authorizeResponse.status(),
       location: headers.location ?? null,
-      bodyText: await readResponseBody(authorizeResponse),
+      bodyText: await readAuthorizeResponseBody(authorizeResponse),
     };
   } finally {
     await context.close().catch(() => {});

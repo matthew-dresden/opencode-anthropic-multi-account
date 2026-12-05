@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import * as anthropicOAuth from "../src/oauth/anthropic-oauth";
@@ -530,5 +530,255 @@ describe("B-W7-53: an unparseable response with a pending tool lookup fails type
     expect(response.status).toBe(200);
     const parsed = await response.json() as { content: Array<{ name?: string }> };
     expect(parsed.content[0]?.name).toBe("search_docs");
+  });
+});
+
+describe("B-W7-125: a lost observed-tool inventory update surfaces typed - the best-effort nature stays", () => {
+  let originalFetch: typeof globalThis.fetch;
+  let cleanup: () => Promise<void>;
+  let store: AccountStore;
+  let client: ReturnType<typeof createMockClient>;
+
+  const OBSERVED_TOOL_FILE = "anthropic-observed-tools.json";
+
+  function hasWarnLog(
+    logs: Array<{ service: string; level: string; message: string }>,
+    pattern: RegExp,
+  ): boolean {
+    return logs.some((entry) => entry.level === "warn" && pattern.test(entry.message));
+  }
+
+  beforeEach(async () => {
+    originalFetch = globalThis.fetch;
+    const env = await setupTestEnv();
+    cleanup = env.cleanup;
+    store = new AccountStore();
+    client = createMockClient();
+    await store.addAccount({
+      uuid: "acct-bw7125",
+      refreshToken: "refresh-tok",
+      accessToken: "access-tok",
+      expiresAt: Date.now() + TOKEN_EXPIRY_BUFFER_MS + 600_000,
+      addedAt: Date.now(),
+      lastUsed: Date.now(),
+      enabled: true,
+      planTier: "",
+      consecutiveAuthFailures: 0,
+      isAuthDisabled: false,
+    });
+  });
+
+  afterEach(async () => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+    clearRefreshMutex();
+    resetExcludedBetas();
+    await cleanup();
+  });
+
+  it("a failing inventory write logs a typed warn naming the lost observation while the request still proceeds", async () => {
+    // Force the inventory write to fail: a DIRECTORY occupies the
+    // observed-tools path, so fs.writeFile rejects with EISDIR.
+    const envDir = process.env.OPENCODE_CONFIG_DIR;
+    expect(envDir).toBeTruthy();
+    await mkdir(join(envDir!, OBSERVED_TOOL_FILE));
+
+    const factory = new AccountRuntimeFactory(store, client);
+    const runtime = await factory.getRuntime("acct-bw7125");
+
+    globalThis.fetch = vi.fn(async () => new Response("ok")) as unknown as typeof fetch;
+
+    const response = await runtime.fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "claude-sonnet-4-6",
+        tools: [{ name: "search_docs", input_schema: { type: "object" } }],
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    });
+
+    // The observation stays best-effort: the request itself never breaks.
+    expect(response.status).toBe(200);
+
+    // ... but the lost observation surfaces typed, naming what was lost.
+    await vi.waitFor(
+      async () => {
+        expect(hasWarnLog(client.logs, /observed-tool inventory update failed/i)).toBe(true);
+      },
+      { timeout: 5_000, interval: 20 },
+    );
+    const entry = client.logs.find(
+      (candidate) => candidate.level === "warn" && /observed-tool inventory update failed/i.test(candidate.message),
+    );
+    expect(entry?.message).toContain("search_docs");
+  });
+
+  it("a healthy observation logs no warn (no over-tightening)", async () => {
+    const factory = new AccountRuntimeFactory(store, client);
+    const runtime = await factory.getRuntime("acct-bw7125");
+
+    globalThis.fetch = vi.fn(async () => new Response("ok")) as unknown as typeof fetch;
+
+    const response = await runtime.fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "claude-sonnet-4-6",
+        tools: [{ name: "search_docs", input_schema: { type: "object" } }],
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    // Give the fire-and-forget observation a chance to (wrongly) log.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(hasWarnLog(client.logs, /observed-tool/i)).toBe(false);
+  });
+
+  it("when the client log channel itself is down, the lost report escalates to stderr instead of vanishing", async () => {
+    const envDir = process.env.OPENCODE_CONFIG_DIR;
+    await mkdir(join(envDir!, OBSERVED_TOOL_FILE));
+
+    // The log channel itself is down: every client.app.log delivery rejects,
+    // so the observation-loss report must escalate to stderr - never vanish.
+    vi.spyOn(client.app, "log").mockRejectedValue(new Error("log transport down"));
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const factory = new AccountRuntimeFactory(store, client);
+    const runtime = await factory.getRuntime("acct-bw7125");
+
+    globalThis.fetch = vi.fn(async () => new Response("ok")) as unknown as typeof fetch;
+
+    const response = await runtime.fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "claude-sonnet-4-6",
+        tools: [{ name: "search_docs", input_schema: { type: "object" } }],
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    // The observation loss and the log-delivery loss both surface on stderr -
+    // the terminal channel that cannot fail.
+    await vi.waitFor(
+      async () => {
+        expect(consoleErrorSpy.mock.calls.some((args) =>
+          args.some((arg) => typeof arg === "string" && /client log delivery failed/i.test(arg)),
+        )).toBe(true);
+      },
+      { timeout: 5_000, interval: 20 },
+    );
+    const escalated = consoleErrorSpy.mock.calls
+      .map((args) => args.filter((arg) => typeof arg === "string").join(" "))
+      .find((text) => /client log delivery failed/i.test(text));
+    expect(escalated).toMatch(/observed-tool/i);
+    expect(escalated).toMatch(/search_docs/);
+  });
+});
+
+describe("B-W7-125: an undeliverable persistence-failure report escalates to stderr - the delivery failure never vanishes on top of the loss", () => {
+  let originalFetch: typeof globalThis.fetch;
+  let cleanup: () => Promise<void>;
+  let store: AccountStore;
+  let client: ReturnType<typeof createMockClient>;
+
+  beforeEach(async () => {
+    originalFetch = globalThis.fetch;
+    const env = await setupTestEnv();
+    cleanup = env.cleanup;
+    store = new AccountStore();
+    client = createMockClient();
+    await store.addAccount({
+      uuid: "acct-bw7125b",
+      refreshToken: "refresh-tok",
+      accessToken: "expired-access",
+      expiresAt: Date.now() - 1_000,
+      addedAt: Date.now(),
+      lastUsed: Date.now(),
+      enabled: true,
+      planTier: "",
+      consecutiveAuthFailures: 0,
+      isAuthDisabled: false,
+    });
+  });
+
+  afterEach(async () => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+    clearRefreshMutex();
+    resetExcludedBetas();
+    await cleanup();
+  });
+
+  it("a persistence failure whose error report cannot be delivered surfaces on stderr while the request proceeds", async () => {
+    vi.spyOn(anthropicOAuth, "refreshWithOAuth").mockResolvedValue({
+      accessToken: "new-access",
+      refreshToken: "new-refresh",
+      expiresAt: Date.now() + 3_600_000,
+    });
+    // The persistence fails (B-W7-50) AND the log channel is down
+    // (B-W7-125): the undeliverable report escalates to stderr.
+    vi.spyOn(client.auth, "set").mockRejectedValue(new Error("auth store write refused"));
+    vi.spyOn(client.app, "log").mockRejectedValue(new Error("log transport down"));
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const factory = new AccountRuntimeFactory(store, client);
+    const runtime = await factory.getRuntime("acct-bw7125b");
+
+    globalThis.fetch = vi.fn(async () => new Response("ok")) as unknown as typeof fetch;
+
+    const response = await runtime.fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      body: "{}",
+    });
+
+    // The request still proceeds with the fresh token ...
+    expect(response.status).toBe(200);
+
+    // ... and the lost report surfaces on stderr, naming the loss and cause.
+    await vi.waitFor(
+      async () => {
+        expect(consoleErrorSpy.mock.calls.some((args) =>
+          args.some((arg) => typeof arg === "string" && /client log delivery failed/i.test(arg)),
+        )).toBe(true);
+      },
+      { timeout: 5_000, interval: 20 },
+    );
+    const escalated = consoleErrorSpy.mock.calls
+      .map((args) => args.filter((arg) => typeof arg === "string").join(" "))
+      .find((text) => /client log delivery failed/i.test(text));
+    expect(escalated).toMatch(/acct-bw7125b/);
+    expect(escalated).toMatch(/persist/i);
+    expect(escalated).toMatch(/log transport down/);
+  });
+
+  it("a deliverable persistence-failure report logs through the client channel with no stderr escalation", async () => {
+    vi.spyOn(anthropicOAuth, "refreshWithOAuth").mockResolvedValue({
+      accessToken: "new-access",
+      refreshToken: "new-refresh",
+      expiresAt: Date.now() + 3_600_000,
+    });
+    vi.spyOn(client.auth, "set").mockRejectedValue(new Error("auth store write refused"));
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const factory = new AccountRuntimeFactory(store, client);
+    const runtime = await factory.getRuntime("acct-bw7125b");
+
+    globalThis.fetch = vi.fn(async () => new Response("ok")) as unknown as typeof fetch;
+
+    const response = await runtime.fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      body: "{}",
+    });
+
+    expect(response.status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Delivery works: the error report goes through the client channel ...
+    const entry = client.logs.find((candidate) => candidate.level === "error" && /persist/i.test(candidate.message));
+    expect(entry?.message).toContain("acct-bw7125b");
+    // ... and stderr stays quiet.
+    expect(consoleErrorSpy.mock.calls.some((args) =>
+      args.some((arg) => typeof arg === "string" && /client log delivery failed/i.test(arg)),
+    )).toBe(false);
   });
 });
