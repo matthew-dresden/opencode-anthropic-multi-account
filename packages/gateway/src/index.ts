@@ -176,15 +176,23 @@ export function createGateway(options: GatewayOptions): Gateway {
       );
       if (runnerCredentialResponse) return runnerCredentialResponse;
 
-      const adminResponse = await handleAdminRequest(
-        request,
-        url,
-        accounts,
-        options.providers,
-        options.stickySessions,
-        options.requestLogs,
-        options.adminToken,
-      );
+      let adminResponse: Response | undefined;
+      try {
+        adminResponse = await handleAdminRequest(
+          request,
+          url,
+          accounts,
+          options.providers,
+          options.stickySessions,
+          options.requestLogs,
+          options.adminToken,
+        );
+      } catch (error) {
+        // Fail typed (B-W7-74): a malformed JSON body surfaces as an
+        // invalid_json_body validation, never as a downstream lie.
+        if (error instanceof MalformedJsonBodyError) return invalidJsonBodyResponse();
+        throw error;
+      }
       if (adminResponse) return adminResponse;
 
       const route = resolveRoute(url.pathname);
@@ -219,7 +227,15 @@ export function createGateway(options: GatewayOptions): Gateway {
       }
 
       const upstreamRequest = request.clone();
-      const body = await readJsonBody(request);
+      let body: unknown;
+      try {
+        body = await readJsonBody(request);
+      } catch (error) {
+        // Fail typed (B-W7-74): malformed JSON is rejected before routing,
+        // so it can never masquerade as a provider-resolution failure.
+        if (error instanceof MalformedJsonBodyError) return invalidJsonBodyResponse();
+        throw error;
+      }
       const model = readModel(body);
       const sessionKey = createSessionKey({
         headers: request.headers,
@@ -296,15 +312,18 @@ export function createGateway(options: GatewayOptions): Gateway {
         throw new WebSocketUpgradeError(404, `No WebSocket route registered for ${url.pathname}.`);
       }
 
-      const initialMessage = await peekCodexResponsesWebSocketMessage(route, request, websocket);
-      const model = readWebSocketPayloadModel(initialMessage) ?? readWebSocketTraceModel(request.headers);
+      const peeked = await peekCodexResponsesWebSocketMessage(route, request, websocket);
+      const model = readWebSocketPayloadModel(peeked.message) ?? readWebSocketTraceModel(request.headers);
       const provider = await resolveProvider(registry, route, model);
       if (!provider) {
         throw new WebSocketUpgradeError(400, `No provider resolved for ${route}.`);
       }
-      const routedWebSocket = initialMessage
-        ? new PreloadedGatewayWebSocket(websocket, [initialMessage])
-        : websocket;
+      const routedWebSocket = peeked.message
+        ? new PreloadedGatewayWebSocket(websocket, [peeked.message])
+        : peeked.pending
+          // B-W7-75: the timed-out peek's receive stays the next read.
+          ? new PendingGatewayWebSocket(websocket, peeked.pending)
+          : websocket;
 
       if (isCodexClaudeBridgeRoute(route, model)) {
         const releaseAdmission = localAdmission.acquire();
@@ -528,12 +547,56 @@ class PreloadedGatewayWebSocket implements GatewayWebSocket {
   }
 }
 
+// B-W7-75: a peek whose window lapses leaves the receive's resolver still
+// registered inside the websocket - the first message after the timeout was
+// delivered to that losing receiver and silently dropped. The pending
+// receive stays the next read, so the message lands with the provider.
+class PendingGatewayWebSocket implements GatewayWebSocket {
+  #pendingConsumed = false;
+
+  constructor(
+    private readonly inner: GatewayWebSocket,
+    private readonly pending: Promise<GatewayWebSocketMessage>,
+  ) {}
+
+  accept(headers?: HeadersInit): Promise<void> {
+    return this.inner.accept(headers);
+  }
+
+  receive(): Promise<GatewayWebSocketMessage> {
+    if (!this.#pendingConsumed) {
+      this.#pendingConsumed = true;
+      return this.pending;
+    }
+    return this.inner.receive();
+  }
+
+  sendText(data: string): Promise<void> {
+    return this.inner.sendText(data);
+  }
+
+  sendBinary(data: Uint8Array): Promise<void> {
+    return this.inner.sendBinary(data);
+  }
+
+  close(code?: number, reason?: string): Promise<void> {
+    return this.inner.close(code, reason);
+  }
+}
+
+interface PeekedCodexResponsesMessage {
+  message: GatewayWebSocketMessage | undefined;
+  pending: Promise<GatewayWebSocketMessage> | undefined;
+}
+
 async function peekCodexResponsesWebSocketMessage(
   route: GatewayRoute,
   request: Request,
   websocket: GatewayWebSocket,
-): Promise<GatewayWebSocketMessage | undefined> {
-  if (route !== "/backend-api/codex/responses" && route !== "/v1/responses") return undefined;
+): Promise<PeekedCodexResponsesMessage> {
+  if (route !== "/backend-api/codex/responses" && route !== "/v1/responses") {
+    return { message: undefined, pending: undefined };
+  }
 
   await websocket.accept({
     "x-codex-turn-state": request.headers.get("x-codex-turn-state") ?? crypto.randomUUID(),
@@ -544,15 +607,17 @@ async function peekCodexResponsesWebSocketMessage(
 async function receiveWebSocketMessageWithTimeout(
   websocket: GatewayWebSocket,
   timeoutMs: number,
-): Promise<GatewayWebSocketMessage | undefined> {
+): Promise<PeekedCodexResponsesMessage> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
-      websocket.receive(),
+    const received = websocket.receive();
+    const message = await Promise.race([
+      received,
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), timeoutMs);
       }),
     ]);
+    return { message, pending: message === undefined ? received : undefined };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -774,7 +839,10 @@ async function handleAdminRequest(
       return validationError("provider must be codex or claude-code.").response;
     }
 
-    const sessions = stickySessions?.listStickySessions() ?? [];
+    // Fail typed (B-W7-79): an unconfigured store answered as a
+    // success-shaped empty list.
+    if (!stickySessions) return adminStoreNotConfiguredResponse("stickySessions", "/admin/sticky-sessions");
+    const sessions = stickySessions.listStickySessions();
     const decorated = sessions.map(toAdminStickySession);
     const filtered = filterStickySessions(decorated, url);
     return jsonResponse({
@@ -790,14 +858,19 @@ async function handleAdminRequest(
     const body = await readJsonObject(request);
     const key = typeof body?.key === "string" ? body.key : "";
     if (!key) return validationError("key is required.").response;
-    const deleted = stickySessions?.deleteStickySession(key) ?? false;
+    // Fail typed (B-W7-79): an unconfigured store answered as a 404
+    // not-found for a session no store ever held.
+    if (!stickySessions) return adminStoreNotConfiguredResponse("stickySessions", "/admin/sticky-sessions");
+    const deleted = stickySessions.deleteStickySession(key);
     return deleted
       ? jsonResponse({ status: "deleted", key })
       : jsonResponse({ error: { type: "not_found", message: "Sticky session not found." } }, { status: 404 });
   }
 
   if (url.pathname === "/admin/sticky-sessions/clear" && request.method === "POST") {
-    const deletedCount = stickySessions?.clearStickySessions() ?? 0;
+    // Fail typed (B-W7-79): an unconfigured store answered "cleared 0".
+    if (!stickySessions) return adminStoreNotConfiguredResponse("stickySessions", "/admin/sticky-sessions");
+    const deletedCount = stickySessions.clearStickySessions();
     return jsonResponse({
       deleted_count: deletedCount,
     });
@@ -811,14 +884,16 @@ async function handleAdminRequest(
     }
 
     const staleOnly = body?.staleOnly === true;
-    const deletedCount = stickySessions?.purgeStickySessions({
+    // Fail typed (B-W7-79): an unconfigured store answered "cleared 0".
+    if (!stickySessions) return adminStoreNotConfiguredResponse("stickySessions", "/admin/sticky-sessions");
+    const deletedCount = stickySessions.purgeStickySessions({
       maxAgeSeconds: readNumber(body?.maxAgeSeconds) ??
         (staleOnly ? PROMPT_CACHE_STICKY_TTL_SECONDS : 7 * 24 * 60 * 60),
       provider,
       kind: readStickySessionKindValue(typeof body?.kind === "string" ? body.kind : undefined) ??
         (staleOnly ? "prompt_cache" : undefined),
       accountId: typeof body?.accountId === "string" ? body.accountId : undefined,
-    }) ?? 0;
+    });
     return jsonResponse({
       deleted_count: deletedCount,
     });
@@ -830,7 +905,10 @@ async function handleAdminRequest(
       return validationError("provider must be codex or claude-code.").response;
     }
 
-    const logs = requestLogs?.listRequestLogs({
+    // Fail typed (B-W7-79): an unconfigured store answered as a
+    // success-shaped empty list.
+    if (!requestLogs) return adminStoreNotConfiguredResponse("requestLogs", "/admin/request-logs");
+    const logs = requestLogs.listRequestLogs({
       requestId: url.searchParams.get("requestId") ?? undefined,
       provider,
       accountId: url.searchParams.get("accountId") ?? undefined,
@@ -838,7 +916,7 @@ async function handleAdminRequest(
       status: readNumberParam(url, "status"),
       limit: readNumberParam(url, "limit"),
       offset: readNumberParam(url, "offset"),
-    }) ?? [];
+    });
 
     return jsonResponse({
       object: url.searchParams.get("grouped") === "true" ? "request_log_group_list" : "list",
@@ -875,11 +953,30 @@ async function handleAdminRequest(
       ? await accounts.listByProvider(provider)
       : await accounts.list();
     const reset = [];
+    const failedResets: string[] = [];
     for (const account of listExpiredRateLimitAccounts(records)) {
       const updated = await accounts.resetState(account.id, {
         enable: body?.enable === true,
       });
-      if (updated) reset.push(toPublicAccount(updated));
+      if (updated) {
+        reset.push(toPublicAccount(updated));
+      } else {
+        // Fail typed (B-W7-77): a resetState that returns no record is a
+        // failed reset - omitting the account made a partial failure look
+        // like a clean success.
+        failedResets.push(account.id);
+      }
+    }
+    if (failedResets.length > 0) {
+      return jsonResponse(
+        {
+          error: {
+            type: "account_reset_failed",
+            message: `The bulk reset did not fully complete; resetState failed for account(s): ${failedResets.join(", ")}.`,
+          },
+        },
+        { status: 500 },
+      );
     }
 
     return jsonResponse({
@@ -1084,7 +1181,22 @@ async function handleAdminCodexResetRequest(options: {
     return codexResetUpstreamErrorResponse(error, "Codex reset credit consume failed.");
   }
 
-  const resetAccount = await options.accounts.resetState(credential.account.id) ?? credential.account;
+  const resetAccount = await options.accounts.resetState(credential.account.id);
+  if (!resetAccount) {
+    // Fail typed (B-W7-78): falling back to the stale record reported a
+    // success for a local reset that never happened - the upstream credit
+    // was already consumed, so the caller must know the local state did
+    // not reset.
+    return jsonResponse(
+      {
+        error: {
+          type: "account_reset_failed",
+          message: `The Codex reset credit was consumed upstream, but the local state reset failed for account ${credential.account.id}; the stored record still reflects the pre-reset state.`,
+        },
+      },
+      { status: 500 },
+    );
+  }
   const usageRefresh = await refreshAccountUsageFromProvider(options.accounts, options.providers, resetAccount);
   const finalAccount = usageRefresh.account;
 
@@ -2089,7 +2201,11 @@ async function readJsonBody(request: Request): Promise<unknown> {
   try {
     return await request.json();
   } catch {
-    return undefined;
+    // Fail typed (B-W7-74): malformed JSON is not "no body" - swallowing it
+    // let the request fall through to a misleading provider_not_resolved.
+    throw new MalformedJsonBodyError(
+      "The request body is not valid JSON; fix the JSON payload and retry.",
+    );
   }
 }
 
@@ -2148,6 +2264,32 @@ function validationError(message: string): { ok: false; response: Response } {
     ok: false,
     response: jsonResponse({ error: { type: "invalid_request", message } }, { status: 400 }),
   };
+}
+
+class MalformedJsonBodyError extends Error {}
+
+function invalidJsonBodyResponse(): Response {
+  return jsonResponse(
+    {
+      error: {
+        type: "invalid_json_body",
+        message: "The request body is not valid JSON; fix the JSON payload and retry.",
+      },
+    },
+    { status: 400 },
+  );
+}
+
+function adminStoreNotConfiguredResponse(option: string, routes: string): Response {
+  return jsonResponse(
+    {
+      error: {
+        type: "admin_store_not_configured",
+        message: `The ${routes} routes require the ${option} store; pass ${option} when creating the gateway.`,
+      },
+    },
+    { status: 503 },
+  );
 }
 
 function readRecord(value: unknown): Record<string, unknown> | undefined {
