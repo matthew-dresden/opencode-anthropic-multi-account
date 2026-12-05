@@ -1,0 +1,14 @@
+# Gitleaks suppressions for the v1.0.5 flat release tree - narrowly-scoped, line-pinned entries only (no rule-level allowlists).
+#
+# Owner approval: 2026-12-03, recorded in the Azure DevOps work item #2930 sync (round-1 decision); carried forward across v1.0.1-v1.0.5 (the owner approval covers the finding classes; the v1.0.5 bundle measures TWO findings - the second interleaved-thinking occurrence no longer trips at this layout; anchors re-measured).
+#
+# False-positive rationale (the same class as v1.0.1/v1.0.2):
+#   - the public Claude Code OAuth client ID (a public constant baked into
+#     every Claude Code install, not a secret)
+#   - the Anthropic beta feature-flag header strings (the oauth date and
+#     the interleaved-thinking flag names, comma-joined: feature-flag names,
+#     not credentials)
+#   All pre-exist verbatim in the pinned v1.0.1/v1.0.0 source; this release
+#   introduces nothing new (the bundle is the same code, re-laid-out flat).
+dist/index.js:generic-api-key:3102
+dist/index.js:generic-api-key:3107
