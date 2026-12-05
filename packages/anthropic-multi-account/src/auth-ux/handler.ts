@@ -55,6 +55,32 @@ export class PersistFallbackError extends Error {
   }
 }
 
+/**
+ * Typed failure (B-W7-150): the OAuth flow minted a refresh token, but the
+ * account record carries no uuid, so there is no stored account on which the
+ * new credentials could be replaced. The re-auth flow fails loud and typed -
+ * naming the account and the missing identity - instead of printing success
+ * over a silently skipped credential replacement.
+ */
+export class ReauthIdentityMissingError extends Error {
+  readonly accountLabel: string;
+
+  constructor(options: { accountLabel: string; accountIndex?: number }) {
+    const identity = options.accountIndex !== undefined
+      ? `${options.accountLabel} (position ${options.accountIndex + 1})`
+      : options.accountLabel;
+    super(
+      `The re-authenticated credentials for ${identity} could NOT be saved:`
+      + " the account record has no uuid, so there is no stored account to replace the credentials on."
+      + " The OAuth refresh token was minted but NOT persisted."
+      + " Delete the account, re-add it to mint a fresh identity, and run the re-auth again.",
+    );
+    this.name = "ReauthIdentityMissingError";
+    this.accountLabel = options.accountLabel;
+    Object.setPrototypeOf(this, ReauthIdentityMissingError.prototype);
+  }
+}
+
 function makeFailedFlowResult(message: string): OAuthFlowResult {
   return {
     url: "",
@@ -119,7 +145,7 @@ async function startOAuthFlow(): Promise<OAuthFlowResult> {
   }
 }
 
-function wrapCallbackWithAccountReplace(
+export function wrapCallbackWithAccountReplace(
   result: OAuthFlowResult,
   manager: AccountManager,
   targetAccount: ManagedAccount,
@@ -131,14 +157,25 @@ function wrapCallbackWithAccountReplace(
       const callbackResult = await originalCallback(code);
 
       if (callbackResult.type === "success") {
-        if (targetAccount.uuid) {
-          await manager.replaceAccountCredentials(
-            targetAccount.uuid,
-            toOAuthCredentials(callbackResult),
-            extractAccountMetadata(result._account),
-          );
+        const label = getAccountLabel(targetAccount);
+
+        if (!targetAccount.uuid) {
+          // Fail loud (B-W7-150): a uuid-less account has no stored record on
+          // which to replace credentials. Skipping the replacement and still
+          // printing success would lie to the operator, so the flow fails
+          // typed, naming the account and the missing identity.
+          throw new ReauthIdentityMissingError({
+            accountLabel: label,
+            accountIndex: targetAccount.index,
+          });
         }
-        console.log(`\n✅ ${getAccountLabel(targetAccount)} re-authenticated successfully.\n`);
+        await manager.replaceAccountCredentials(
+          targetAccount.uuid,
+          toOAuthCredentials(callbackResult),
+          extractAccountMetadata(result._account),
+        );
+
+        console.log(`\n✅ ${label} re-authenticated successfully.\n`);
       }
 
       return callbackResult;
