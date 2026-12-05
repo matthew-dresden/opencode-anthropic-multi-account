@@ -199,6 +199,13 @@ KYOLI_CLAUDE_ALLOW_LIVE_MESSAGES=0
 Set `KYOLI_ADMIN_TOKEN` before binding outside localhost so `/admin/*` routes require a
 bearer token.
 
+A config value the loader cannot honor fails typed instead of silently defaulting
+(`CliConfigError` names the file and the `kyoli config init --force` remediation), and the
+same holds for the environment overrides: `KYOLI_LOG_LEVEL` must be `silent|info|debug` and
+each `KYOLI_PLAN_WEIGHTS` entry must be `<plan>=<positive number>`, or the command exits
+with `CliEnvConfigError` naming the variable. An unset or empty environment value still
+means unset.
+
 ## Related
 
 - [Root README](../../README.md)

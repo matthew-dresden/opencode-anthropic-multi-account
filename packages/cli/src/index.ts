@@ -108,7 +108,8 @@ import {
   requiresCodexResetConsumeConfirmation,
   shouldEmitJsonConfirmationRequired,
 } from "./codex-reset-command";
-import { updateAccountEnabledState } from "./account-state";
+import { resetExpiredRateLimitAccounts, updateAccountEnabledState } from "./account-state";
+import { createUsageRefreshErrorLogger } from "./usage-refresh-logging";
 
 const CLAUDE_CODE_INTERACTIVE_ONLY_TOOL_NAMES = new Set([
   "AskUserQuestion",
@@ -153,11 +154,7 @@ if (command === "serve") {
     accounts: accountStore,
     providers,
     intervalMs: cliConfig.usageRefreshIntervalMs,
-    onError: (event) => {
-      if (cliConfig.logLevel === "debug") {
-        console.warn(`usage refresh failed account=${event.accountId} provider=${event.provider}: ${event.message}`);
-      }
-    },
+    onError: createUsageRefreshErrorLogger(cliConfig.logLevel),
   });
 
   const server = await serveGateway({
@@ -661,14 +658,17 @@ async function handleAccountsCommand(
       return;
     }
 
-    const reset = [];
-    for (const account of expired) {
-      const updated = await store.resetState(account.id, { enable: argv.includes("--enable") });
-      if (updated) reset.push(updated);
+    const reset = await resetExpiredRateLimitAccounts(store, expired, { enable: argv.includes("--enable") });
+    for (const account of reset.failed) {
+      console.warn(
+        `Failed to reset expired rate-limit state for ${account.name} (${account.id})` +
+          ` - the account was removed while resetting; run 'kyoli accounts list' and retry.`,
+      );
     }
+    if (reset.failed.length > 0) process.exitCode = 1;
 
-    console.log(`Reset expired rate-limit state for ${reset.length} account${reset.length === 1 ? "" : "s"}.`);
-    printAccounts(reset);
+    console.log(`Reset expired rate-limit state for ${reset.reset.length} account${reset.reset.length === 1 ? "" : "s"}.`);
+    printAccounts(reset.reset);
     return;
   }
 
@@ -758,11 +758,14 @@ async function handleCodexResetCommand(argv: string[], store: AccountStore): Pro
           ? `credit_id not available: ${requestedCreditId}`
           : "no available credits",
       }, null, 2));
-      return;
+    } else {
+      console.log(requestedCreditId
+        ? `credit_id not found among available credits: ${requestedCreditId}`
+        : "No available Codex reset credits to redeem.");
     }
-    console.log(requestedCreditId
-      ? `credit_id not found among available credits: ${requestedCreditId}`
-      : "No available Codex reset credits to redeem.");
+    // B-W7-88: a consume that consumed nothing is a failed command - the
+    // same contract the confirmation-required arm below already honors.
+    process.exitCode = 1;
     return;
   }
 
