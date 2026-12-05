@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const {
   detectOAuthConfig,
@@ -17,6 +17,10 @@ function setEnv(name: string, value: string | undefined): void {
   if (!(name in previousEnv)) previousEnv[name] = process.env[name];
   if (value === undefined) delete process.env[name];
   else process.env[name] = value;
+}
+
+function loggedLines(spy: ReturnType<typeof vi.spyOn>): string {
+  return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
 }
 
 afterEach(async () => {
@@ -120,5 +124,52 @@ describe("B-W7-14: a detection failure fails typed, never silently swaps in the 
     setOAuthConfigDetectionOverridesForTest({ findCCBinary: () => null });
     const config = await detectOAuthConfig();
     expect(config.source).toBe("fallback");
+  });
+});
+
+describe("B-W7-119: the oauth fallback chain names its source", () => {
+  const fixturePath = "../../src/fixtures/defaults/cc-derived-defaults.json";
+
+  it("no configured source lands on the hardcoded oauth defaults, loudly", async () => {
+    vi.doMock(fixturePath, () => ({ default: {} }));
+    vi.resetModules();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const detect = await import("../../src/claude-code/oauth-config/detect");
+
+      expect(detect.FALLBACK.clientId).toBe("9d1c250a-e61b-44d9-88ed-5944d1962f5e");
+      expect(detect.FALLBACK.authorizeUrl).toBe("https://claude.ai/oauth/authorize");
+      expect(detect.FALLBACK.tokenUrl).toBe("https://platform.claude.com/v1/oauth/token");
+      expect(detect.FALLBACK.scopes).toBe("org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload");
+      expect(detect.FALLBACK.baseApiUrl).toBe("https://api.anthropic.com");
+
+      const logged = loggedLines(errorSpy);
+      expect(logged).toMatch(/hardcoded fallback/);
+      expect(logged).toMatch(/no configured source/);
+      for (const field of ["clientId", "authorizeUrl", "tokenUrl", "scopes", "baseApiUrl"]) {
+        expect(logged).toContain(field);
+      }
+    } finally {
+      errorSpy.mockRestore();
+      vi.doUnmock(fixturePath);
+      vi.resetModules();
+    }
+  });
+
+  it("the configured defaults supply the values without a hardcoded-fallback warn", async () => {
+    vi.resetModules();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const detect = await import("../../src/claude-code/oauth-config/detect");
+
+      expect(detect.FALLBACK.clientId).toBe("9d1c250a-e61b-44d9-88ed-5944d1962f5e");
+      expect(detect.FALLBACK.scopes).toBe("org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload");
+      expect(loggedLines(errorSpy)).not.toMatch(/hardcoded fallback/);
+    } finally {
+      errorSpy.mockRestore();
+      vi.resetModules();
+    }
   });
 });
