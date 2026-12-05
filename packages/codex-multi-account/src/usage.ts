@@ -121,8 +121,15 @@ export function derivePlanTier(planType: string): string {
 export function fetchProfile(accessToken: string): FetchProfileResult {
   try {
     const claims = parseJwtClaims(accessToken);
-    if (!claims || typeof claims !== "object") {
-      return { ok: true, data: { planTier: "free" } };
+    if (!claims || typeof claims !== "object" || Array.isArray(claims)) {
+      // An unparsable JWT must not fabricate a "free" tier: callers persisted
+      // that fabricated tier over the account's real cached plan. Failing
+      // typed keeps the cached tier (callers branch on `ok`). The token
+      // content is never echoed into the reason (credential-bearing).
+      return {
+        ok: false,
+        reason: "Codex profile lookup failed: the access token JWT claims are unparsable (the payload is not a JSON claims object); the cached plan tier is preserved; remediation=re-authenticate the account to mint a fresh access token",
+      };
     }
 
     const record = claims as Record<string, unknown>;

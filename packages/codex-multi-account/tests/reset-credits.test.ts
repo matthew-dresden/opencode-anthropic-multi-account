@@ -107,4 +107,47 @@ describe("codex reset credits", () => {
       status: 403,
     } satisfies Partial<CodexRateLimitResetError>);
   });
+
+  it("fails typed when a 200 response carries no parsable available_count - never a silent zero (B-W7-67)", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ credits: [] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+
+    await expect(fetchCodexRateLimitResetCredits({
+      accessToken: "access-token",
+      chatgptAccountId: "chatgpt-account",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })).rejects.toMatchObject({
+      name: "CodexResetCreditsShapeError",
+    } satisfies Partial<Error>);
+  });
+
+  it("fails typed when a 200 response body is not a JSON object (B-W7-67)", async () => {
+    const fetchImpl = vi.fn(async () => new Response("<html>ok</html>", { status: 200 }));
+
+    await expect(fetchCodexRateLimitResetCredits({
+      accessToken: "access-token",
+      chatgptAccountId: "chatgpt-account",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })).rejects.toMatchObject({
+      name: "CodexResetCreditsShapeError",
+    } satisfies Partial<Error>);
+  });
+
+  it("keeps a genuine zero when available_count is explicitly 0 (B-W7-67)", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      available_count: 0,
+      credits: [],
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+
+    const result = await fetchCodexRateLimitResetCredits({
+      accessToken: "access-token",
+      chatgptAccountId: "chatgpt-account",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    expect(result.availableCount).toBe(0);
+    expect(result.credits).toEqual([]);
+  });
 });
