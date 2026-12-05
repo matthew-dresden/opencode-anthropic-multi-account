@@ -1,5 +1,13 @@
 # opencode-multi-account-core
 
+## 0.3.58
+
+### Patch Changes
+
+- [`6fe51c8`](https://github.com/other-yuka/kyoli-gam/commit/6fe51c8a55b2d797e2432b9fa53b529cb410bd0d) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: Codex poll-budget and malformed-frame silent failures surface typed, never fabricated or buffered forever
+  
+  Three silent paths in the Codex ChatGPT provider surfaced success or silence where the upstream had actually failed. The file finalize poll loop returned the intermediate retry response as the final answer when the poll budget lapsed (B-W7-90) - the client received an HTTP 200 whose body still read `{"status":"retry"}`, indistinguishable from a completed upload; the lapse now surfaces typed as a 504 `file_finalize_timeout` response naming the poll budget and the retry status of the last upstream response, while a finalize that completes inside the budget returns upstream's payload unchanged. The Responses stream converters dropped malformed SSE data frames silently (B-W7-91) - a frame whose payload failed to parse was skipped mid-stream and the stream went on to deliver a fabricated complete answer (a `response.completed` finish chunk, or a collapsed 200 payload) even though content the upstream sent had been lost; both the chat-stream and collapsed-Responses converters now terminate with the typed `upstream_stream_truncated` mid-stream failure (the same vocabulary a stream that dies without a completion event already uses), so a corrupted stream can never masquerade as a complete response, while frames that are simply absent (`[DONE]`, comments, keep-alives) keep the existing silence. The WebSocket relay buffered a malformed `response.create` frame forever (B-W7-92) - a downstream text frame that announces a turn but is not valid JSON cannot ever become a turn, yet the relay buffered it into the replay set and sat waiting for an upstream that would never open; the relay now fails the socket typed with an `invalid_turn_frame` error envelope followed by a 1008 close instead of buffering, while parseable non-turn traffic keeps flowing exactly as before.
+
 ## 0.3.57
 
 ### Patch Changes
