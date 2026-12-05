@@ -1,5 +1,12 @@
 # @kyoli-gam/provider-codex-chatgpt
 
+## 0.0.118
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @kyoli-gam/core@0.0.118
+
 ## 0.0.117
 
 ### Patch Changes

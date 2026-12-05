@@ -1,5 +1,16 @@
 # @kyoli-gam/gateway
 
+## 0.0.119
+
+### Patch Changes
+
+- [`a366669`](https://github.com/other-yuka/kyoli-gam/commit/a366669eb791d79d46940fdf1c3fcd45f1202f63) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: dashboard session releases surface failures typed, never as invisible rejections (B-W7-48 closed)
+  
+  The dashboard's session-release actions were invoked through `void`-discarded promises with no catch in the action callbacks, so a failed sticky-session delete or purge died as an unhandled rejection while the UI implied success. A failed release or purge now surfaces its error message in the dashboard's error banner (a 401 still routes to the admin token prompt instead), matching the account-action error handling.
+- Updated dependencies []:
+  - @kyoli-gam/core@0.0.118
+  - @kyoli-gam/provider-codex-chatgpt@0.0.118
+
 ## 0.0.118
 
 ### Patch Changes
