@@ -22,6 +22,37 @@ const HYBRID_SWITCH_MARGIN = 40;
 const STICKY_BINDING_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_STICKY_BINDINGS = 2_000;
 
+/**
+ * Typed failure (B-W7-68): addAccount was called with credentials that
+ * cannot produce a usable account - it used to resolve silently, forcing
+ * callers into count-comparison probes to learn nothing was added.
+ */
+export class AddAccountError extends Error {
+  readonly reason: string;
+
+  constructor(reason: string, options?: { cause?: unknown }) {
+    super(
+      `The account was NOT added to the pool (${reason}). `
+        + "addAccount never silently no-ops: credentials without a refresh token cannot produce a usable account. "
+        + "Remediation: pass OAuth credentials that include a refresh token.",
+      options,
+    );
+    this.name = "AddAccountError";
+    this.reason = reason;
+    Object.setPrototypeOf(this, AddAccountError.prototype);
+  }
+}
+
+/**
+ * The typed outcome of an add attempt (B-W7-68): callers no longer resort
+ * to count comparison to learn whether the pool changed.
+ */
+export type AddAccountResult =
+  | { added: true; uuid: string }
+  | { added: false; reason: "duplicate-refresh-token"; existingUuid?: string }
+  | { added: false; reason: "store-duplicate" }
+  | { added: false; reason: "credentials-replaced"; existingUuid?: string };
+
 interface StickyBinding {
   accountUuid: string;
   updatedAt: number;
@@ -118,7 +149,7 @@ export interface AccountManagerInstance {
   validateNonActiveTokens(client: PluginClient): Promise<void>;
   removeAccount(index: number): Promise<boolean>;
   clearAllAccounts(): Promise<void>;
-  addAccount(auth: OAuthCredentials, email?: string, metadata?: AccountMetadataPatch): Promise<void>;
+  addAccount(auth: OAuthCredentials, email?: string, metadata?: AccountMetadataPatch): Promise<AddAccountResult>;
   toggleEnabled(uuid: string): Promise<void>;
   replaceAccountCredentials(uuid: string, auth: OAuthCredentials, metadata?: AccountMetadataPatch): Promise<void>;
   retryAuth(uuid: string, client: PluginClient): Promise<TokenRefreshResult>;
@@ -823,7 +854,15 @@ export function createAccountManagerForProvider(dependencies: AccountManagerDepe
       };
 
       if (expected) {
-        await this.store.mutateStorageIfCredentialsMatch(uuid, expected, applyFailure);
+        const applied = await this.store.mutateStorageIfCredentialsMatch(uuid, expected, applyFailure);
+        if (!applied) {
+          // Loud (B-W7-60): a concurrent credential rewrite legitimately
+          // wins the race, but the drop was silent - the failure marker
+          // never landed and the account kept failing unrecorded.
+          console.error(
+            `[multi-account-core] guarded auth-failure record for account ${uuid} was NOT applied: the stored credentials changed concurrently (CAS mismatch); the failure marker is dropped - the account may have been re-authed by another process. Verify the account's auth state.`,
+          );
+        }
         return;
       }
 
@@ -992,11 +1031,24 @@ export function createAccountManagerForProvider(dependencies: AccountManagerDepe
       this.stickyBindings.clear();
     }
 
-    async addAccount(auth: OAuthCredentials, email?: string, metadata?: AccountMetadataPatch): Promise<void> {
-      if (!auth.refresh) return;
+    async addAccount(auth: OAuthCredentials, email?: string, metadata?: AccountMetadataPatch): Promise<AddAccountResult> {
+      // Fail typed (B-W7-68): a silent no-op here made callers resort to
+      // count comparison; credentials without a refresh token are a
+      // caller bug and surface as such.
+      if (!auth.refresh) {
+        throw new AddAccountError("missing refresh token");
+      }
 
       const existingByToken = this.cached.find((account) => account.refreshToken === auth.refresh);
-      if (existingByToken) return;
+      if (existingByToken) {
+        // Loud + typed-outcome (B-W7-68): a duplicate add resolves
+        // not-added (the pool is unchanged) and says so loud - the caller
+        // no longer probes the count to discover the no-op.
+        console.error(
+          `[multi-account-core] addAccount was NOT applied: an account with the same refresh token already exists (uuid ${existingByToken.uuid ?? "unknown"}); the pool is unchanged`,
+        );
+        return { added: false, reason: "duplicate-refresh-token", existingUuid: existingByToken.uuid };
+      }
 
       if (email) {
         const existingByEmail = this.cached.find(
@@ -1004,16 +1056,32 @@ export function createAccountManagerForProvider(dependencies: AccountManagerDepe
         );
         if (existingByEmail?.uuid) {
           await this.replaceAccountCredentials(existingByEmail.uuid, auth, metadata);
-          return;
+          return { added: false, reason: "credentials-replaced", existingUuid: existingByEmail.uuid };
         }
       }
 
       const newAccount = this.createNewAccount(auth, Date.now(), metadata);
       if (email) newAccount.email = email;
-      await this.store.addAccount(newAccount);
+      const inserted = await this.store.addAccount(newAccount);
+      if (!inserted) {
+        // Loud + typed-outcome (B-W7-68): the store held a duplicate the
+        // manager cache had not seen (a concurrent process added it) -
+        // the no-op surfaces instead of pretending the add happened.
+        console.error(
+          `[multi-account-core] addAccount was NOT applied: the store already holds an account with the same uuid or refresh token (added concurrently); the pool is unchanged`,
+        );
+        return { added: false, reason: "store-duplicate" };
+      }
       this.activeAccountUuid = newAccount.uuid;
       await this.store.setActiveUuid(newAccount.uuid);
       await this.refresh();
+      const newUuid = newAccount.uuid;
+      if (!newUuid) {
+        // Fail typed: a built account row always carries a uuid (randomUUID);
+        // a missing one is a construction bug and never resolves as added.
+        throw new AddAccountError("the new account row was built without a uuid");
+      }
+      return { added: true, uuid: newUuid };
     }
 
     async toggleEnabled(uuid: string): Promise<void> {

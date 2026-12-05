@@ -285,8 +285,8 @@ export class AccountStore {
     });
   }
 
-  async addAccount(account: StoredAccount): Promise<void> {
-    await this.withLock(async (storagePath) => {
+  async addAccount(account: StoredAccount): Promise<boolean> {
+    return await this.withLock(async (storagePath) => {
       // Write-back guard (B-W7-04): readStorageFromDisk throws
       // CorruptStorageError for a corrupt or unreadable file, so this save
       // can never replace a file the store failed to read with empty
@@ -297,10 +297,13 @@ export class AccountStore {
       const exists = current.accounts.some(
         (a) => a.uuid === account.uuid || a.refreshToken === account.refreshToken,
       );
-      if (exists) return;
+      // Honest outcome (B-W7-68): the store reports whether it inserted -
+      // the silent `return` made the duplicate no-op invisible.
+      if (exists) return false;
 
       current.accounts.push(account);
       await writeStorageAtomic(storagePath, current);
+      return true;
     });
   }
 
