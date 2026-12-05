@@ -190,12 +190,23 @@ export function createRateLimitHandlers(dependencies: RateLimitDependencies) {
     return candidates.length > 0 ? Math.max(...candidates) : null;
   }
 
+  // Fail loud (B-W7-32): a usage-API outage silently degraded routing with the
+  // reason discarded - the fallback to cached usage is never an invisible event.
+  function usageOutageMessage(accountId: string | undefined, cause: string): string {
+    return `[multi-account-core] usage API fetch failed${accountId ? ` for account ${accountId}` : ""}; routing falls back to cached usage, which may be stale: ${cause}`;
+  }
+
   async function fetchUsageLimits(accessToken: string, accountId?: string): Promise<UsageLimits | null> {
     if (!accessToken) return null;
     try {
       const result = await fetchUsage(accessToken, accountId);
-      return result.ok ? result.data : null;
-    } catch {
+      if (!result.ok) {
+        console.error(usageOutageMessage(accountId, result.reason));
+        return null;
+      }
+      return result.data;
+    } catch (error) {
+      console.error(usageOutageMessage(accountId, error instanceof Error ? error.message : String(error)));
       return null;
     }
   }
