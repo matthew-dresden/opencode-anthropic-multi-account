@@ -1,5 +1,14 @@
 # @kyoli-gam/provider-claude-code
 
+## 0.0.135
+
+### Patch Changes
+
+- [#77](https://github.com/matthew-dresden/opencode-anthropic-multi-account/pull/77) [`b42bec7`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/b42bec7866cb47f3cd73753852a7f6bdcad35b60) Thanks [@matthewdresden-opencode-mcp](https://github.com/apps/matthewdresden-opencode-mcp)! - the WSL probe's unreadable osrelease is no longer conflated with not-WSL, and probe failures, all-probes-failed demotion, and oauth-config cache read/write failures surface typed (B-W7-134, B-W7-135 + duplicated sites).
+- Updated dependencies [[`fc15f0a`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/fc15f0a3e05acc02b6f6b0f1c91e7f09657e39f7)]:
+  - opencode-multi-account-core@0.3.67
+  - @kyoli-gam/core@0.0.133
+
 ## 0.0.134
 
 ### Patch Changes

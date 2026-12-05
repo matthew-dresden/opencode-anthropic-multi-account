@@ -1,5 +1,15 @@
 # @kyoli-gam/cli
 
+## 0.0.139
+
+### Patch Changes
+
+- Updated dependencies [[`b42bec7`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/b42bec7866cb47f3cd73753852a7f6bdcad35b60)]:
+  - @kyoli-gam/provider-claude-code@0.0.135
+  - @kyoli-gam/core@0.0.133
+  - @kyoli-gam/gateway@0.0.134
+  - @kyoli-gam/provider-codex-chatgpt@0.0.133
+
 ## 0.0.138
 
 ### Patch Changes
