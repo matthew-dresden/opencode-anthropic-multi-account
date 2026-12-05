@@ -202,10 +202,10 @@ describe("account-manager", () => {
       throw new Error("Expected two accounts");
     }
 
-    await manager.applyUsageCacheAtRevision(first.uuid, createUsage(95), {
+    await manager.applyUsageCacheAtRevision!(first.uuid, createUsage(95), {
       expectedRateLimitRevision: captureRateLimitRevision(first),
     });
-    await manager.applyUsageCacheAtRevision(second.uuid, createUsage(10), {
+    await manager.applyUsageCacheAtRevision!(second.uuid, createUsage(10), {
       expectedRateLimitRevision: captureRateLimitRevision(second),
     });
 
@@ -304,7 +304,7 @@ describe("account-manager", () => {
     }
 
     const rateLimitRevision = await manager.markRateLimitedAtRevision!(account.uuid, 60_000);
-    await manager.markSuccessAtRevision(account.uuid, rateLimitRevision ?? null);
+    await manager.markSuccessAtRevision!(account.uuid, rateLimitRevision ?? null);
     await manager.refresh();
     const resetAccount = manager.getAccounts().find((candidate) => candidate.uuid === account.uuid);
     if (!resetAccount) {
@@ -312,7 +312,7 @@ describe("account-manager", () => {
     }
     const usage = createUsage(15);
 
-    await manager.applyUsageCacheAtRevision(account.uuid, usage, {
+    await manager.applyUsageCacheAtRevision!(account.uuid, usage, {
       observedAt: now,
       expectedRateLimitRevision: captureRateLimitRevision(resetAccount),
     });

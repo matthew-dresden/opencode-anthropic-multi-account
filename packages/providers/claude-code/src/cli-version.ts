@@ -5,7 +5,15 @@ export const DEFAULT_CLI_VERSION = bundledFingerprintData.cc_version;
 const CLI_VERSION_PATTERN = /(\d+\.\d+\.\d+)/;
 const CLAUDE_VERSION_TIMEOUT_MS = 3_000;
 
-type CliVersionProbe = typeof defaultExecFileSync;
+// Type-only change: the probe is invoked exactly once (probeCliVersion below) with this
+// fixed call shape, so the hook is typed as that minimal signature instead of
+// typeof execFileSync. This lets test fakes be plain () => string functions.
+// Runtime behavior is unchanged.
+type CliVersionProbe = (
+  file: string,
+  args: readonly string[],
+  options: { encoding: "utf8"; timeout: number },
+) => string;
 
 let detectedVersion: string | null = null;
 let cliVersionProbe: CliVersionProbe = defaultExecFileSync;

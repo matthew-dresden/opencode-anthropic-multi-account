@@ -91,6 +91,7 @@ describe("cross-process OAuth refresh", () => {
       refreshToken: "refresh-once",
       accessToken: "access-expired",
       expiresAt: 1,
+      planTier: "",
       addedAt: 1,
       lastUsed: 1,
       enabled: true,

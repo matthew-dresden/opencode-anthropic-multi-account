@@ -31,7 +31,6 @@ describe("admin accounts API", () => {
       adminToken: ADMIN_TOKEN,
       accounts,
       providers: [],
-      adminToken: ADMIN_TOKEN,
       runnerToken: "runner-secret",
       async runnerCredentialRefresh(refreshToken) {
         refreshCalls += 1;
@@ -361,7 +360,7 @@ describe("admin accounts API", () => {
         accountId: "chatgpt-account",
         expiresAt: Date.now() + 60 * 60 * 1000,
       }),
-      fetch: async (input) => {
+      fetch: async (input: RequestInfo | URL) => {
         expect(String(input)).toBe("https://chatgpt.com/backend-api/wham/usage");
         return Response.json({
           plan_type: "plus",

@@ -224,7 +224,7 @@ describe("identity and fingerprint silent degradations surface typed", () => {
       cleanupEnv = env.cleanup;
       const client = createMockClient();
 
-      vi.spyOn(claudeCodeIntegration, "refreshLiveFingerprint").mockResolvedValue(undefined);
+      vi.spyOn(claudeCodeIntegration, "refreshLiveFingerprint").mockResolvedValue(null);
 
       await ClaudeMultiAuthPlugin({ client } as never);
       for (let i = 0; i < 5; i += 1) {

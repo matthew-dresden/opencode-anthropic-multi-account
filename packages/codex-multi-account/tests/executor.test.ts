@@ -37,6 +37,7 @@ type MockAccountManager = ExecutorAccountManager & {
   selectAccount: Mock<() => Promise<ManagedAccount | null>>;
   getActiveAccount: Mock<() => ManagedAccount | null>;
   refresh: Mock<() => Promise<void>>;
+  markSuccess: Mock<(uuid: string, requestStartedAt?: number) => Promise<void>>;
   markSuccessAtRevision: Mock<(uuid: string) => Promise<void>>;
   markRateLimited: Mock<() => Promise<void>>;
   markAuthFailure: Mock<() => Promise<void>>;
@@ -58,6 +59,7 @@ function createMockManager(accounts: ManagedAccount[] = [createAccount()]): Mock
     }),
     getActiveAccount: vi.fn(() => accounts[0] ?? null),
     refresh: vi.fn(() => Promise.resolve()),
+    markSuccess: vi.fn(() => Promise.resolve()),
     markSuccessAtRevision: vi.fn(() => Promise.resolve()),
     markRateLimited: vi.fn(() => Promise.resolve()),
     markAuthFailure: vi.fn(() => Promise.resolve()),

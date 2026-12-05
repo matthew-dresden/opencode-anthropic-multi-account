@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import * as oauthModule from "../src/oauth";
 import { handleAuthorize, needsResetCreditAccountIdRefresh, PersistFallbackError } from "../src/auth-handler";
 import { AccountManager } from "../src/account-manager";
@@ -38,7 +38,7 @@ describe("reset credit auth handling", () => {
 });
 
 describe("fallback persist after OAuth (B-W7-05)", () => {
-  let consoleLogSpy: ReturnType<typeof vi.spyOn<typeof console, "log">>;
+  let consoleLogSpy: MockInstance<typeof console.log>;
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -116,7 +116,7 @@ describe("fallback persist after OAuth (B-W7-05)", () => {
 });
 
 describe("typed outcome consumption at the addAccount callers (B-W7-68 caller migration)", () => {
-  let consoleLogSpy: ReturnType<typeof vi.spyOn<typeof console, "log">>;
+  let consoleLogSpy: MockInstance<typeof console.log>;
 
   afterEach(() => {
     vi.restoreAllMocks();

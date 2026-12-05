@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
 import { ANTHROPIC_OAUTH_ADAPTER, TOKEN_EXPIRY_BUFFER_MS } from "../../src/shared/constants";
 import * as anthropicOAuth from "../../src/oauth/anthropic-oauth";
 import type { CredentialRefreshPatch } from "../../src/shared/types";
@@ -16,7 +16,7 @@ function createDeferred<T>() {
 }
 
 describe("token", () => {
-  let refreshWithOAuthSpy: ReturnType<typeof vi.spyOn<typeof anthropicOAuth, "refreshWithOAuth">>;
+  let refreshWithOAuthSpy: MockInstance<typeof anthropicOAuth.refreshWithOAuth>;
 
   beforeEach(() => {
     refreshWithOAuthSpy = vi.spyOn(anthropicOAuth, "refreshWithOAuth");
@@ -341,9 +341,9 @@ describe("token", () => {
 
       expect(refreshWithOAuthSpy).toHaveBeenCalledTimes(3);
 
-      deferreds[0].resolve({ accessToken: "token-a-1", expiresAt: Date.now() + 3_600_000 });
-      deferreds[1].resolve({ accessToken: "token-b-1", expiresAt: Date.now() + 3_600_000 });
-      deferreds[2].resolve({ accessToken: "token-a-2", expiresAt: Date.now() + 3_600_000 });
+      deferreds[0]!.resolve({ accessToken: "token-a-1", expiresAt: Date.now() + 3_600_000 });
+      deferreds[1]!.resolve({ accessToken: "token-b-1", expiresAt: Date.now() + 3_600_000 });
+      deferreds[2]!.resolve({ accessToken: "token-a-2", expiresAt: Date.now() + 3_600_000 });
 
       const [resultA1, resultADedup, resultB1, resultBDedup, resultA2, resultBStillDedup] = await Promise.all([
         firstA,
@@ -402,10 +402,10 @@ describe("token", () => {
 
       expect(refreshWithOAuthSpy).toHaveBeenCalledTimes(4);
 
-      deferreds[0].resolve({ accessToken: "token-a-1", expiresAt: Date.now() + 3_600_000 });
-      deferreds[1].resolve({ accessToken: "token-b-1", expiresAt: Date.now() + 3_600_000 });
-      deferreds[2].resolve({ accessToken: "token-a-2", expiresAt: Date.now() + 3_600_000 });
-      deferreds[3].resolve({ accessToken: "token-b-2", expiresAt: Date.now() + 3_600_000 });
+      deferreds[0]!.resolve({ accessToken: "token-a-1", expiresAt: Date.now() + 3_600_000 });
+      deferreds[1]!.resolve({ accessToken: "token-b-1", expiresAt: Date.now() + 3_600_000 });
+      deferreds[2]!.resolve({ accessToken: "token-a-2", expiresAt: Date.now() + 3_600_000 });
+      deferreds[3]!.resolve({ accessToken: "token-b-2", expiresAt: Date.now() + 3_600_000 });
 
       const [resultA1, resultB1, resultA2, resultB2] = await Promise.all([firstA, firstB, secondA, secondB]);
 

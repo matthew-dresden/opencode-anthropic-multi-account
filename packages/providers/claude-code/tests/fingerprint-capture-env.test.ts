@@ -235,7 +235,7 @@ describe("fingerprint capture environment", () => {
 
   it("wins over alternate-backend settings when spawning the fingerprint CLI", async () => {
     const alternateBackendVars = [...CLAUDE_CAPTURE_ALTERNATE_BACKEND_ENV_VARS];
-    const previousEnv = Object.fromEntries([
+    const previousEnv: Record<string, string | undefined> = Object.fromEntries([
       ["KYOLI_CLAUDE_CODE_PATH", process.env.KYOLI_CLAUDE_CODE_PATH],
       ["CLAUDE_CONFIG_DIR", process.env.CLAUDE_CONFIG_DIR],
       ["ANTHROPIC_BASE_URL", process.env.ANTHROPIC_BASE_URL],

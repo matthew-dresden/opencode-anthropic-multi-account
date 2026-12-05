@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import {
   findClaudeCodeBinary,
   probeClaudeVersion,
@@ -38,7 +38,7 @@ function createExistsSync(paths: string[]): (path: string) => boolean {
   return (path) => knownPaths.has(path);
 }
 
-function loggedLines(spy: ReturnType<typeof vi.spyOn>): string {
+function loggedLines(spy: MockInstance<typeof console.error>): string {
   return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
 }
 

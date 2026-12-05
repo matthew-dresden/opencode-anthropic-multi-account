@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { createExecutorForProvider } from "../src/executor";
+import { createExecutorForProvider, type ExecutorAccountManager, type ExecutorDependencies, type ExecutorRuntimeFactory } from "../src/executor";
 import { superviseCodexResponseStartup } from "../src/adapters/codex-responses";
 import type { ManagedAccount, PluginClient } from "../src/types";
 import type { TurnResponseSupervisor } from "../src/turn-supervisor";
@@ -34,16 +34,8 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
-type MockManager = {
-  getAccountCount: ReturnType<typeof vi.fn>;
-  refresh: ReturnType<typeof vi.fn>;
-  selectAccount: ReturnType<typeof vi.fn>;
-  markSuccessAtRevision: ReturnType<typeof vi.fn>;
-  markAuthFailure: ReturnType<typeof vi.fn>;
-  markRevoked: ReturnType<typeof vi.fn>;
-  hasAnyUsableAccount: ReturnType<typeof vi.fn>;
-  getMinWaitTime: ReturnType<typeof vi.fn>;
-};
+// Mock managers are typed as the real executor contract; tests assert on them via vitest matchers only.
+type MockManager = ExecutorAccountManager;
 
 function createSingleAccountManager(
   account: ManagedAccount,
@@ -53,6 +45,7 @@ function createSingleAccountManager(
     getAccountCount: vi.fn(() => 1),
     refresh: vi.fn(async () => {}),
     selectAccount: vi.fn(async () => account),
+    markSuccess: vi.fn(async () => {}),
     markSuccessAtRevision: vi.fn(async () => {}),
     markAuthFailure: vi.fn(async () => {}),
     markRevoked: vi.fn(async () => {}),
@@ -73,6 +66,7 @@ function createRotatingManager(accounts: ManagedAccount[]): MockManager {
       selectIndex += 1;
       return account ?? null;
     }),
+    markSuccess: vi.fn(async () => {}),
     markSuccessAtRevision: vi.fn(async () => {}),
     markAuthFailure: vi.fn(async () => {}),
     markRevoked: vi.fn(async () => {}),
@@ -83,11 +77,8 @@ function createRotatingManager(accounts: ManagedAccount[]): MockManager {
 
 type FetchOutcome = Response | Error;
 
-type MockRuntimeFactory = {
-  getRuntime: ReturnType<typeof vi.fn>;
-  invalidate: ReturnType<typeof vi.fn>;
-  calls: string[];
-};
+// Typed as the real runtime-factory contract (plus the observed-call log); tests use matchers only.
+type MockRuntimeFactory = ExecutorRuntimeFactory & { calls: string[] };
 
 function createQueuedRuntimeFactory(outcomesByUuid: Record<string, FetchOutcome[]>): MockRuntimeFactory {
   const calls: string[] = [];
@@ -122,7 +113,7 @@ function createTokenRefreshError(permanent: boolean, status?: number): Error {
 
 function createExecutor(
   provider: "Anthropic" | "Codex",
-  handleRateLimitResponse: ReturnType<typeof vi.fn> = vi.fn(async () => {}),
+  handleRateLimitResponse: ExecutorDependencies["handleRateLimitResponse"] = vi.fn(async () => {}),
   responseSupervisor?: TurnResponseSupervisor,
 ) {
   return createExecutorForProvider(provider, {

@@ -302,7 +302,18 @@ describe("installOpenCode", () => {
 function createModelsFetch(options: { includeSecondCodex?: boolean; includeLongContextClaude?: boolean } = {}): typeof fetch {
   return (async (input: RequestInfo | URL) => {
     expect(String(input)).toBe("http://127.0.0.1:2021/v1/models");
-    const data = [
+    const data: Array<{
+      id: string;
+      object: string;
+      owned_by: string;
+      kyoli: {
+        provider: string;
+        upstream_id: string;
+        display_name: string;
+        capabilities: string[];
+        metadata?: Record<string, unknown>;
+      };
+    }> = [
       {
         id: "openai/gpt-5.3-codex",
         object: "model",

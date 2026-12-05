@@ -47,7 +47,7 @@ describe("B-W7-18/B-W7-19: the node gateway websocket surfaces errors and failed
     const message = await received;
     expect(message).toEqual({ type: "text", data: "hello" });
 
-    const delivered = new Promise<void>((resolve) => client.once("message", resolve));
+    const delivered = new Promise<Buffer>((resolve) => client.once("message", resolve));
     await serverSide!.sendText("world");
     const [data] = await delivered.then((payload) => [payload.toString("utf8")]);
     expect(data).toBe("world");

@@ -6,6 +6,7 @@
     "paths": {
       "@kyoli-gam/core": ["../core/src/index.ts"],
       "opencode-multi-account-core": ["../multi-account-core/src/index.ts"],
+      "@kyoli-gam/provider-codex-chatgpt": ["../providers/codex-chatgpt/src/index.ts"],
       "@kyoli-gam/provider-codex-chatgpt/reset-credits": ["../providers/codex-chatgpt/src/reset-credits.ts"]
     },
     "esModuleInterop": true,
@@ -16,6 +17,6 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["node"]
   },
-  "include": ["src/**/*"],
+  "include": ["src/**/*", "tests/**/*"],
   "exclude": ["node_modules", "dist"]
 }

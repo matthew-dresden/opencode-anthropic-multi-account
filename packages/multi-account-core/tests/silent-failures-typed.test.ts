@@ -3,12 +3,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createClaimsManager } from "../src/claims";
 import { createAccountManagerForProvider } from "../src/account-manager";
-import { AccountStore } from "../src/account-store";
-import { createExecutorForProvider } from "../src/executor";
+import { AccountStore, type DiskCredentials } from "../src/account-store";
+import { createExecutorForProvider, type ExecutorDependencies } from "../src/executor";
 import { withDirectoryLock } from "../src/file-lock";
 import { CorruptStorageError, readStorageFromDisk } from "../src/storage";
 import type {
-  DiskCredentials,
   ManagedAccount,
   PluginClient,
   StoredAccount,
@@ -180,7 +179,12 @@ describe("B-W7-60: a dropped guarded auth-failure record surfaces loud", () => {
 
   test("a CAS-mismatched markAuthFailure logs the drop loud", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const AccountManager = createAccountManagerForProvider({ providerAuthId: "openai" });
+    const AccountManager = createAccountManagerForProvider({
+      providerAuthId: "openai",
+      // Required deps; these tests never reach the refresh/expiry paths, so the stubs are never invoked.
+      isTokenExpired: () => false,
+      refreshToken: async () => ({ ok: false, permanent: false }),
+    });
     const store = new AccountStore();
     const manager = await AccountManager.create(store, createAuth("seed-bw760"));
     const uuid = manager.getAccounts()[0]?.uuid;
@@ -197,7 +201,12 @@ describe("B-W7-60: a dropped guarded auth-failure record surfaces loud", () => {
 
   test("the guard: a matching CAS still applies the record silently", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const AccountManager = createAccountManagerForProvider({ providerAuthId: "openai" });
+    const AccountManager = createAccountManagerForProvider({
+      providerAuthId: "openai",
+      // Required deps; these tests never reach the refresh/expiry paths, so the stubs are never invoked.
+      isTokenExpired: () => false,
+      refreshToken: async () => ({ ok: false, permanent: false }),
+    });
     const store = new AccountStore();
     const manager = await AccountManager.create(store, createAuth("seed-bw760b"));
     const account = manager.getAccounts()[0];
@@ -384,7 +393,7 @@ describe("B-W7-63: an unstale-able lock fails with the true cause, not the gener
 // fell through to success bookkeeping. A failed check is never "not
 // revoked": it fails the attempt loud and never marks success.
 describe("B-W7-64: a failed revocation check on a 403 never records success", () => {
-  function createExecutor(toast: (client: PluginClient, message: string, style: string) => Promise<void>) {
+  function createExecutor(toast: ExecutorDependencies["showToast"]) {
     return createExecutorForProvider("Codex", {
       handleRateLimitResponse: vi.fn(async () => {}),
       formatWaitTime: (ms) => `${ms}ms`,
@@ -399,6 +408,7 @@ describe("B-W7-64: a failed revocation check on a 403 never records success", ()
       getAccountCount: vi.fn(() => 1),
       refresh: vi.fn(async () => {}),
       selectAccount: vi.fn(async () => account),
+      markSuccess: vi.fn(async () => {}),
       markSuccessAtRevision: vi.fn(async () => {}),
       markAuthFailure: vi.fn(async () => {}),
       markRevoked: vi.fn(async () => {}),
@@ -422,7 +432,7 @@ describe("B-W7-64: a failed revocation check on a 403 never records success", ()
       }),
       invalidate: vi.fn(),
     };
-    const { executeWithAccountRotation } = createExecutor(createMockClient().tui.showToast);
+    const { executeWithAccountRotation } = createExecutor(async () => {});
 
     await expect(
       executeWithAccountRotation(manager, factory, createMockClient(), "https://api.example.com"),
@@ -445,7 +455,7 @@ describe("B-W7-64: a failed revocation check on a 403 never records success", ()
       }),
       invalidate: vi.fn(),
     };
-    const { executeWithAccountRotation } = createExecutor(createMockClient().tui.showToast);
+    const { executeWithAccountRotation } = createExecutor(async () => {});
 
     const response = await executeWithAccountRotation(
       manager,
@@ -474,6 +484,7 @@ describe("B-W7-65: a uuid-less account row surfaces loud and names itself in the
       getAccountCount: vi.fn(() => 1),
       refresh: vi.fn(async () => {}),
       selectAccount: vi.fn(async () => account),
+      markSuccess: vi.fn(async () => {}),
       markSuccessAtRevision: vi.fn(async () => {}),
       markAuthFailure: vi.fn(async () => {}),
       markRevoked: vi.fn(async () => {}),
@@ -529,7 +540,12 @@ describe("B-W7-68: addAccount never silently no-ops", () => {
   });
 
   test("an add without a refresh token rejects typed", async () => {
-    const AccountManager = createAccountManagerForProvider({ providerAuthId: "openai" });
+    const AccountManager = createAccountManagerForProvider({
+      providerAuthId: "openai",
+      // Required deps; these tests never reach the refresh/expiry paths, so the stubs are never invoked.
+      isTokenExpired: () => false,
+      refreshToken: async () => ({ ok: false, permanent: false }),
+    });
     const store = new AccountStore();
     const manager = await AccountManager.create(store, createAuth("seed-bw768"));
 
@@ -545,7 +561,12 @@ describe("B-W7-68: addAccount never silently no-ops", () => {
 
   test("a duplicate refresh token resolves not-added and logs loud", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const AccountManager = createAccountManagerForProvider({ providerAuthId: "openai" });
+    const AccountManager = createAccountManagerForProvider({
+      providerAuthId: "openai",
+      // Required deps; these tests never reach the refresh/expiry paths, so the stubs are never invoked.
+      isTokenExpired: () => false,
+      refreshToken: async () => ({ ok: false, permanent: false }),
+    });
     const store = new AccountStore();
     const manager = await AccountManager.create(store, createAuth("seed-bw768-dup"));
 
@@ -560,7 +581,12 @@ describe("B-W7-68: addAccount never silently no-ops", () => {
 
   test("a store-level duplicate (unknown to the manager cache) resolves not-added and logs loud", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const AccountManager = createAccountManagerForProvider({ providerAuthId: "openai" });
+    const AccountManager = createAccountManagerForProvider({
+      providerAuthId: "openai",
+      // Required deps; these tests never reach the refresh/expiry paths, so the stubs are never invoked.
+      isTokenExpired: () => false,
+      refreshToken: async () => ({ ok: false, permanent: false }),
+    });
     const store = new AccountStore();
     const manager = await AccountManager.create(store, createAuth("seed-bw768-store"));
     // A row the manager's cache has never seen, holding the refresh token
@@ -588,7 +614,12 @@ describe("B-W7-68: addAccount never silently no-ops", () => {
   });
 
   test("the guard: a genuine add resolves added with the new uuid", async () => {
-    const AccountManager = createAccountManagerForProvider({ providerAuthId: "openai" });
+    const AccountManager = createAccountManagerForProvider({
+      providerAuthId: "openai",
+      // Required deps; these tests never reach the refresh/expiry paths, so the stubs are never invoked.
+      isTokenExpired: () => false,
+      refreshToken: async () => ({ ok: false, permanent: false }),
+    });
     const store = new AccountStore();
     const manager = await AccountManager.create(store, createAuth("seed-bw768-guard"));
 

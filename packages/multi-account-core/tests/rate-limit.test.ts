@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createRateLimitHandlers } from "../src/rate-limit";
+import type { RateLimitRevision } from "../src/account-manager";
 import type { ManagedAccount, PluginClient, UsageLimits } from "../src/types";
+
+// RateLimitRevision is a compile-time brand over a plain epoch-ms number; the cast is runtime-honest.
+function asRevision(ms: number): RateLimitRevision {
+  return ms as RateLimitRevision;
+}
 
 function createAccount(overrides: Partial<ManagedAccount> = {}): ManagedAccount {
   return {
@@ -65,7 +71,7 @@ describe("core/rate-limit", () => {
     });
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => Date.now()),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(Date.now())),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 2),
@@ -158,7 +164,7 @@ describe("core/rate-limit", () => {
 
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => now),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(now)),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 2),
@@ -207,7 +213,7 @@ describe("core/rate-limit", () => {
     fetchUsage.mockResolvedValue({ ok: true, data: usage });
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => now),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(now)),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 2),
@@ -252,7 +258,7 @@ describe("core/rate-limit", () => {
     const account = createAccount({ cachedUsageAt: now - 60_000 });
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => now),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(now)),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 2),
@@ -291,7 +297,7 @@ describe("core/rate-limit", () => {
     });
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => Date.now()),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(Date.now())),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 2),
@@ -326,7 +332,7 @@ describe("core/rate-limit", () => {
     });
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => Date.now()),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(Date.now())),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 2),
@@ -389,7 +395,7 @@ describe("core/rate-limit", () => {
     });
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => Date.now()),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(Date.now())),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 2),
@@ -430,7 +436,7 @@ describe("core/rate-limit", () => {
     const resetSeconds = Math.floor(now / 1000) + 60;
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => Date.now()),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(Date.now())),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 1),
@@ -476,7 +482,7 @@ describe("core/rate-limit", () => {
     });
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => Date.now()),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(Date.now())),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 2),
@@ -509,7 +515,7 @@ describe("core/rate-limit", () => {
     });
     const manager = {
       markRateLimited: vi.fn(async () => {}),
-      markRateLimitedAtRevision: vi.fn(async () => Date.now()),
+      markRateLimitedAtRevision: vi.fn(async () => asRevision(Date.now())),
       applyUsageCache: vi.fn(async () => {}),
       applyUsageCacheAtRevision: vi.fn(async () => {}),
       getAccountCount: vi.fn(() => 2),

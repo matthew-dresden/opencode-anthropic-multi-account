@@ -239,10 +239,10 @@ describe("account-manager", () => {
         throw new Error("Expected two accounts");
       }
 
-      await manager.applyUsageCacheAtRevision(first.uuid, createUsage(95), {
+      await manager.applyUsageCacheAtRevision!(first.uuid, createUsage(95), {
         expectedRateLimitRevision: captureRateLimitRevision(first),
       });
-      await manager.applyUsageCacheAtRevision(second.uuid, createUsage(10), {
+      await manager.applyUsageCacheAtRevision!(second.uuid, createUsage(10), {
         expectedRateLimitRevision: captureRateLimitRevision(second),
       });
 
@@ -263,12 +263,12 @@ describe("account-manager", () => {
         throw new Error("Expected two accounts");
       }
 
-      await manager.applyUsageCacheAtRevision(rolledOver.uuid, {
+      await manager.applyUsageCacheAtRevision!(rolledOver.uuid, {
         five_hour: { utilization: 95, resets_at: new Date(Date.now() - 60_000).toISOString() },
         seven_day: { utilization: 20, resets_at: new Date(Date.now() + 86_400_000).toISOString() },
         seven_day_sonnet: null,
       }, { expectedRateLimitRevision: captureRateLimitRevision(rolledOver) });
-      await manager.applyUsageCacheAtRevision(available.uuid, {
+      await manager.applyUsageCacheAtRevision!(available.uuid, {
         five_hour: { utilization: 10, resets_at: null },
         seven_day: null,
         seven_day_sonnet: null,
@@ -302,12 +302,12 @@ describe("account-manager", () => {
 
       const activeReset = new Date(Date.now() + 60 * 60 * 1000).toISOString();
       const expiredReset = new Date(Date.now() - 60_000).toISOString();
-      await manager.applyUsageCacheAtRevision(first.uuid, {
+      await manager.applyUsageCacheAtRevision!(first.uuid, {
         five_hour: { utilization: 20, resets_at: activeReset },
         seven_day: { utilization: 100, resets_at: expiredReset },
         seven_day_sonnet: null,
       }, { expectedRateLimitRevision: captureRateLimitRevision(first) });
-      await manager.applyUsageCacheAtRevision(second.uuid, {
+      await manager.applyUsageCacheAtRevision!(second.uuid, {
         five_hour: { utilization: 20, resets_at: activeReset },
         seven_day: null,
         seven_day_sonnet: null,
@@ -330,10 +330,10 @@ describe("account-manager", () => {
         throw new Error("Expected two accounts");
       }
 
-      await manager.applyUsageCacheAtRevision(current.uuid, createUsage(60), {
+      await manager.applyUsageCacheAtRevision!(current.uuid, createUsage(60), {
         expectedRateLimitRevision: captureRateLimitRevision(current),
       });
-      await manager.applyUsageCacheAtRevision(challenger.uuid, createUsage(40), {
+      await manager.applyUsageCacheAtRevision!(challenger.uuid, createUsage(40), {
         expectedRateLimitRevision: captureRateLimitRevision(challenger),
       });
 
@@ -355,10 +355,10 @@ describe("account-manager", () => {
         throw new Error("Expected two accounts with uuid");
       }
 
-      await manager.applyUsageCacheAtRevision(first.uuid, createUsage(40), {
+      await manager.applyUsageCacheAtRevision!(first.uuid, createUsage(40), {
         expectedRateLimitRevision: captureRateLimitRevision(first),
       });
-      await manager.applyUsageCacheAtRevision(second.uuid, createUsage(20), {
+      await manager.applyUsageCacheAtRevision!(second.uuid, createUsage(20), {
         expectedRateLimitRevision: captureRateLimitRevision(second),
       });
 
@@ -570,7 +570,7 @@ describe("account-manager", () => {
       const setSpy = vi.spyOn(client.auth, "set");
       const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => 123_456);
 
-      await manager.markSuccessAtRevision(account.uuid, rateLimitRevision ?? null);
+      await manager.markSuccessAtRevision!(account.uuid, rateLimitRevision ?? null);
       await manager.refresh();
 
       const updated = manager.getAccounts()[0]!;
@@ -640,7 +640,7 @@ describe("account-manager", () => {
       const setSpy = vi.spyOn(client.auth, "set");
 
       const account = manager.getAccounts()[0]!;
-      await manager.markSuccessAtRevision(account.uuid!, captureRateLimitRevision(account));
+      await manager.markSuccessAtRevision!(account.uuid!, captureRateLimitRevision(account));
 
       expect(setSpy.mock.calls.length).toBe(0);
     });

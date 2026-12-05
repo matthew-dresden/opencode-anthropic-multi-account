@@ -2,7 +2,7 @@ import { mkdir, access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CredentialUnavailableError, MemoryAccountStore, StickyAccountPool } from "@kyoli-gam/core";
+import { CredentialUnavailableError, MemoryAccountStore, StickyAccountPool, type GatewayRequestContext } from "@kyoli-gam/core";
 import { refreshClaudeCodeAccountMetadata, refreshClaudeCodeOAuthToken } from "../src/oauth";
 import {
   detectClaudeCodeOAuthConfig,
@@ -505,7 +505,7 @@ describe("B-W7-99: a corrupt claude identity file fails typed - the device ident
       }),
     });
 
-    const request = {
+    const request: GatewayRequestContext = {
       request: new Request("http://127.0.0.1:2021/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -633,7 +633,7 @@ describe("B-W7-100: missing bundled fingerprint fields fail typed at load - no p
         import("../src/fingerprint-template"),
       ).then(
         (module) => {
-          module.getClaudeCodeTemplateMetadata();
+          module!.getClaudeCodeTemplateMetadata();
           return undefined as Error | undefined;
         },
         (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
@@ -654,7 +654,7 @@ describe("B-W7-100: missing bundled fingerprint fields fail typed at load - no p
         () => import("../src/fingerprint-template"),
       ).then(
         (module) => {
-          module.getClaudeCodeTemplateMetadata();
+          module!.getClaudeCodeTemplateMetadata();
           return undefined as Error | undefined;
         },
         (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),

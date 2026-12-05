@@ -154,7 +154,7 @@ describe("findCCBinary", () => {
 
 describe("B-W7-126: version probe failures and the all-probes-failed demotion fail loud", () => {
   function loggedLines(spy: ReturnType<typeof vi.spyOn>): string {
-    return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
+    return spy.mock.calls.map((call: unknown[]) => call.map((part: unknown) => String(part)).join(" ")).join("\n");
   }
 
   test("a failing probe names the candidate and the cause; the healthy candidate still wins and is not implicated", () => {

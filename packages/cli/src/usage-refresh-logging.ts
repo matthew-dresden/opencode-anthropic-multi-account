@@ -2,6 +2,14 @@ import type { UsageRefreshErrorEvent } from "@kyoli-gam/core";
 import type { LogLevel } from "./config";
 
 /**
+ * The logger is a pure formatter: it names whatever provider label the event
+ * carries. Core emits `UsageRefreshErrorEvent` (provider: ProviderId, a
+ * subtype of string); the wider string label keeps the formatter honest for
+ * any caller while remaining assignable to core's `onError` contract.
+ */
+type UsageRefreshErrorLogEvent = Omit<UsageRefreshErrorEvent, "provider"> & { provider: string };
+
+/**
  * Serve-mode usage-refresh failure logging (B-W7-84): a refresh failure is a
  * real failure and surfaces on the warn channel at the default (info) level —
  * the previous debug-only gate meant a serve-mode refresh failure was logged
@@ -11,7 +19,7 @@ import type { LogLevel } from "./config";
  */
 export function createUsageRefreshErrorLogger(
   logLevel: LogLevel | undefined,
-): (event: UsageRefreshErrorEvent) => void {
+): (event: UsageRefreshErrorLogEvent) => void {
   return (event) => {
     if (logLevel === "silent") return;
     console.warn(

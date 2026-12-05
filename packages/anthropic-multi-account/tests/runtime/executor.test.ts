@@ -55,6 +55,7 @@ function createMockManager(accounts: ManagedAccount[] = [createAccount()]): Mock
     getActiveAccount: vi.fn(() => accounts[0] ?? null),
     refresh: vi.fn(() => Promise.resolve()),
     markSuccessAtRevision: vi.fn(() => Promise.resolve()),
+    markSuccess: vi.fn(() => Promise.resolve()),
     markRateLimited: vi.fn(() => Promise.resolve()),
     markAuthFailure: vi.fn(() => Promise.resolve()),
     markRevoked: vi.fn(() => Promise.resolve()),
