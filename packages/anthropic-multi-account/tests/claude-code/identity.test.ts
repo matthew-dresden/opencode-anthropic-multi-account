@@ -89,7 +89,11 @@ describe("loadClaudeIdentity", () => {
       }
 
       if (path === join("/mock-home", ".claude", ".claude.json")) {
-        return JSON.stringify({ accountUuid: "missing-user-id" });
+        // An identity-less record (no userID, no account uuid anywhere):
+        // the search falls through to the next candidate. A file carrying
+        // only an accountUuid would be identity-bearing since B-W7-54's
+        // persistence redesign, so this fixture uses a record with neither.
+        return JSON.stringify({ projectSettings: {} });
       }
 
       if (path === join("/mock-home", ".claude", "claude.json")) {

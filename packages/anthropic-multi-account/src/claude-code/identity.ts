@@ -1,6 +1,6 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getJsonErrorPosition } from "../shared/error-utils";
 
 export interface ClaudeIdentity {
@@ -99,14 +99,18 @@ function parseIdentityFile(path: string): IdentityFileOutcome {
   try {
     const data = JSON.parse(readFileSync(path, "utf-8")) as ClaudeIdentityFile;
 
-    if (!data.userID) {
+    // A file with ONLY an account uuid is identity-bearing: the persisted
+    // mint (B-W7-54) writes exactly that shape, and dropping it here would
+    // churn the identity on the next login. Absence of all three fields is
+    // the legitimate no-identity case.
+    if (!data.userID && !data.accountUuid && !data.oauthAccount?.accountUuid) {
       return { kind: "no-identity" };
     }
 
     return {
       kind: "identity",
       identity: {
-        deviceId: data.userID,
+        deviceId: data.userID ?? "",
         accountUuid: data.oauthAccount?.accountUuid ?? data.accountUuid ?? "",
       },
     };
@@ -141,6 +145,47 @@ export function loadClaudeIdentityWithFailures(): ClaudeIdentityLoad {
 
 export function loadClaudeIdentity(): ClaudeIdentity {
   return loadClaudeIdentityWithFailures().identity;
+}
+
+/** B-W7-54 (redesigned): identity continuity comes from persistence. The
+ * OAuth login mints a fresh account uuid when neither the token response nor
+ * the local identity files carry one - the bootstrap case, not a refusal -
+ * and writes it back here so the NEXT login reads the same identity instead
+ * of churning. The primary candidate is the merge target: an existing file
+ * is read-modify-written (Claude owns the file's other fields), a fresh
+ * machine gets a minimal one created. An unparsable existing file is left
+ * untouched - the reader surfaces that corruption at error level (B-W7-55),
+ * and a silent clobber would destroy Claude's own state. */
+export function persistClaudeIdentityAccountUuid(accountUuid: string): void {
+  const home = homedir();
+  const candidates = [
+    join(home, ".claude.json"),
+    join(home, ".claude", ".claude.json"),
+    join(home, ".claude", "claude.json"),
+  ];
+  let target: string | null = null;
+  let record: Record<string, unknown> = {};
+  for (const candidate of candidates) {
+    let raw: string;
+    try {
+      raw = readFileSync(candidate, "utf-8");
+    } catch {
+      continue; // absent: try the next candidate (unreadable writes would fail the same way)
+    }
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      target = candidate;
+      record = parsed as Record<string, unknown>;
+      break;
+    } catch {
+      return; // exists but unparsable: never clobber Claude's own state (the reader surfaces it, B-W7-55)
+    }
+  }
+  const writeTarget = target ?? candidates[0]!; // fresh machine: create the primary
+  record.accountUuid = accountUuid;
+  mkdirSync(dirname(writeTarget), { recursive: true });
+  writeFileSync(writeTarget, `${JSON.stringify(record, null, 2)}\n`, "utf-8");
 }
 
 export function setClaudeIdentityForTest(identity: ClaudeIdentity | null): void {

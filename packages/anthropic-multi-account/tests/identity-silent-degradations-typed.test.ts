@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
-  AccountIdentityUnavailableError,
   anthropicOAuthTestExports,
   loginWithOAuth,
 } from "../src/oauth/anthropic-oauth";
@@ -33,10 +35,26 @@ describe("identity and fingerprint silent degradations surface typed", () => {
     }
   });
 
-  describe("B-W7-54: a missing account identity fails the login typed instead of fabricating a random uuid", () => {
-    async function driveLogin(callbacks: {
-      onAuth: (info: { url: string; instructions?: string }) => void;
-    }): Promise<unknown> {
+  describe("B-W7-54: the account identity persists on first login - continuity via persistence, not refusal", () => {
+    function useTempHome(): string {
+      const dir = mkdtempSync(join(tmpdir(), "b-w7d-54-home-"));
+      const previousHome = process.env.HOME;
+      process.env.HOME = dir;
+      return dir;
+    }
+
+    function restoreHome(dir: string): void {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    let savedHome: string | undefined;
+
+    async function driveLogin(
+      callbacks: {
+        onAuth: (info: { url: string; instructions?: string }) => void;
+      },
+      options: { tokenAccountUuid?: string } = {},
+    ): Promise<unknown> {
       anthropicOAuthTestExports.setBrowserExecForTest((_command, callback) => {
         callback?.(null);
       });
@@ -54,6 +72,7 @@ describe("identity and fingerprint silent degradations surface typed", () => {
           access_token: "access-b54",
           refresh_token: "refresh-b54",
           expires_in: 3600,
+          ...(options.tokenAccountUuid ? { account: { uuid: options.tokenAccountUuid } } : {}),
         }),
       }));
 
@@ -68,27 +87,58 @@ describe("identity and fingerprint silent degradations surface typed", () => {
       });
     }
 
-    test("a uuid-less token response with no local identity rejects with AccountIdentityUnavailableError", async () => {
+    test("two consecutive uuid-less logins land the SAME account uuid - the mint persists, it does not churn", async () => {
       setOAuthConfigDetectionOverridesForTest({ findCCBinary: () => null });
-      setClaudeIdentityForTest({ deviceId: "", accountUuid: "" });
+      const dir = mkdtempSync(join(tmpdir(), "b-w7d-54-continuity-"));
+      savedHome = process.env.HOME;
+      process.env.HOME = dir;
 
-      await expect(driveLogin({ onAuth: () => {} })).rejects.toThrow(AccountIdentityUnavailableError);
+      try {
+        const first = await driveLogin({ onAuth: () => {} }) as { accountUuid?: string; accountId?: string };
+        const second = await driveLogin({ onAuth: () => {} }) as { accountUuid?: string; accountId?: string };
+
+        expect(first.accountUuid).toBeTruthy();
+        expect(second.accountUuid).toBe(first.accountUuid);
+        expect(second.accountId).toBe(first.accountId);
+      } finally {
+        process.env.HOME = savedHome;
+        restoreHome(dir);
+      }
     });
 
-    test("the typed error names both checked sources and the continuity consequence", async () => {
+    test("the minted uuid persists to the local identity store on first login", async () => {
       setOAuthConfigDetectionOverridesForTest({ findCCBinary: () => null });
-      setClaudeIdentityForTest({ deviceId: "", accountUuid: "" });
+      const dir = mkdtempSync(join(tmpdir(), "b-w7d-54-persist-"));
+      savedHome = process.env.HOME;
+      process.env.HOME = dir;
 
-      const error = await driveLogin({ onAuth: () => {} }).then(
-        () => {
-          throw new Error("expected the login to reject");
-        },
-        (rejected: unknown) => rejected,
-      );
+      try {
+        const result = await driveLogin({ onAuth: () => {} }) as { accountUuid?: string };
 
-      expect(error).toBeInstanceOf(AccountIdentityUnavailableError);
-      expect((error as Error).message).toContain("account uuid");
-      expect((error as Error).message).toContain("re-login");
+        expect(result.accountUuid).toBeTruthy();
+        const persisted = JSON.parse(readFileSync(join(dir, ".claude.json"), "utf-8")) as { accountUuid?: string };
+        expect(persisted.accountUuid).toBe(result.accountUuid);
+      } finally {
+        process.env.HOME = savedHome;
+        restoreHome(dir);
+      }
+    });
+
+    test("a token-carried account uuid wins over the stored local uuid and no mint is persisted", async () => {
+      setOAuthConfigDetectionOverridesForTest({ findCCBinary: () => null });
+      const persistSpy = vi.spyOn(claudeCodeIntegration, "persistIdentityAccountUuid").mockImplementation(() => {});
+      setClaudeIdentityForTest({ deviceId: "device-token-b54", accountUuid: "account-local-b54" });
+
+      const result = await driveLogin({ onAuth: () => {} }, { tokenAccountUuid: "account-token-b54" }) as {
+        accountId?: string;
+        accountUuid?: string;
+        deviceId?: string;
+      };
+
+      expect(result.accountUuid).toBe("account-token-b54");
+      expect(result.accountId).toBe("account-token-b54");
+      expect(result.deviceId).toBe("device-token-b54");
+      expect(persistSpy).not.toHaveBeenCalled();
     });
 
     test("a local identity accountUuid still lands when the token response omits account.uuid", async () => {

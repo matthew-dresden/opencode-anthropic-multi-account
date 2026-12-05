@@ -39,33 +39,6 @@ export interface LoginCallbacks {
   onProgress?(msg: string): void;
 }
 
-/** B-W7-54: the OAuth login could not establish a stable account identity.
- * The silent random-uuid fallback churned the account identity on every
- * re-login, so stored accounts lost continuity; the login now fails typed
- * naming both checked sources and the remediation instead of fabricating. */
-export class AccountIdentityUnavailableError extends Error {
-  readonly tokenAccountUuidPresent: boolean;
-  readonly localIdentityAccountUuidPresent: boolean;
-
-  constructor(options: {
-    tokenAccountUuidPresent: boolean;
-    localIdentityAccountUuidPresent: boolean;
-  }) {
-    super(
-      "The OAuth login could NOT establish a stable account identity:"
-      + " neither the token response nor the local Claude identity files carry an account uuid."
-      + " A random uuid would churn the account identity on every re-login and break stored-account continuity,"
-      + " so the login fails instead of fabricating one."
-      + " Re-run the login so the OAuth endpoint returns account.uuid,"
-      + " or restore the local Claude identity file (~/.claude.json) so an account uuid is readable.",
-    );
-    this.name = "AccountIdentityUnavailableError";
-    this.tokenAccountUuidPresent = options.tokenAccountUuidPresent;
-    this.localIdentityAccountUuidPresent = options.localIdentityAccountUuidPresent;
-    Object.setPrototypeOf(this, AccountIdentityUnavailableError.prototype);
-  }
-}
-
 export type LoginResult = Partial<StoredAccount>;
 
 export class TokenExchangeError extends Error {
@@ -141,19 +114,19 @@ function resolveStoredClaudeIdentity(tokens: TokenResponse): Pick<StoredAccount,
   const tokenAccountUuid = tokens.account?.uuid;
   const localAccountUuid = localIdentity.accountUuid;
 
+  // B-W7-54 (redesigned): identity continuity comes from persistence, not
+  // refusal. The token uuid wins (continuity to the Anthropic-side
+  // identity); otherwise the locally stored uuid stands; the bootstrap
+  // case - a fresh login where neither source carries a uuid - mints a
+  // fresh uuid AND persists it to the local identity store, so the NEXT
+  // login reads the same identity instead of churning (the old
+  // mint-without-persist broke identity continuity on every re-login; the
+  // throw-based intermediate fix broke fresh logins outright). The
+  // deviceId mint stays legitimate bootstrap behaviour.
+  const accountUuid = tokenAccountUuid || localAccountUuid || randomUUID();
   if (!tokenAccountUuid && !localAccountUuid) {
-    // Fail loud (B-W7-54): the missing identity used to be replaced by a
-    // random uuid silently, so identity continuity broke on every re-login
-    // (each login minted a fresh identity no stored account could match).
-    // The login fails typed instead of fabricating an identity; the deviceId
-    // mint below stays legitimate bootstrap behaviour.
-    throw new AccountIdentityUnavailableError({
-      tokenAccountUuidPresent: Boolean(tokenAccountUuid),
-      localIdentityAccountUuidPresent: Boolean(localAccountUuid),
-    });
+    claudeCodeIntegration.persistIdentityAccountUuid(accountUuid);
   }
-
-  const accountUuid = tokenAccountUuid || localAccountUuid;
   const deviceId = localIdentity.deviceId || randomUUID();
 
   return {
