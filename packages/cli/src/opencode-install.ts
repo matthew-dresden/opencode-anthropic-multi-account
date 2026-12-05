@@ -552,9 +552,15 @@ async function loadModelsFromGateway(
       };
     }
     const body = await response.json() as unknown;
+    const models = readGatewayModels(body).filter(isSupportedOpenCodeModel);
     return {
-      models: readGatewayModels(body).filter(isSupportedOpenCodeModel),
-      warnings: [],
+      models,
+      // B-W7-87: a reachable gateway that answers 200 with no usable models
+      // still falls back to the static registry - and that fallback is only
+      // honest when it says so. Unreachable and non-200 arms already warn.
+      warnings: models.length === 0
+        ? [`Gateway at ${baseUrl}/v1/models returned no usable models; using local registry fallback.`]
+        : [],
     };
   } catch (error) {
     return {

@@ -42,6 +42,46 @@ describe("installOpenCode", () => {
     await expect(stat(join(configDir, "opencode.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("B-W7-87: warns when a reachable gateway answers 200 with no usable models and the install falls back to the registry", async () => {
+    const root = join(tmpdir(), `kyoli-opencode-install-${Date.now()}-empty-gateway`);
+    const configDir = join(root, "opencode");
+    const env = createOpenCodeTestEnv(root);
+    const emptyGatewayFetch = (async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe("http://127.0.0.1:2021/v1/models");
+      return new Response(JSON.stringify({ object: "list", data: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const result = await installOpenCode(
+      { host: "127.0.0.1", port: 2021 },
+      { configDir, dryRun: true, fetch: emptyGatewayFetch, env },
+    );
+
+    expect(result.modelSource).toBe("registry");
+    expect(result.warnings.some((warning) => warning.includes("no usable models"))).toBe(true);
+    expect(result.warnings.some((warning) => warning.includes("registry fallback"))).toBe(true);
+  });
+
+  it("B-W7-87: keeps the loud contract for an unreachable gateway falling back to the registry", async () => {
+    const root = join(tmpdir(), `kyoli-opencode-install-${Date.now()}-unreachable-gateway`);
+    const configDir = join(root, "opencode");
+    const env = createOpenCodeTestEnv(root);
+    const unreachableFetch = (async () => {
+      throw new Error("stub connection refused");
+    }) as typeof fetch;
+
+    const result = await installOpenCode(
+      { host: "127.0.0.1", port: 2021 },
+      { configDir, dryRun: true, fetch: unreachableFetch, env },
+    );
+
+    expect(result.modelSource).toBe("registry");
+    expect(result.warnings.some((warning) => warning.includes("Could not reach kyoli server"))).toBe(true);
+    expect(result.warnings.some((warning) => warning.includes("stub connection refused"))).toBe(true);
+  });
+
   it("writes OpenCode config and backs up existing files", async () => {
     const root = join(tmpdir(), `kyoli-opencode-install-${Date.now()}-write`);
     const configDir = join(root, "opencode");

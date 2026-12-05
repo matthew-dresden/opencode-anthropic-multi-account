@@ -20,3 +20,30 @@ export async function updateAccountEnabledState(
   }
   return updated;
 }
+
+/**
+ * Resets the rate-limit state of every expired account and refuses to let a
+ * per-account reset failure vanish from the report (B-W7-85): the store
+ * reports undefined when the account was removed mid-run, and the caller must
+ * count, name, and exit-code those failures instead of reporting only the
+ * successes as if the whole batch applied.
+ */
+export interface ResetExpiredRateLimitResult {
+  reset: AccountRecord[];
+  failed: AccountRecord[];
+}
+
+export async function resetExpiredRateLimitAccounts(
+  store: AccountStore,
+  expired: AccountRecord[],
+  options: { enable?: boolean } = {},
+): Promise<ResetExpiredRateLimitResult> {
+  const reset: AccountRecord[] = [];
+  const failed: AccountRecord[] = [];
+  for (const account of expired) {
+    const updated = await store.resetState(account.id, { enable: options.enable ?? false });
+    if (updated) reset.push(updated);
+    else failed.push(account);
+  }
+  return { reset, failed };
+}

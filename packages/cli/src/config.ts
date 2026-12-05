@@ -60,7 +60,7 @@ export async function loadCliConfig(
       fileConfig.maxBodyBytes ??
       defaults.maxBodyBytes,
     adminToken: env.KYOLI_ADMIN_TOKEN ?? fileConfig.adminToken,
-    logLevel: readLogLevel(env.KYOLI_LOG_LEVEL) ?? fileConfig.logLevel ?? defaults.logLevel,
+    logLevel: readEnvLogLevel(env.KYOLI_LOG_LEVEL) ?? fileConfig.logLevel ?? defaults.logLevel,
   };
 }
 
@@ -124,6 +124,20 @@ export class CliConfigError extends Error {
   }
 }
 
+export class CliEnvConfigError extends Error {
+  readonly source: string;
+
+  constructor(source: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(
+      `Environment config could not be applied: ${source} (${reason}).` +
+        ` Fix or unset the environment variable to fall back to the config file and defaults.`,
+    );
+    this.name = "CliEnvConfigError";
+    this.source = source;
+  }
+}
+
 /** The sanitized parse position (the V8 message's offset figure only —
  * never the message itself, which embeds a content snippet). Tail-anchored:
  * only a message-final "at position N" (optionally with V8's line/column
@@ -165,10 +179,10 @@ async function readConfigFile(path: string): Promise<CliConfig> {
     throw new CliConfigError(path, new Error("the top-level value must be a JSON object"));
   }
 
-  return normalizeConfig(parsed);
+  return normalizeConfig(parsed, path);
 }
 
-function normalizeConfig(value: unknown): CliConfig {
+function normalizeConfig(value: unknown, path: string): CliConfig {
   const record = readRecord(value);
   if (!record) return {};
 
@@ -178,16 +192,15 @@ function normalizeConfig(value: unknown): CliConfig {
     databasePath: expandPath(readString(record.databasePath)),
     accountSelectionStrategy: readSelectionStrategy(record.accountSelectionStrategy),
     softQuotaThresholdPercent: readNumber(record.softQuotaThresholdPercent),
-    planWeights: readPlanWeightsObject(record.planWeights),
+    planWeights: readPlanWeightsField(record.planWeights, path),
     usageRefreshIntervalMs: readNumber(record.usageRefreshIntervalMs),
     maxConcurrentRequests: readInteger(record.maxConcurrentRequests),
     compactMaxConcurrentRequests: readInteger(record.compactMaxConcurrentRequests),
     maxBodyBytes: readInteger(record.maxBodyBytes),
     adminToken: readString(record.adminToken),
-    logLevel: readLogLevel(record.logLevel),
+    logLevel: readLogLevelField(record.logLevel, path),
   };
 }
-
 async function fileExists(path: string): Promise<boolean> {
   try {
     await readFile(path, "utf-8");
@@ -224,6 +237,34 @@ function readLogLevel(value: unknown): LogLevel | undefined {
   return undefined;
 }
 
+/**
+ * B-W7-89: a stated log level that the loader cannot honor is a config error,
+ * not a silent default. `null`/absent stay "unset"; any other non-member
+ * value fails typed through the same CliConfigError contract as the rest of
+ * the file's load failures.
+ */
+function readLogLevelField(value: unknown, path: string): LogLevel | undefined {
+  if (value === undefined || value === null) return undefined;
+  const level = readLogLevel(value);
+  if (level !== undefined) return level;
+  throw new CliConfigError(
+    path,
+    new Error(`logLevel must be one of silent|info|debug, got ${JSON.stringify(value) ?? String(value)}.`),
+  );
+}
+
+/** The env arm of the same contract: an unset or empty variable means unset;
+ * a provided-but-invalid value fails typed naming the variable. */
+function readEnvLogLevel(value: string | undefined): LogLevel | undefined {
+  if (value === undefined || value === "") return undefined;
+  const level = readLogLevel(value);
+  if (level !== undefined) return level;
+  throw new CliEnvConfigError(
+    "KYOLI_LOG_LEVEL",
+    new Error(`logLevel must be one of silent|info|debug, got ${JSON.stringify(value)}.`),
+  );
+}
+
 function readPlanWeightsEnv(value: string | undefined): Record<string, number> | undefined {
   if (!value) return undefined;
 
@@ -231,24 +272,45 @@ function readPlanWeightsEnv(value: string | undefined): Record<string, number> |
   for (const entry of value.split(",")) {
     const [plan, rawWeight] = entry.split("=");
     const weight = readNumber(rawWeight);
-    if (plan && weight && weight > 0) {
-      weights[plan.trim().toLowerCase()] = weight;
+    if (!plan || !plan.trim() || weight === undefined || weight <= 0) {
+      throw new CliEnvConfigError(
+        "KYOLI_PLAN_WEIGHTS",
+        new Error(`each entry must be <plan>=<positive number>, got ${JSON.stringify(entry)}.`),
+      );
     }
+    weights[plan.trim().toLowerCase()] = weight;
   }
 
   return Object.keys(weights).length > 0 ? weights : undefined;
 }
 
-function readPlanWeightsObject(value: unknown): Record<string, number> | undefined {
+/**
+ * B-W7-89: the file arm of the plan-weights contract - a provided value that
+ * is not an object, or an entry that is not a positive number, fails typed
+ * instead of silently narrowing the pool's weighted selection.
+ */
+function readPlanWeightsField(value: unknown, path: string): Record<string, number> | undefined {
+  if (value === undefined || value === null) return undefined;
   const record = readRecord(value);
-  if (!record) return undefined;
+  if (!record) {
+    throw new CliConfigError(
+      path,
+      new Error(
+        `planWeights must be a JSON object of plan name to positive number, got ${JSON.stringify(value) ?? String(value)}.`,
+      ),
+    );
+  }
 
   const weights: Record<string, number> = {};
   for (const [plan, rawWeight] of Object.entries(record)) {
     const weight = readNumber(rawWeight);
-    if (weight && weight > 0) {
-      weights[plan.trim().toLowerCase()] = weight;
+    if (!plan.trim() || weight === undefined || weight <= 0) {
+      throw new CliConfigError(
+        path,
+        new Error(`planWeights.${plan} must be a positive number, got ${JSON.stringify(rawWeight) ?? String(rawWeight)}.`),
+      );
     }
+    weights[plan.trim().toLowerCase()] = weight;
   }
 
   return Object.keys(weights).length > 0 ? weights : undefined;

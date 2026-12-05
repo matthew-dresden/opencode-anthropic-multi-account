@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   CliConfigError,
+  CliEnvConfigError,
   defaultConfigPath,
   initCliConfig,
   loadCliConfig,
@@ -252,5 +253,109 @@ describe("loadCliConfig", () => {
     expect(result.status).toBe(0);
     const config = await loadCliConfig(["kyoli", "serve", "--config", path], {});
     expect(config.port).toBe(2021);
+  });
+});
+
+describe("B-W7-89: malformed config values fail typed instead of silently defaulting", () => {
+  it("rejects a bogus KYOLI_LOG_LEVEL environment value by name", async () => {
+    const error = await loadCliConfig(["kyoli", "serve"], { KYOLI_LOG_LEVEL: "bogus" }).then(
+      () => {
+        throw new Error("the bogus env log level must fail typed");
+      },
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(CliEnvConfigError);
+    const message = (error as Error).message;
+    expect(message).toContain("KYOLI_LOG_LEVEL");
+    expect(message).toContain('"bogus"');
+    expect(message).toMatch(/silent\|info\|debug/);
+    expect(message).toMatch(/config file|default/);
+  });
+
+  it("rejects a malformed KYOLI_PLAN_WEIGHTS entry by name", async () => {
+    const error = await loadCliConfig(["kyoli", "serve"], { KYOLI_PLAN_WEIGHTS: "pro=two" }).then(
+      () => {
+        throw new Error("the malformed env plan weights must fail typed");
+      },
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(CliEnvConfigError);
+    const message = (error as Error).message;
+    expect(message).toContain("KYOLI_PLAN_WEIGHTS");
+    expect(message).toContain('"pro=two"');
+    expect(message).toMatch(/positive number/);
+  });
+
+  it("rejects a partially valid KYOLI_PLAN_WEIGHTS value instead of silently keeping one plan", async () => {
+    await expect(
+      loadCliConfig(["kyoli", "serve"], { KYOLI_PLAN_WEIGHTS: "pro=2,max=oops" }),
+    ).rejects.toBeInstanceOf(CliEnvConfigError);
+    await expect(
+      loadCliConfig(["kyoli", "serve"], { KYOLI_PLAN_WEIGHTS: "pro=2,max=oops" }),
+    ).rejects.toThrow(/max=oops/);
+  });
+
+  it("rejects a file logLevel that is not one of silent|info|debug through CliConfigError", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-bogus-loglevel.json");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ logLevel: "bogus" }));
+
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toBeInstanceOf(
+      CliConfigError,
+    );
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toThrow(
+      /logLevel must be one of silent\|info\|debug/,
+    );
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toThrow(
+      new RegExp(`${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*kyoli config init --force`),
+    );
+  });
+
+  it("rejects file planWeights entries that are not positive numbers", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-bogus-planweights.json");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ planWeights: { pro: "abc", max: 2 } }));
+
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toBeInstanceOf(
+      CliConfigError,
+    );
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toThrow(
+      /planWeights\.pro must be a positive number/,
+    );
+  });
+
+  it("rejects a file planWeights value that is not an object", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-planweights-shape.json");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ planWeights: "pro=2" }));
+
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toBeInstanceOf(
+      CliConfigError,
+    );
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toThrow(
+      /planWeights must be a JSON object of plan name to positive number/,
+    );
+  });
+
+  it("keeps valid log level and plan weights loading unchanged", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-valid-loudness.json");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ logLevel: "debug", planWeights: { pro: 2, max: "5" } }));
+
+    const config = await loadCliConfig(["kyoli", "serve", "--config", path], {
+      KYOLI_LOG_LEVEL: "silent",
+      KYOLI_PLAN_WEIGHTS: "pro=3,free=1",
+    });
+
+    expect(config.logLevel).toBe("silent");
+    expect(config.planWeights).toEqual({ pro: 3, free: 1 });
+  });
+
+  it("keeps an empty environment value meaning unset for the log level", async () => {
+    const config = await loadCliConfig(["kyoli", "serve"], { KYOLI_LOG_LEVEL: "" });
+
+    expect(config.logLevel).toBe("info");
   });
 });
