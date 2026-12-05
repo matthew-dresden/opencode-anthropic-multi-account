@@ -1,5 +1,21 @@
 # opencode-anthropic-multi-account
 
+## 0.3.53
+
+### Patch Changes
+
+- [`c0a73e7`](https://github.com/other-yuka/kyoli-gam/commit/c0a73e71c8601d21ca8043d2cec863e3f209e474) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: Codex Claude bridge unparseable upstream responses and unconvertible images fail typed, never fabricated or silently dropped (B-W7-20/B-W7-80 closed)
+  
+  An unparseable upstream 200 response (broken JSON, or JSON that is not an object) fell into `json().catch(() => undefined)` and `convertAnthropicMessageToResponsePayload` returned a bare response shell, which every response mode packaged as a completed empty result: the streaming path emitted `response.completed` with empty output, the non-streaming path returned the empty shell as a 200, and the compact path coerced the shell to `status: "completed"` - the fabrication class verified live in the PR-32 era. The unparseable case now returns a failed payload carrying the typed `upstream_error` ("Claude bridge received an unparseable upstream response."), so all three modes surface `response.failed` / `status: "failed"` and the caller decides fallback. Non-data-URL images (https URLs, missing `image_url`, non-base64 data URLs) were silently dropped from converted messages by `convertImageSource` returning `undefined`; per the bridge's image contract (matching the codex-chatgpt provider's base64-data-URL-only validation), unconvertible images now fail the conversion with a typed `invalid_request` 400 before the provider is called, and valid base64 data URLs still convert to Claude image blocks (guarded).
+  
+  Changeset covers the gateway area per the PR-41 precedent: `@kyoli-gam/gateway` source changes cascade to `@kyoli-gam/cli` (workspace dependency), plus the fixed versioning trio.
+
+- [`b2e0bf2`](https://github.com/other-yuka/kyoli-gam/commit/b2e0bf260d98635490b2e46d88b2d218705eb47c) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: Codex WebSocket relay failures surface typed and terminal, never dropped frames or silent hangs
+  
+  The Codex WebSocket relay invoked its upstream event handlers with void, so a handler rejection (a downstream send failing because the client transport died, an account-store write throwing mid-relay) died as a silent unhandled rejection with the in-flight frame dropped and no failure signal anywhere (B-W7-42). Every relay handler rejection now surfaces typed through the provider trace channel carrying the failing handler and the underlying error message, so a dropped frame is observable instead of silent. The replay path also hung silently when every account was dead: a startup failure retired the current upstream and excluded its account, the failover loop found nothing left, and the relay returned as if the frame were handled - no terminal envelope, no close, the downstream client left waiting forever (B-W7-43). The exhausted-failover arm now terminates the relay downstream with the typed upstream_unavailable error envelope (the same vocabulary the initial-open path already uses) followed by a 1011 close, and the raw upstream failure frame is never forwarded past the terminal envelope.
+- Updated dependencies [[`c0a73e7`](https://github.com/other-yuka/kyoli-gam/commit/c0a73e71c8601d21ca8043d2cec863e3f209e474), [`b2e0bf2`](https://github.com/other-yuka/kyoli-gam/commit/b2e0bf260d98635490b2e46d88b2d218705eb47c)]:
+  - opencode-multi-account-core@0.3.53
+
 ## 0.3.52
 
 ### Patch Changes
