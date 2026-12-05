@@ -1,5 +1,14 @@
 # @kyoli-gam/gateway
 
+## 0.0.130
+
+### Patch Changes
+
+- [`846be77`](https://github.com/other-yuka/kyoli-gam/commit/846be77f4fd4622545c382febc27f88da15bf006) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - A signal-less non-ok upstream response with transport-class status (>= 500, outside 401/403/429) now records a transport-classified failure in the account ledger (B-W7-81); the response still propagates to the caller unchanged. Deliberately-benign compact verdicts (masked previous_response_not_found, budget exhaustion) now carry explicit neutral signals and the transport ledger respects them; real transport failures still record.
+- Updated dependencies [[`846be77`](https://github.com/other-yuka/kyoli-gam/commit/846be77f4fd4622545c382febc27f88da15bf006)]:
+  - @kyoli-gam/core@0.0.129
+  - @kyoli-gam/provider-codex-chatgpt@0.0.129
+
 ## 0.0.129
 
 ### Patch Changes
