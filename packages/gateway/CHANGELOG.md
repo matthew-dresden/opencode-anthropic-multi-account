@@ -1,5 +1,18 @@
 # @kyoli-gam/gateway
 
+## 0.0.127
+
+### Patch Changes
+
+- [`9581d0f`](https://github.com/other-yuka/kyoli-gam/commit/9581d0fc7922f4881f0102674f868c957adaf1b1) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the multi-account-core migration/bootstrap/pool-config/lock silent failures surface typed and loud (B-W7-70/B-W7-71/B-W7-72/B-W7-73 closed)
+  
+  Four silent paths in the shared multi-account core could eat real failures and hand the caller a lie. The auth.json migration read swallowed every fs error and every corrupt shape into "nothing to migrate" (B-W7-70) - an unreadable or corrupt auth.json now rejects with a typed AuthMigrationReadError naming the path, the reason class ("unreadable" / "corrupt", fragment-free parse position only), and remediation; only a MISSING auth.json (ENOENT) reads as "nothing to migrate", because reporting nothing-to-migrate while the file holds real credentials strands them at first use with no signal anywhere, and entry-level gaps (no matching provider key, non-oauth entry, empty refresh) keep the legitimate `false` contract. The native plugin's bootstrap sync read auth.json through the same swallow-everything catch (B-W7-71) - a corrupt or unreadable file read as "no auth" and the sync then OVERWROTE the file's provider entry with the stored account, a misread that destroys on-disk credentials; the read now rejects with a typed BootstrapAuthReadError BEFORE the overwrite decision (the corrupt bytes are never clobbered by the failed sync either), while a well-formed file that simply holds no entry for the provider keeps the legitimate overwrite path. The pool/chain config source resolution swallowed the project-config probe's errors (B-W7-72) - any non-ENOENT failure (EACCES, ENOTDIR, ...) silently switched the config source from the project file to the global file, running the plugin on a different pool/chain configuration with zero indication; only a MISSING project config (ENOENT) falls through to the global file now, every other probe failure rejects naming the project path and the fs error code ("the config source is NOT silently switched"). The cross-process claims lock's acquire loop swallowed stat/rm failures on the existing lock in one catch (B-W7-73) - a stale lock that could not be inspected or cleared spun the unbounded for(;;) forever and writeClaim hung with no indication and no cause anywhere; the stale-break now fails typed with the landed LockAcquisitionError (reused from file-lock, B-W7-63's idiom) carrying the true cause, while the benign races (the lock vanishing between EEXIST and stat, another owner releasing or re-locking mid-removal) still retry quietly - the unbounded wait itself remains the cross-process contract for a LIVE lock held elsewhere, and the hang-forever-on-unremovable-stale-lock class is closed.
+  
+  Changeset covers the multi-account-core area per the PR-48/PR-34 core-area precedent (the same changed package): the fixed versioning trio by the changeset `fixed` config (core + anthropic + codex travel with multi-account-core), plus the @kyoli-gam cascade (gateway depends on @kyoli-gam/core which depends on multi-account-core; cli depends on gateway and core), which is why it is the mechanically-complete x6 and not the PR-26 mixed x3.
+- Updated dependencies [[`9581d0f`](https://github.com/other-yuka/kyoli-gam/commit/9581d0fc7922f4881f0102674f868c957adaf1b1)]:
+  - @kyoli-gam/core@0.0.126
+  - @kyoli-gam/provider-codex-chatgpt@0.0.126
+
 ## 0.0.126
 
 ### Patch Changes
