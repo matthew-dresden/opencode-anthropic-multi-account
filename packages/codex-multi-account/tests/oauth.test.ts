@@ -299,6 +299,62 @@ describe("refreshAccessToken", () => {
     expect(error.message).toContain("remediation=");
   });
 
+  test("never quotes a primitive payload value in the schema-fail surface (S-1, security loop)", async () => {
+    // A JWT-shaped string in a number field: valibot 1.4.2 JSON-stringifies
+    // the received VALUE into issue.message, so interpolating the message
+    // quoted the full value on the error surface.
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      access_token: "at-canary",
+      expires_in: "canary.header1.frag",
+    }), { status: 200 });
+
+    const error = await refreshAccessToken("refresh-canary").then(
+      () => { throw new Error("expected rejection"); },
+      (caught: unknown) => caught as Error,
+    );
+
+    expect(error.name).toBe("CodexTokenResponseError");
+    expect(error.message).not.toContain("canary.header1.frag");
+    // The structured vocabulary stays: the failed field path and the
+    // expected type name, never the received value.
+    expect(error.message).toContain("field=expires_in");
+    expect(error.message).toContain("expected=number");
+  });
+
+  test("never quotes a bare JSON-string body in the schema-fail surface (S-1, security loop)", async () => {
+    // A 200 whose body is a bare JSON string: the whole payload is the
+    // received value, so a message-interpolation quotes the entire body.
+    globalThis.fetch = async () => new Response(JSON.stringify("access_token=SECRET-CANARY"), { status: 200 });
+
+    const error = await refreshAccessToken("refresh-canary").then(
+      () => { throw new Error("expected rejection"); },
+      (caught: unknown) => caught as Error,
+    );
+
+    expect(error.name).toBe("CodexTokenResponseError");
+    expect(error.message).not.toContain("SECRET-CANARY");
+    expect(error.message).toContain("remediation=");
+  });
+
+  test("carries no body-bearing enumerable property on the typed error (S-2, security loop)", async () => {
+    // Node's default uncaught-exception formatter prints enumerable own
+    // properties: any body-bearing field on the error quotes the token
+    // endpoint's payload on the CLI login path. The anthropic token-endpoint
+    // idiom carries NO body (anthropic-oauth.ts:69-77 rationale).
+    globalThis.fetch = async () => new Response("<html>challenge-page</html>", { status: 200 });
+
+    const error = await refreshAccessToken("refresh-canary").then(
+      () => { throw new Error("expected rejection"); },
+      (caught: unknown) => caught as Error,
+    );
+
+    const leakyProps = Object.entries(error).filter(
+      ([, value]) => typeof value === "string" && value.includes("challenge-page"),
+    );
+    expect(leakyProps).toEqual([]);
+    expect(Object.keys(error)).toEqual(["name"]);
+  });
+
   test("sends Content-Type application/x-www-form-urlencoded", async () => {
     let capturedHeaders: HeadersInit | undefined;
 
