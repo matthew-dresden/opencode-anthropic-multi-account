@@ -1,5 +1,15 @@
 # @kyoli-gam/core
 
+## 0.0.116
+
+### Patch Changes
+
+- [`37e2c50`](https://github.com/other-yuka/kyoli-gam/commit/37e2c508ba2f9b02f55b047c2d7cec5e29c462b8) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: corrupt account rows and failed schema migrations fail typed and loud, never silent (B-W7-35/B-W7-36 closed)
+  
+  A SQLite account row whose credentials_json or metadata_json column did not hold a JSON object was silently coerced to an empty record: the account loaded with garbage-or-empty credentials and only failed much later as an unexplained 401. Row parsing now throws a typed CorruptAccountRowError naming the account id, provider, kind, and the offending column, with a redacted parse-error summary (position only) as the cause - the raw parser message can embed payload fragments and is never surfaced; well-formed but non-object values (arrays, scalars, null) fail the same way instead of coercing. Separately, the schema migration wrapped every ALTER TABLE in a bare catch whose only justification was the duplicate-column steady state, so a locked database or an IO error was swallowed and the migration silently never happened; column absence is now detected by inspection (pragma table_info, the pattern request-logs.ts already uses) and ALTER TABLE failures propagate loud.
+- Updated dependencies [[`37e2c50`](https://github.com/other-yuka/kyoli-gam/commit/37e2c508ba2f9b02f55b047c2d7cec5e29c462b8)]:
+  - opencode-multi-account-core@0.3.50
+
 ## 0.0.115
 
 ### Patch Changes
