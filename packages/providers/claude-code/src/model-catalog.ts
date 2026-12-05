@@ -82,7 +82,11 @@ export function buildClaudeCodeModels(entries: readonly ClaudeCodeCatalogEntry[]
 }
 
 async function fetchClaudeCodeModels(options: ClaudeCodeModelCatalogOptions): Promise<ModelInfo[]> {
-  const entries = await fetchClaudeCodeCatalogEntries(options).catch(() => []);
+  // B-W7-46: the inner loop preserves its own benign results (credential
+  // rotation, non-401/403 statuses, parse failures). An error that reaches
+  // here is one the loop deliberately rethrew, so it fails loud instead of
+  // being masked as an empty catalog serving the silent fallback list.
+  const entries = await fetchClaudeCodeCatalogEntries(options);
   return entries.length > 0 ? buildAndCacheClaudeCodeModels(entries) : [];
 }
 

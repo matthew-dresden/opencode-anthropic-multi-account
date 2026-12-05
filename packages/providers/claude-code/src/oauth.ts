@@ -75,11 +75,39 @@ interface TokenRequestOptions {
   fetch?: typeof fetch;
 }
 
+export interface ClaudeCodeAccountMetadataFetchError {
+  source: "profile" | "usage";
+  message: string;
+  cause?: unknown;
+}
+
 export interface ClaudeCodeAccountMetadataRefresh {
   email?: string;
   planTier?: string;
   cachedUsage?: ClaudeCodeUsageLimits;
   cachedUsageAt?: number;
+  profileError?: ClaudeCodeAccountMetadataFetchError;
+  usageError?: ClaudeCodeAccountMetadataFetchError;
+}
+
+type ClaudeCodeMetadataOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: ClaudeCodeAccountMetadataFetchError };
+
+function describeClaudeCodeMetadataFetchFailure(
+  source: ClaudeCodeAccountMetadataFetchError["source"],
+): (cause: unknown) => ClaudeCodeMetadataOutcome<never> {
+  // B-W7-44: a profile/usage fetch failure used to collapse into `undefined`
+  // fields, indistinguishable from a success that simply carried no data. The
+  // failure now rides on the result as a typed error naming the source.
+  return (cause) => ({
+    ok: false,
+    error: {
+      source,
+      message: cause instanceof Error ? cause.message : String(cause),
+      ...(cause !== undefined ? { cause } : {}),
+    },
+  });
 }
 
 export async function startClaudeCodeOAuthLogin(): Promise<{
@@ -146,15 +174,26 @@ export async function refreshClaudeCodeAccountMetadata(
 ): Promise<ClaudeCodeAccountMetadataRefresh> {
   const fetchImpl = options.fetch ?? fetch;
   const [profile, usage] = await Promise.all([
-    fetchProfile(accessToken, fetchImpl).catch(() => undefined),
-    fetchUsage(accessToken, fetchImpl).catch(() => undefined),
+    fetchProfile(accessToken, fetchImpl).then(
+      (value): ClaudeCodeMetadataOutcome<{ email?: string; planTier: string }> => ({
+        ok: true,
+        value,
+      }),
+      describeClaudeCodeMetadataFetchFailure("profile"),
+    ),
+    fetchUsage(accessToken, fetchImpl).then(
+      (value): ClaudeCodeMetadataOutcome<ClaudeCodeUsageLimits> => ({ ok: true, value }),
+      describeClaudeCodeMetadataFetchFailure("usage"),
+    ),
   ]);
 
   return {
-    email: profile?.email,
-    planTier: profile?.planTier,
-    cachedUsage: usage,
-    cachedUsageAt: usage ? Date.now() : undefined,
+    ...(profile.ok
+      ? { email: profile.value.email, planTier: profile.value.planTier }
+      : { email: undefined, planTier: undefined, profileError: profile.error }),
+    ...(usage.ok
+      ? { cachedUsage: usage.value, cachedUsageAt: Date.now() }
+      : { cachedUsage: undefined, cachedUsageAt: undefined, usageError: usage.error }),
   };
 }
 

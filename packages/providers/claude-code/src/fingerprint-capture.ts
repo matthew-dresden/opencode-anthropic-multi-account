@@ -235,6 +235,27 @@ function comparableHeadlessToolNames(toolNames: string[]): string[] {
   return toolNames.filter((toolName) => !INTERACTIVE_ONLY_TOOL_NAMES.has(toolName));
 }
 
+function describeClaudeCodeFingerprintIdentityDrift(captured: TemplateData): string {
+  const parts: string[] = [];
+  if (captured.agent_identity !== bundledTemplate.agent_identity) {
+    parts.push(
+      `agent identity drifted (bundled "${bundledTemplate.agent_identity}", captured "${captured.agent_identity}")`,
+    );
+  }
+  const bundledToolNames = comparableHeadlessToolNames(bundledTemplate.tool_names);
+  const capturedToolNames = comparableHeadlessToolNames(captured.tools.map((tool) => tool.name));
+  if (
+    bundledToolNames.length !== capturedToolNames.length
+    || bundledToolNames.some((name, index) => name !== capturedToolNames[index])
+  ) {
+    parts.push(
+      `tool set drifted (bundled [${bundledToolNames.join(", ")}], captured [${capturedToolNames.join(", ")}])`,
+    );
+  }
+
+  return `the claude fingerprint capture failed: the live capture drifted from the bundled fingerprint identity (${parts.join("; ")}) - update the bundled fingerprint (packages/providers/claude-code/src/fingerprint-data) before the live template can be served`;
+}
+
 function loadBundledTemplate(): TemplateData {
   if (bundledTemplate._schemaVersion !== CURRENT_SCHEMA_VERSION) {
     throw new Error(
@@ -752,10 +773,13 @@ export async function refreshLiveFingerprintAsync(options?: {
     const scrubbed = scrubTemplate(live, { dropMcpTools: false });
     const comparableTemplate = prepareBundledTemplate(scrubTemplate(live, { dropMcpTools: true }));
     if (!matchesBundledClaudeCodeFingerprint(comparableTemplate)) {
-      // The deliberate guard: the capture succeeded but produced a template
-      // that does not match the bundled fingerprint identity - refusing the
-      // live template is a decision, not a silent process failure.
-      return null;
+      // B-W7-47: the capture succeeded and the installed CLI drifted from the
+      // bundled fingerprint identity - that drift is this package's whole
+      // purpose, so it fails typed naming the drift instead of discarding the
+      // evidence as null (the stale bundled fingerprint silently staying in
+      // force). A capture revealing CLI drift is a decision point for the
+      // operator, never a silent null.
+      throw new Error(describeClaudeCodeFingerprintIdentityDrift(comparableTemplate));
     }
 
     await writeLiveCache(scrubbed);
