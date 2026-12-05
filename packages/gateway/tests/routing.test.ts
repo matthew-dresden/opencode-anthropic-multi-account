@@ -1378,6 +1378,259 @@ describe("gateway routing", () => {
     expect(websocket.sentText.join("\n")).toContain("ws hello");
   });
 
+  it("does not complete a virtual Claude Codex response when the upstream 200 JSON is unparseable (B-W7-20)", async () => {
+    const claude = fakeProvider({
+      id: "claude-code",
+      routes: ["/v1/messages"],
+      models: [
+        {
+          id: "anthropic/claude-sonnet-4-5",
+          provider: "claude-code",
+          upstreamId: "claude-sonnet-4-5",
+          capabilities: ["messages", "streaming", "claude-code"],
+          aliases: ["claude-code/claude-sonnet-4-5"],
+        },
+      ],
+      handle: async () =>
+        new Response("<<unparseable-upstream-body>>", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claude],
+    });
+
+    const response = await gateway.fetch(
+      new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "kyoli-claude/claude-sonnet-4-5",
+          input: [{ role: "user", content: [{ type: "input_text", text: "hi" }] }],
+        }),
+      }),
+    );
+    const text = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(text).toContain("response.failed");
+    expect(text).toContain('"type":"upstream_error"');
+    expect(text).toContain("unparseable");
+    expect(text).not.toContain("response.completed");
+  });
+
+  it("does not fabricate a completed empty response when the upstream 200 JSON is unparseable in non-streaming mode (B-W7-20)", async () => {
+    const upstreamBodies = ["<<unparseable-upstream-body>>", "null"];
+    const claude = fakeProvider({
+      id: "claude-code",
+      routes: ["/v1/messages"],
+      models: [
+        {
+          id: "anthropic/claude-sonnet-4-5",
+          provider: "claude-code",
+          upstreamId: "claude-sonnet-4-5",
+          capabilities: ["messages", "claude-code"],
+          aliases: ["claude-code/claude-sonnet-4-5"],
+        },
+      ],
+      handle: async () =>
+        new Response(upstreamBodies.shift()!, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claude],
+    });
+    const request = () =>
+      gateway.fetch(
+        new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "kyoli-claude/claude-sonnet-4-5",
+            input: "hi",
+            stream: false,
+          }),
+        }),
+      );
+
+    for (const _ of [...upstreamBodies]) {
+      const response = await request();
+      const payload = (await response.json()) as Record<string, unknown>;
+      expect(response.status).toBe(200);
+      expect(payload.status).toBe("failed");
+      expect(payload.error).toMatchObject({ type: "upstream_error" });
+      expect(JSON.stringify(payload)).toContain("unparseable");
+    }
+  });
+
+  it("does not complete a virtual Claude compact when the upstream 200 JSON is unparseable (B-W7-20)", async () => {
+    const claude = fakeProvider({
+      id: "claude-code",
+      routes: ["/v1/messages"],
+      models: [
+        {
+          id: "anthropic/claude-sonnet-4-5",
+          provider: "claude-code",
+          upstreamId: "claude-sonnet-4-5",
+          capabilities: ["messages", "claude-code"],
+          aliases: ["claude-code/claude-sonnet-4-5"],
+        },
+      ],
+      handle: async () =>
+        new Response("<<unparseable-upstream-body>>", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claude],
+    });
+
+    const response = await gateway.fetch(
+      new Request("http://127.0.0.1:2021/backend-api/codex/responses/compact", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "kyoli-claude/claude-sonnet-4-5",
+          input: "long conversation",
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      object: "response.compaction",
+      type: "response.compact",
+      status: "failed",
+      error: { type: "upstream_error" },
+    });
+  });
+
+  it("fails typed when Claude bridge images cannot be converted instead of silently dropping them (B-W7-80)", async () => {
+    let providerCalled = false;
+    const claude = fakeProvider({
+      id: "claude-code",
+      routes: ["/v1/messages"],
+      models: [
+        {
+          id: "anthropic/claude-sonnet-4-5",
+          provider: "claude-code",
+          upstreamId: "claude-sonnet-4-5",
+          capabilities: ["messages", "claude-code"],
+          aliases: ["claude-code/claude-sonnet-4-5"],
+        },
+      ],
+      handle: async () => {
+        providerCalled = true;
+        return Response.json({
+          id: "msg_img",
+          model: "claude-sonnet-4-5",
+          content: [{ type: "text", text: "seen" }],
+        });
+      },
+    });
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claude],
+    });
+    const imageForms = [
+      { type: "input_image", image_url: "https://example.com/cat.png" },
+      { type: "input_image" },
+      { type: "input_image", image_url: "data:text/plain,not-base64" },
+    ];
+
+    for (const imageForm of imageForms) {
+      const response = await gateway.fetch(
+        new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "kyoli-claude/claude-sonnet-4-5",
+            input: [{
+              role: "user",
+              content: [{ type: "input_text", text: "what is this?" }, imageForm],
+            }],
+            stream: false,
+          }),
+        }),
+      );
+
+      expect(response.status, `expected 400 for ${JSON.stringify(imageForm)}`).toBe(400);
+      const payload = (await response.json()) as { error: { type: string; message: string } };
+      expect(payload.error).toMatchObject({ type: "invalid_request" });
+      expect(payload.error.message).toMatch(/image/i);
+    }
+    expect(providerCalled).toBe(false);
+  });
+
+  it("still bridges base64 image data URLs into Claude image blocks (the B-W7-80 guard)", async () => {
+    let seenContext: GatewayRequestContext | undefined;
+    const claude = fakeProvider({
+      id: "claude-code",
+      routes: ["/v1/messages"],
+      models: [
+        {
+          id: "anthropic/claude-sonnet-4-5",
+          provider: "claude-code",
+          upstreamId: "claude-sonnet-4-5",
+          capabilities: ["messages", "claude-code"],
+          aliases: ["claude-code/claude-sonnet-4-5"],
+        },
+      ],
+      handle: async (context) => {
+        seenContext = context;
+        return Response.json({
+          id: "msg_img_ok",
+          model: "claude-sonnet-4-5",
+          content: [{ type: "text", text: "seen" }],
+        });
+      },
+    });
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claude],
+    });
+
+    const response = await gateway.fetch(
+      new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-codex-session-id": "claude-bridge-canary-b7d80",
+        },
+        body: JSON.stringify({
+          model: "kyoli-claude/claude-sonnet-4-5",
+          input: [{
+            role: "user",
+            content: [
+              { type: "input_text", text: "what is this?" },
+              { type: "input_image", image_url: "data:image/png;base64,aGVsbG8=" },
+            ],
+          }],
+          stream: false,
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(seenContext?.body).toMatchObject({
+      model: "claude-code/claude-sonnet-4-5",
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "what is this?" },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "aGVsbG8=" } },
+        ],
+      }],
+    });
+  });
+
   it("routes native Codex WebSocket upgrades to the Codex adapter", async () => {
     let seenContext: GatewayWebSocketContext | undefined;
     const codex = fakeProvider({

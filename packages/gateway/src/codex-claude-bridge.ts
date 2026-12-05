@@ -432,22 +432,25 @@ function convertResponsesInput(input: unknown):
     }
 
     const content = convertMessageContent(record.content, role === "assistant" ? "assistant" : "user");
+    if (!content.ok) return content;
     if (role === "system" || role === "developer") {
-      system.push(...content);
+      system.push(...content.blocks);
       continue;
     }
     messages.push({
       role: role === "assistant" ? "assistant" : "user",
-      content,
+      content: content.blocks,
     });
   }
 
   return { ok: true, messages: coalesceMessages(messages), system };
 }
 
-function convertMessageContent(content: unknown, role: "assistant" | "user"): Array<Record<string, unknown>> {
-  if (typeof content === "string") return [{ type: "text", text: content }];
-  if (!Array.isArray(content)) return [{ type: "text", text: "" }];
+function convertMessageContent(content: unknown, role: "assistant" | "user"):
+  | { ok: true; blocks: Array<Record<string, unknown>> }
+  | { ok: false; response: Response } {
+  if (typeof content === "string") return { ok: true, blocks: [{ type: "text", text: content }] };
+  if (!Array.isArray(content)) return { ok: true, blocks: [{ type: "text", text: "" }] };
 
   const blocks: Array<Record<string, unknown>> = [];
   for (const part of content) {
@@ -461,8 +464,26 @@ function convertMessageContent(content: unknown, role: "assistant" | "user"): Ar
       continue;
     }
     if (type === "input_image" || type === "image") {
-      const source = convertImageSource(record);
-      if (source) blocks.push({ type: "image", source });
+      const converted = convertImageSource(record);
+      if (!converted.ok) {
+        // Fail typed (B-W7-80): an image the bridge cannot convert is
+        // rejected with a typed invalid_request - never silently removed
+        // from the converted messages. The image contract matches the
+        // codex-chatgpt provider: base64 image data URLs only.
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              error: {
+                type: "invalid_request",
+                message: `Claude bridge image conversion failed: ${converted.reason}.`,
+              },
+            },
+            { status: 400 },
+          ),
+        };
+      }
+      blocks.push({ type: "image", source: converted.source });
       continue;
     }
     if (role === "user" && type === "tool_result") {
@@ -470,19 +491,24 @@ function convertMessageContent(content: unknown, role: "assistant" | "user"): Ar
     }
   }
 
-  return blocks.length > 0 ? blocks : [{ type: "text", text: "" }];
+  return { ok: true, blocks: blocks.length > 0 ? blocks : [{ type: "text", text: "" }] };
 }
 
-function convertImageSource(record: Record<string, unknown>): Record<string, unknown> | undefined {
+function convertImageSource(
+  record: Record<string, unknown>,
+): { ok: true; source: Record<string, unknown> } | { ok: false; reason: string } {
   const imageUrl = readString(record.image_url) ?? readString(readRecord(record.image_url)?.url);
-  if (!imageUrl?.startsWith("data:")) return undefined;
+  if (!imageUrl) return { ok: false, reason: "image_url is missing" };
 
   const match = imageUrl.match(/^data:([^;]+);base64,(.*)$/);
-  if (!match) return undefined;
+  if (!match) return { ok: false, reason: "only base64 image data URLs can be bridged to Claude" };
   return {
-    type: "base64",
-    media_type: match[1],
-    data: match[2],
+    ok: true,
+    source: {
+      type: "base64",
+      media_type: match[1],
+      data: match[2],
+    },
   };
 }
 
@@ -837,7 +863,20 @@ function stopContentBlock(index: number, state: StreamState): string[] {
 function convertAnthropicMessageToResponsePayload(payload: unknown, model: string): Record<string, unknown> {
   const response = createResponseShell(model);
   const envelope = readRecord(payload);
-  if (!envelope) return response;
+  if (!envelope) {
+    // Fail typed (B-W7-20): an unparseable upstream 200 must never become a
+    // completed empty response shell. Every response mode (stream,
+    // non-streaming, compact) already routes failed payloads to typed
+    // failures, so the caller decides fallback.
+    return {
+      ...response,
+      status: "failed",
+      error: normalizeBridgeFailure(
+        undefined,
+        "Claude bridge received an unparseable upstream response.",
+      ),
+    };
+  }
   const nestedResponse = readRecord(envelope.response);
   const message = nestedResponse ?? envelope;
 
