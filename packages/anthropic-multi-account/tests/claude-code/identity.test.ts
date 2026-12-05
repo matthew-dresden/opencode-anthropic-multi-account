@@ -19,7 +19,7 @@ vi.doMock("node:os", async (importOriginal) => ({
   homedir: homedirMock,
 }));
 
-const { loadClaudeIdentity } = await import("../../src/claude-code/identity");
+const { loadClaudeIdentity, loadClaudeIdentityWithFailures } = await import("../../src/claude-code/identity");
 
 beforeEach(() => {
   readFileSyncMock.mockReset();
@@ -89,7 +89,11 @@ describe("loadClaudeIdentity", () => {
       }
 
       if (path === join("/mock-home", ".claude", ".claude.json")) {
-        return JSON.stringify({ accountUuid: "missing-user-id" });
+        // An identity-less record (no userID, no account uuid anywhere):
+        // the search falls through to the next candidate. A file carrying
+        // only an accountUuid would be identity-bearing since B-W7-54's
+        // persistence redesign, so this fixture uses a record with neither.
+        return JSON.stringify({ projectSettings: {} });
       }
 
       if (path === join("/mock-home", ".claude", "claude.json")) {
@@ -116,6 +120,129 @@ describe("loadClaudeIdentity", () => {
       join("/mock-home", ".claude", ".claude.json"),
       join("/mock-home", ".claude", "claude.json"),
       join("/mock-home", ".claude", "backups", ".claude.json.backup.2026-03-01T00-00-00Z"),
+    ]);
+  });
+});
+
+describe("loadClaudeIdentityWithFailures (B-W7-55)", () => {
+  test("reports a present-but-unreadable candidate as a typed failure instead of silently skipping it", () => {
+    readdirSyncMock.mockReturnValue([] as never);
+    readFileSyncMock.mockImplementation(((path: Parameters<FsModule["readFileSync"]>[0]) => {
+      if (path === join("/mock-home", ".claude.json")) {
+        throw Object.assign(new Error("EACCES: permission denied, open '/mock-home/.claude.json'"), { code: "EACCES" });
+      }
+
+      throw new Error("ENOENT");
+    }) as never);
+
+    expect(loadClaudeIdentity()).toEqual({ deviceId: "", accountUuid: "" });
+
+    const load = loadClaudeIdentityWithFailures();
+    expect(load.identity).toEqual({ deviceId: "", accountUuid: "" });
+    expect(load.readFailures).toEqual([
+      { path: join("/mock-home", ".claude.json"), cause: expect.stringContaining("EACCES") },
+    ]);
+  });
+
+  test("reports a malformed candidate as a typed failure instead of silently skipping it", () => {
+    readdirSyncMock.mockReturnValue([] as never);
+    readFileSyncMock.mockImplementation(((path: Parameters<FsModule["readFileSync"]>[0]) => {
+      if (path === join("/mock-home", ".claude.json")) {
+        // Corruption beside a credential-shaped field: the raw V8 parse
+        // message embeds a content window, so the surfaced cause must never
+        // quote it (~/.claude.json carries apiKey material).
+        return `{"userID":"u1","apiKey": canary-1a2b3c4d-xyz,"n":1}` as never;
+      }
+
+      throw new Error("ENOENT");
+    }) as never);
+
+    const load = loadClaudeIdentityWithFailures();
+    expect(load.identity).toEqual({ deviceId: "", accountUuid: "" });
+    expect(load.readFailures).toHaveLength(1);
+    expect(load.readFailures[0]?.path).toBe(join("/mock-home", ".claude.json"));
+    const cause = load.readFailures[0]?.cause ?? "";
+    expect(cause).toBeTruthy();
+    expect(cause).not.toContain("canary-1a2b3c4d");
+    expect(cause).not.toContain("apiKey");
+    expect(cause).not.toContain("userID");
+    expect(cause).not.toContain("Unexpected token");
+    expect(cause).not.toContain("is not valid JSON");
+    expect(cause).toMatch(/^JSON parse failed/);
+  });
+
+  test("carries the parse-failure position when the parser message exposes one", () => {
+    readdirSyncMock.mockReturnValue([] as never);
+    readFileSyncMock.mockImplementation(((path: Parameters<FsModule["readFileSync"]>[0]) => {
+      if (path === join("/mock-home", ".claude.json")) {
+        // A truncated tail: V8's message for this class carries the offset,
+        // so the surfaced cause keeps the position figure only.
+        return `{"userID":"u1","apiKey":"k","n":1` as never;
+      }
+
+      throw new Error("ENOENT");
+    }) as never);
+
+    const load = loadClaudeIdentityWithFailures();
+    expect(load.identity).toEqual({ deviceId: "", accountUuid: "" });
+    expect(load.readFailures).toHaveLength(1);
+    expect(load.readFailures[0]?.path).toBe(join("/mock-home", ".claude.json"));
+    const cause = load.readFailures[0]?.cause ?? "";
+    expect(cause).toMatch(/^JSON parse failed at position \d+$/);
+    expect(cause).not.toContain("apiKey");
+    expect(cause).not.toContain("userID");
+  });
+
+  test("keeps candidates that are simply absent silent (absence is legitimate, not a degradation)", () => {
+    readdirSyncMock.mockImplementation(() => {
+      throw new Error("ENOENT");
+    });
+    readFileSyncMock.mockImplementation(() => {
+      throw new Error("ENOENT");
+    });
+
+    const load = loadClaudeIdentityWithFailures();
+    expect(load.identity).toEqual({ deviceId: "", accountUuid: "" });
+    expect(load.readFailures).toEqual([]);
+  });
+
+  test("a failure on an earlier candidate still rides on a later candidate's successful identity", () => {
+    readdirSyncMock.mockReturnValue([] as never);
+    readFileSyncMock.mockImplementation(((path: Parameters<FsModule["readFileSync"]>[0]) => {
+      if (path === join("/mock-home", ".claude.json")) {
+        throw Object.assign(new Error("EACCES: permission denied, open '/mock-home/.claude.json'"), { code: "EACCES" });
+      }
+
+      if (path === join("/mock-home", ".claude", ".claude.json")) {
+        return JSON.stringify({ userID: "dev-b55", accountUuid: "acc-b55" });
+      }
+
+      throw new Error("ENOENT");
+    }) as never);
+
+    const load = loadClaudeIdentityWithFailures();
+    expect(load.identity).toEqual({ deviceId: "dev-b55", accountUuid: "acc-b55" });
+    expect(load.readFailures).toEqual([
+      { path: join("/mock-home", ".claude.json"), cause: expect.stringContaining("EACCES") },
+    ]);
+  });
+
+  test("an unreadable backups directory rides as a failure (non-ENOENT) without blocking the main candidates", () => {
+    readdirSyncMock.mockImplementation(() => {
+      throw Object.assign(new Error("EACCES: permission denied, scandir '/mock-home/.claude/backups'"), { code: "EACCES" });
+    });
+    readFileSyncMock.mockImplementation(((path: Parameters<FsModule["readFileSync"]>[0]) => {
+      if (path === join("/mock-home", ".claude.json")) {
+        return JSON.stringify({ userID: "dev-b55-main", accountUuid: "acc-b55-main" });
+      }
+
+      throw new Error("ENOENT");
+    }) as never);
+
+    const load = loadClaudeIdentityWithFailures();
+    expect(load.identity).toEqual({ deviceId: "dev-b55-main", accountUuid: "acc-b55-main" });
+    expect(load.readFailures).toEqual([
+      { path: join("/mock-home", ".claude", "backups"), cause: expect.stringContaining("EACCES") },
     ]);
   });
 });

@@ -129,10 +129,45 @@ describe("auth-handler", () => {
     const flow = await handleAuthorize(null, undefined, createMockClient());
 
     expect(flow.url).toBe("");
-    expect(flow.instructions).toBe("Failed to start OAuth flow");
+    expect(flow.instructions).toBe("Failed to start OAuth flow: oauth init failed");
     const callbackResult = await flow.callback();
     expect(callbackResult).toEqual({ type: "failed" });
 
+  });
+
+  test("surfaces the real OAuth start failure cause in the failed flow result (B-W7-56)", async () => {
+    vi.spyOn(anthropicOAuth, "loginWithOAuth").mockRejectedValue(
+      new Error("authorize probe gate refused the flow"),
+    );
+
+    const flow = await handleAuthorize(null, undefined, createMockClient());
+
+    expect(flow.instructions).toBe(
+      "Failed to start OAuth flow: authorize probe gate refused the flow",
+    );
+    await expect(flow.callback()).resolves.toEqual({ type: "failed" });
+  });
+
+  test("redacts credential-shaped fragments from the surfaced OAuth start failure (B-W7-56)", async () => {
+    vi.spyOn(anthropicOAuth, "loginWithOAuth").mockRejectedValue(
+      new Error("token endpoint refused Bearer canary-b1e7c0de"),
+    );
+
+    const flow = await handleAuthorize(null, undefined, createMockClient());
+
+    expect(flow.instructions).toContain("Bearer [REDACTED]");
+    expect(flow.instructions).not.toContain("canary-b1e7c0de");
+    expect(flow.instructions).toContain("Failed to start OAuth flow:");
+  });
+
+  test("surfaces non-Error rejections from the OAuth start failure too (B-W7-56)", async () => {
+    vi.spyOn(anthropicOAuth, "loginWithOAuth").mockRejectedValue("probe rejected as a bare string");
+
+    const flow = await handleAuthorize(null, undefined, createMockClient());
+
+    expect(flow.instructions).toBe(
+      "Failed to start OAuth flow: probe rejected as a bare string",
+    );
   });
 
   test("check quotas persists permanent refresh failures and disables invalid account", async () => {

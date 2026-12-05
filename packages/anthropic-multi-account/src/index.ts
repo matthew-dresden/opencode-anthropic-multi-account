@@ -110,7 +110,25 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
 
   const requestProfile = claudeCodeIntegration.loadRequestProfile();
   const template = requestProfile.template;
-  const claudeIdentity = claudeCodeIntegration.loadIdentity();
+  const { identity: claudeIdentity, readFailures: claudeIdentityReadFailures }
+    = claudeCodeIntegration.loadIdentityWithFailures();
+  if (claudeIdentityReadFailures.length > 0) {
+    // Fail loud (B-W7-55): unreadable ~/.claude.json candidates used to
+    // collapse silently into the empty identity, disabling the heartbeat and
+    // degrading account identity continuity with no signal anywhere. The
+    // unreadable candidates surface at error level naming each path; the
+    // plugin still proceeds (an empty identity stays the non-fatal contract).
+    const failureSummary = claudeIdentityReadFailures
+      .map((failure) => `${failure.path} (${failure.cause})`)
+      .join("; ");
+    void client.app.log({
+      body: {
+        service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
+        level: "error",
+        message: `Claude identity files could not be read; the session heartbeat stays disabled and identity continuity degrades until they are readable: ${failureSummary}`,
+      },
+    }).catch(() => {});
+  }
   const claudeCodeVersion = template.cc_version ?? requestProfile.cliVersion;
   const upstreamAgentIdentity = template.agent_identity;
   const upstreamSystemPrompt = template.system_prompt;
@@ -210,11 +228,16 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
       }).catch(() => {});
     })
     .catch((error) => {
+      // Fail loud (B-W7-57): a failed live fingerprint refresh used to be a
+      // debug-only footnote, leaving the stale bundled fingerprint template
+      // in force with no signal anywhere. The failure surfaces at error
+      // level naming the consequence; the stale template stays in force
+      // (that remains the non-fatal contract).
       client.app.log({
         body: {
           service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-          level: "debug",
-          message: "live fingerprint refresh failed",
+          level: "error",
+          message: "live fingerprint refresh failed; the stale bundled fingerprint template remains in force",
           extra: {
             error: sanitizeError(error),
           },

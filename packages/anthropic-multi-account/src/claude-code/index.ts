@@ -33,6 +33,8 @@ import type {
 } from "./fingerprint/capture";
 import {
   loadClaudeIdentity,
+  loadClaudeIdentityWithFailures,
+  persistClaudeIdentityAccountUuid,
   resetClaudeIdentityForTest,
   setClaudeIdentityForTest,
 } from "./identity";
@@ -65,6 +67,8 @@ export interface ClaudeCodeIntegration {
   loadRequestProfile: typeof loadCCDerivedRequestProfile;
   loadAuthProfile: typeof loadCCDerivedAuthProfile;
   loadIdentity: typeof loadClaudeIdentity;
+  loadIdentityWithFailures: typeof loadClaudeIdentityWithFailures;
+  persistIdentityAccountUuid: typeof persistClaudeIdentityAccountUuid;
   loadTemplate: typeof loadTemplate;
   detectCliVersion: typeof detectCliVersion;
   detectOAuthConfig: typeof detectOAuthConfig;
@@ -77,6 +81,8 @@ export const claudeCodeIntegration: ClaudeCodeIntegration = {
   loadRequestProfile: loadCCDerivedRequestProfile,
   loadAuthProfile: loadCCDerivedAuthProfile,
   loadIdentity: loadClaudeIdentity,
+  loadIdentityWithFailures: loadClaudeIdentityWithFailures,
+  persistIdentityAccountUuid: persistClaudeIdentityAccountUuid,
   loadTemplate,
   detectCliVersion,
   detectOAuthConfig,
@@ -104,6 +110,7 @@ export {
   resetFingerprintCaptureForTest,
   setFingerprintCaptureTestOverridesForTest,
   loadClaudeIdentity,
+  loadClaudeIdentityWithFailures,
   resetClaudeIdentityForTest,
   setClaudeIdentityForTest,
   detectOAuthConfig,

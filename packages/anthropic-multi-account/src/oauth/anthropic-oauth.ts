@@ -111,7 +111,22 @@ function openBrowser(url: string): void {
 
 function resolveStoredClaudeIdentity(tokens: TokenResponse): Pick<StoredAccount, "accountId" | "accountUuid" | "deviceId"> {
   const localIdentity = claudeCodeIntegration.loadIdentity();
-  const accountUuid = tokens.account?.uuid || localIdentity.accountUuid || randomUUID();
+  const tokenAccountUuid = tokens.account?.uuid;
+  const localAccountUuid = localIdentity.accountUuid;
+
+  // B-W7-54 (redesigned): identity continuity comes from persistence, not
+  // refusal. The token uuid wins (continuity to the Anthropic-side
+  // identity); otherwise the locally stored uuid stands; the bootstrap
+  // case - a fresh login where neither source carries a uuid - mints a
+  // fresh uuid AND persists it to the local identity store, so the NEXT
+  // login reads the same identity instead of churning (the old
+  // mint-without-persist broke identity continuity on every re-login; the
+  // throw-based intermediate fix broke fresh logins outright). The
+  // deviceId mint stays legitimate bootstrap behaviour.
+  const accountUuid = tokenAccountUuid || localAccountUuid || randomUUID();
+  if (!tokenAccountUuid && !localAccountUuid) {
+    claudeCodeIntegration.persistIdentityAccountUuid(accountUuid);
+  }
   const deviceId = localIdentity.deviceId || randomUUID();
 
   return {

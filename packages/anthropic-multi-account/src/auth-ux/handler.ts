@@ -7,6 +7,7 @@ import { showAuthMenu, showManageAccounts, showStrategySelect, printQuotaReport,
 import { createMinimalClient, getAccountLabel } from "../shared/utils";
 import { AccountStore } from "../accounts/store";
 import { loginWithOAuth } from "../oauth/anthropic-oauth";
+import { sanitizeError } from "../shared/error-utils";
 import { randomUUID } from "node:crypto";
 import { captureRateLimitRevision } from "opencode-multi-account-core";
 import type { ManagedAccount, OAuthCredentials, PluginClient, StoredAccount } from "../shared/types";
@@ -140,8 +141,14 @@ async function startOAuthFlow(): Promise<OAuthFlowResult> {
       _email: accountEmail,
       _account: completedAccount,
     };
-  } catch {
-    return makeFailedFlowResult("Failed to start OAuth flow");
+  } catch (error) {
+    // Fail loud (B-W7-56): the bare catch replaced the real OAuth failure
+    // with the generic message, so a probe-gate refusal or a token-endpoint
+    // outage looked identical to any other failure. The actual cause now
+    // rides on the failed flow result, sanitized of credential-shaped
+    // fragments (the flow result is operator-facing text, never a token).
+    const detail = sanitizeError(error instanceof Error ? error.message : String(error));
+    return makeFailedFlowResult(`Failed to start OAuth flow: ${detail}`);
   }
 }
 
