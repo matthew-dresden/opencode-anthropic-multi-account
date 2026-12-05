@@ -2,8 +2,8 @@ import { mkdir, access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CredentialUnavailableError } from "@kyoli-gam/core";
-import { refreshClaudeCodeAccountMetadata } from "../src/oauth";
+import { CredentialUnavailableError, MemoryAccountStore, StickyAccountPool } from "@kyoli-gam/core";
+import { refreshClaudeCodeAccountMetadata, refreshClaudeCodeOAuthToken } from "../src/oauth";
 import {
   detectClaudeCodeOAuthConfig,
   resetClaudeCodeOAuthConfigForTest,
@@ -18,13 +18,27 @@ import {
   refreshLiveFingerprintAsync,
   setFingerprintCaptureTestOverridesForTest,
 } from "../src/fingerprint-capture";
+import {
+  createClaudeCodeProvider,
+  getClaudeCodeTemplateMetadata,
+  loadClaudeCodeIdentity,
+  resetClaudeCodeIdentityForTest,
+  setClaudeCodeIdentityHomeForTest,
+} from "../src";
 
 const tempDirs: string[] = [];
 
 afterEach(async () => {
   setFingerprintCaptureTestOverridesForTest(null);
   delete process.env.KYOLI_CLAUDE_CODE_PATH;
+  delete process.env.KYOLI_CLAUDE_OAUTH_CLIENT_ID;
+  delete process.env.KYOLI_CLAUDE_OAUTH_AUTHORIZE_URL;
+  delete process.env.KYOLI_CLAUDE_OAUTH_TOKEN_URL;
+  delete process.env.KYOLI_CLAUDE_OAUTH_SCOPES;
+  delete process.env.KYOLI_CLAUDE_API_BASE_URL;
   resetClaudeCodeOAuthConfigForTest();
+  resetClaudeCodeIdentityForTest();
+  setClaudeCodeIdentityHomeForTest(null);
   _resetClaudeCodeModelCatalogForTest();
   await Promise.all(tempDirs.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
@@ -264,5 +278,268 @@ describe("B-W7-47: a live capture that drifted from the bundled identity fails l
     const template = await refreshLiveFingerprintAsync({ force: true, timeoutMs: 5_000 });
     expect(template?._source).toBe("live");
     await expect(access(join(dir, "fingerprint-cache.json"))).resolves.toBeUndefined();
+  });
+});
+
+describe("B-W7-94: a set-but-invalid oauth config env override fails typed - it is never silently dropped", () => {
+  it("an invalid client id override rejects typed naming the variable and the remediation", async () => {
+    process.env.KYOLI_CLAUDE_OAUTH_CLIENT_ID = "not-a-uuid";
+
+    const error = await detectClaudeCodeOAuthConfig().then(
+      () => undefined as Error | undefined,
+      (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error?.name).toBe("ClaudeCodeOAuthConfigOverrideError");
+    expect(error?.message).toContain("KYOLI_CLAUDE_OAUTH_CLIENT_ID");
+    expect(error?.message).toMatch(/invalid/i);
+    expect(error?.message).toMatch(/unset|fix/i);
+  });
+
+  it("an invalid authorize URL override rejects typed naming the variable", async () => {
+    process.env.KYOLI_CLAUDE_OAUTH_AUTHORIZE_URL = "not a url at all";
+
+    const error = await detectClaudeCodeOAuthConfig().then(
+      () => undefined as Error | undefined,
+      (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+    );
+
+    expect(error?.name).toBe("ClaudeCodeOAuthConfigOverrideError");
+    expect(error?.message).toContain("KYOLI_CLAUDE_OAUTH_AUTHORIZE_URL");
+  });
+
+  it("unset or valid overrides keep the detection posture unchanged", async () => {
+    const config = await detectClaudeCodeOAuthConfig();
+    // This machine may have a real claude binary (cached/detected source);
+    // the invariant is: no override applied, no failure, a usable config.
+    expect(["fallback", "cached", "detected"]).toContain(config.source);
+  });
+});
+
+describe("B-W7-99: a corrupt claude identity file fails typed - the device identity is never per-restart random", () => {
+  it("a corrupt ~/.claude.json rejects typed naming the path instead of yielding an empty identity", async () => {
+    const home = await makeTempDir("bw799-corrupt");
+    await writeFile(join(home, ".claude.json"), "{ this is not json", "utf-8");
+    setClaudeCodeIdentityHomeForTest(home);
+    resetClaudeCodeIdentityForTest();
+
+    let caught: Error | undefined;
+    try {
+      loadClaudeCodeIdentity();
+      caught = new Error("unexpectedly resolved an identity");
+    } catch (error) {
+      caught = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      resetClaudeCodeIdentityForTest();
+    }
+
+    expect(caught?.name).toBe("ClaudeCodeIdentityReadError");
+    expect(caught?.message).toContain(join(home, ".claude.json"));
+    expect(caught?.message).toMatch(/identity|parse|read/i);
+  });
+
+  it("a corrupt primary with a readable backup still resolves the backup identity", async () => {
+    const home = await makeTempDir("bw799-backup");
+    await writeFile(join(home, ".claude.json"), "{ corrupt", "utf-8");
+    const backupDir = join(home, ".claude", "backups");
+    await mkdir(backupDir, { recursive: true });
+    await writeFile(
+      join(backupDir, ".claude.json.backup.2"),
+      JSON.stringify({ userID: "user-bw799" }),
+      "utf-8",
+    );
+    setClaudeCodeIdentityHomeForTest(home);
+    resetClaudeCodeIdentityForTest();
+
+    const identity = loadClaudeCodeIdentity();
+    expect(identity.deviceId).toBe("user-bw799");
+  });
+
+  it("a home with no identity files at all stays benign (fresh machine, no corruption)", async () => {
+    const home = await makeTempDir("bw799-empty");
+    setClaudeCodeIdentityHomeForTest(home);
+    resetClaudeCodeIdentityForTest();
+
+    expect(loadClaudeCodeIdentity()).toEqual({});
+  });
+
+  it("a provider request with a corrupt identity file rejects typed instead of shipping a random device id", async () => {
+    const home = await makeTempDir("bw799-provider");
+    await writeFile(join(home, ".claude.json"), "{ corrupt", "utf-8");
+    setClaudeCodeIdentityHomeForTest(home);
+    resetClaudeCodeIdentityForTest();
+
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "claude-code",
+      kind: "oauth",
+      credentials: {
+        accessToken: "canary-bw799-access",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+        refreshToken: "canary-bw799-refresh",
+      },
+    });
+    const provider = createClaudeCodeProvider({
+      accounts: new StickyAccountPool(store),
+      baseUrl: "https://example.test",
+      allowLiveMessages: true,
+      usageRefresh: async () => ({ cachedUsageAt: Date.now() }),
+      fetch: async () => new Response(JSON.stringify({ id: "msg_ok", type: "message" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    });
+
+    const request = {
+      request: new Request("http://127.0.0.1:2021/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "claude-code/claude-sonnet-4-5",
+          max_tokens: 64,
+          messages: [{ role: "user", content: "canary bw799" }],
+        }),
+      }),
+      route: "/v1/messages",
+      sessionKey: "session-bw799",
+      body: {
+        model: "claude-code/claude-sonnet-4-5",
+        max_tokens: 64,
+        messages: [{ role: "user", content: "canary bw799" }],
+      },
+      model: "claude-code/claude-sonnet-4-5",
+    };
+    const outcome = await provider.handleRequest(request).then(
+      (response) => `resolved with status ${response.status}`,
+      (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+    );
+
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).name).toBe("ClaudeCodeIdentityReadError");
+  });
+});
+
+describe("B-W7-100: missing bundled fingerprint fields fail typed at load - no plausible-wrong client identity is fabricated", () => {
+  it("the real bundled fingerprint carries every identity-critical field (the happy load)", () => {
+    const metadata = getClaudeCodeTemplateMetadata();
+    expect(metadata.ccVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(metadata.agentIdentity?.length).toBeGreaterThan(0);
+    expect(metadata.systemPrompt?.length).toBeGreaterThan(0);
+    expect(metadata.anthropicBeta?.length).toBeGreaterThan(0);
+    expect(metadata.headerValues["user-agent"]?.length).toBeGreaterThan(0);
+    expect(metadata.headerValues["x-app"]?.length).toBeGreaterThan(0);
+    expect(metadata.headerValues["anthropic-version"]?.length).toBeGreaterThan(0);
+  });
+
+  it("a bundled fingerprint missing cc_version fails typed naming the missing fields", async () => {
+    const { resetModulesBundledFingerprint } = await import("./helpers/bundled-fingerprint-mock");
+    try {
+      const error = await resetModulesBundledFingerprint({ cc_version: undefined }, () =>
+        import("../src/fingerprint-template"),
+      ).then(
+        (module) => {
+          module.getClaudeCodeTemplateMetadata();
+          return undefined as Error | undefined;
+        },
+        (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+      );
+
+      expect(error?.name).toBe("ClaudeCodeBundledFingerprintError");
+      expect(error?.message).toContain("cc_version");
+    } finally {
+      resetModulesBundledFingerprint(null);
+    }
+  });
+
+  it("a bundled fingerprint missing the user-agent header fails typed naming the missing fields", async () => {
+    const { resetModulesBundledFingerprint } = await import("./helpers/bundled-fingerprint-mock");
+    try {
+      const error = await resetModulesBundledFingerprint(
+        { header_values: {} },
+        () => import("../src/fingerprint-template"),
+      ).then(
+        (module) => {
+          module.getClaudeCodeTemplateMetadata();
+          return undefined as Error | undefined;
+        },
+        (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+      );
+
+      expect(error?.name).toBe("ClaudeCodeBundledFingerprintError");
+      expect(error?.message).toContain("header_values[\"user-agent\"]");
+    } finally {
+      resetModulesBundledFingerprint(null);
+    }
+  });
+});
+
+describe("B-W7-101: a token-endpoint error body is typed - the invalid_grant reason is never lost", () => {
+  const oauthConfig = {
+    clientId: "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+    authorizeUrl: "https://claude.ai/oauth/authorize",
+    tokenUrl: "https://platform.claude.com/v1/oauth/token",
+    scopes: "user:profile",
+    baseApiUrl: "https://api.anthropic.com",
+    source: "fallback" as const,
+  };
+
+  it("a 400 with a JSON invalid_grant body fails typed carrying the oauth error code and description", async () => {
+    const error = await refreshClaudeCodeOAuthToken("canary-bw799-refresh-token", {
+      config: oauthConfig,
+      fetch: (async () =>
+        Response.json(
+          {
+            error: "invalid_grant",
+            error_description: "Refresh token is revoked",
+          },
+          { status: 400 },
+        )) as typeof fetch,
+    }).then(
+      () => undefined as Error | undefined,
+      (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+    );
+
+    expect(error?.name).toBe("ClaudeCodeTokenEndpointError");
+    expect(error?.message).toContain("400");
+    expect(error?.message).toContain("invalid_grant");
+    expect(error?.message).toContain("Refresh token is revoked");
+    expect((error as unknown as { status?: number })?.status).toBe(400);
+  });
+
+  it("a 502 with a non-JSON gateway body still fails typed naming the status and the body excerpt", async () => {
+    const error = await refreshClaudeCodeOAuthToken("canary-bw799-refresh-token", {
+      config: oauthConfig,
+      fetch: (async () =>
+        new Response("<html>bad gateway</html>", {
+          status: 502,
+          headers: { "content-type": "text/html" },
+        })) as typeof fetch,
+    }).then(
+      () => undefined as Error | undefined,
+      (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+    );
+
+    expect(error?.name).toBe("ClaudeCodeTokenEndpointError");
+    expect(error?.message).toContain("502");
+    expect(error?.message).toContain("bad gateway");
+  });
+
+  it("a 200 with a non-JSON body fails typed instead of degrading into a misleading missing-token error", async () => {
+    const error = await refreshClaudeCodeOAuthToken("canary-bw799-refresh-token", {
+      config: oauthConfig,
+      fetch: (async () =>
+        new Response("<html>not json</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        })) as typeof fetch,
+    }).then(
+      () => undefined as Error | undefined,
+      (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+    );
+
+    expect(error?.name).toBe("ClaudeCodeTokenEndpointError");
+    expect(error?.message).toMatch(/not json|non-JSON/i);
+    expect(error?.message).not.toContain("missing access_token");
   });
 });

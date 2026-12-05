@@ -46,6 +46,10 @@ export interface ClaudeCodeWireCapture {
   binaryPath?: string;
   capturedVersion?: string;
   request?: ClaudeCodeCapturedRequest;
+  /** B-W7-102/B-W7-104: set when no trustworthy capture was obtained - the
+   * typed reason (spawn exit code, stderr excerpt, capture-server rejection)
+   * rides on the capture instead of vanishing into the drift report. */
+  captureError?: string;
 }
 
 interface CapturedTemplate {
@@ -99,17 +103,26 @@ export async function checkClaudeCodeTemplateDrift(options: {
 
   const captured = capture.request ? extractCapturedTemplate(capture.request) : undefined;
   const capturedVersion = captured?.ccVersion ?? capture.capturedVersion;
+  const captureCheck = captured
+    ? {
+      name: "capture",
+      ok: true,
+      detail: "Captured local Claude Code request through loopback",
+    }
+    : {
+      name: "capture",
+      ok: false,
+      // B-W7-102/B-W7-104: the typed capture reason (spawn exit code, stderr,
+      // capture-server rejection) is never swallowed into a generic failure.
+      detail: `Failed to capture a Claude Code request through loopback${capture.captureError ? `: ${capture.captureError}` : ""}`,
+    };
   const checks: ClaudeCodeTemplateDriftCheck[] = [
     {
       name: "claude binary",
       ok: true,
       detail: capture.binaryPath,
     },
-    {
-      name: "capture",
-      ok: Boolean(captured),
-      detail: captured ? "Captured local Claude Code request through loopback" : "Failed to capture a Claude Code request through loopback",
-    },
+    captureCheck,
   ];
 
   if (captured) {
@@ -140,13 +153,14 @@ export async function captureClaudeCodeWireRequest(options: {
   const binaryPath = findClaudeCodeBinary();
   if (!binaryPath) return {};
 
-  const request = await captureClaudeCodeRequest(binaryPath, options.timeoutMs ?? 10_000);
+  const outcome = await captureClaudeCodeRequest(binaryPath, options.timeoutMs ?? 10_000);
   return {
     binaryPath,
-    capturedVersion: request
-      ? extractCCVersion(readTextBlock(readSystemBlocks(request.body)[0]), request.headers["user-agent"])
+    capturedVersion: outcome.request
+      ? extractCCVersion(readTextBlock(readSystemBlocks(outcome.request.body)[0]), outcome.request.headers["user-agent"])
       : probeClaudeVersion(binaryPath),
-    request,
+    request: outcome.request,
+    captureError: outcome.captureError,
   };
 }
 
@@ -169,8 +183,11 @@ function readBundledTemplate(): CapturedTemplate {
 async function captureClaudeCodeRequest(
   binaryPath: string,
   timeoutMs: number,
-): Promise<ClaudeCodeCapturedRequest | undefined> {
+): Promise<{ request?: ClaudeCodeCapturedRequest; captureError?: string }> {
   let capturedRequest: ClaudeCodeCapturedRequest | undefined;
+  // B-W7-102: the capture server records why it rejected a presented request
+  // instead of 500-ing silently - the reason rides on the capture outcome.
+  const captureFailure: { serverError: Error | null } = { serverError: null };
   const captureNonce = createClaudeCodeCaptureNonce();
   const server = createServer(async (request, response) => {
     if (!isClaudeCodeCaptureRequest(request, captureNonce)) {
@@ -193,7 +210,8 @@ async function captureClaudeCodeRequest(
         "anthropic-ratelimit-unified-status": "accepted",
       });
       response.end(createSseResponseBody());
-    } catch {
+    } catch (cause) {
+      captureFailure.serverError = cause instanceof Error ? cause : new Error(String(cause));
       response.writeHead(500, { "content-type": "application/json" });
       response.end('{"error":"capture_failed"}');
     }
@@ -206,14 +224,31 @@ async function captureClaudeCodeRequest(
       `http://${LOOPBACK_HOST}:${port}/${captureNonce}`,
       timeoutMs,
     );
-    return capturedRequest;
-  } catch {
-    return undefined;
+  } catch (cause) {
+    // B-W7-104: the spawn failure (exit code, signal, stderr excerpt) is
+    // typed by runClaudeCapture and reported as the capture reason - the
+    // child's crash is never treated as a trustworthy (or absent) capture.
+    return {
+      captureError: cause instanceof Error
+        ? cause.message
+        : `the drift-check claude spawn failed: ${String(cause)}`,
+    };
   } finally {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
   }
+
+  if (!capturedRequest) {
+    const serverFailure: Error | null = captureFailure.serverError;
+    const serverReason = serverFailure
+      ? `; the capture server rejected the presented request: ${serverFailure.message}`
+      : "";
+    return {
+      captureError: `the spawned claude exited cleanly without reaching the capture server${serverReason}`,
+    };
+  }
+  return { request: capturedRequest };
 }
 
 function listen(server: ReturnType<typeof createServer>): Promise<number> {
@@ -254,12 +289,23 @@ async function runClaudeCapture(
     );
 
     await new Promise<void>((resolve, reject) => {
+      // B-W7-104: the drift-check spawn used to ignore both the exit
+      // code and the child's stderr ("ignore" stdio, unconditional resolve) -
+      // a crashed claude was reported as a successful capture. stderr is now
+      // piped, the close event's exit code/signal are read, and a failing
+      // child rejects with the code and an excerpt.
       const child = spawn(invocation.command, invocation.args, {
         cwd: dirname(settingsPath),
         env: createClaudeCaptureEnv(baseUrl),
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "pipe"],
         windowsHide: true,
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      });
+
+      let stderrText = "";
+      child.stderr?.on("data", (chunk: Buffer | string) => {
+        stderrText = `${stderrText}${chunk.toString("utf8")}`;
+        if (stderrText.length > 4000) stderrText = stderrText.slice(-4000);
       });
 
       const timeout = setTimeout(() => {
@@ -271,8 +317,16 @@ async function runClaudeCapture(
         clearTimeout(timeout);
         reject(error);
       });
-      child.once("close", () => {
+      child.once("close", (code, signal) => {
         clearTimeout(timeout);
+        if (code !== 0 || signal) {
+          const excerpt = stderrText.trim().replace(/\s+/g, " ").slice(-400);
+          reject(new Error(
+            `the drift-check capture failed: the spawned claude exited ${signal ? `on signal ${signal}` : `with exit code ${code}`}`
+              + (excerpt ? `; stderr: ${excerpt}` : "; the spawned claude produced no stderr"),
+          ));
+          return;
+        }
         resolve();
       });
     });

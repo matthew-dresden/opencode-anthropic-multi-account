@@ -13,7 +13,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import bundledTemplateJson from "./fingerprint-data";
-import { detectCliVersion } from "./cli-version";
+import {
+  cliVersionProbeFailure,
+  detectCliVersion,
+} from "./cli-version";
 import { findClaudeCodeBinary } from "./oauth-config";
 import { scrubTemplate } from "./scrub-template";
 import { getConfigDir } from "opencode-multi-account-core";
@@ -83,6 +86,10 @@ export interface TemplateData {
   header_order?: string[];
   header_values?: Record<string, string>;
   body_field_order?: string[];
+  /** B-W7-103: set only when the capture succeeded but the cache-control
+   * evidence file could not be written - the typed reason rides on the
+   * result instead of discarding the extraction. Stripped before caching. */
+  evidenceWriteError?: string;
 }
 
 export interface CapturedRequest {
@@ -96,6 +103,10 @@ export interface DriftResult {
   cachedVersion: string | null;
   installedVersion: string | null;
   message: string;
+  /** B-W7-97: set (true) only when the installed-version probe failed - the
+   * drift verdict is then UNKNOWN, not verified-current. Absent on all other
+   * paths so existing result shapes stay stable. */
+  probeFailed?: true;
 }
 
 export interface CompatResult {
@@ -116,6 +127,7 @@ interface FingerprintCaptureTestOverrides {
     model?: string;
   }) => Promise<void>;
   detectCliVersion?: () => string;
+  chmodCachePath?: (path: string, mode: number) => void;
 }
 
 const bundledTemplate = bundledTemplateJson as TemplateData;
@@ -274,7 +286,18 @@ function quarantineCache(cachePath: string, suffix: string): void {
   try {
     const quarantinedPath = `${cachePath}${suffix}-${now()}-${process.pid}`;
     renameSync(cachePath, quarantinedPath);
-  } catch {
+  } catch (cause) {
+    // B-W7-95: a failed quarantine used to be swallowed, leaving the corrupt
+    // cache in place so every subsequent read re-failed silently forever.
+    // The failure is now typed, naming the cache path, the cause class, and
+    // the remediation (free the directory or remove the file by hand).
+    const causeClass = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
+      ? ` (${(cause as NodeJS.ErrnoException).code})`
+      : "";
+    throw new FingerprintCacheQuarantineError(
+      `the claude fingerprint cache is corrupt and could not be quarantined: moving ${cachePath} aside failed${causeClass} - the corrupt file would re-fail every read; free the cache directory or remove the file to let a fresh capture repopulate it`,
+      { path: cachePath, cause },
+    );
   }
 }
 
@@ -282,14 +305,35 @@ function quarantineCorruptCache(cachePath: string): void {
   quarantineCache(cachePath, CORRUPT_SUFFIX);
 }
 
+export class FingerprintCacheQuarantineError extends Error {
+  readonly path: string;
+
+  constructor(message: string, options: { path: string; cause?: unknown }) {
+    super(message);
+    this.name = "FingerprintCacheQuarantineError";
+    this.path = options.path;
+    if (options.cause !== undefined) this.cause = options.cause;
+  }
+}
+
+function hardenCachePermissions(cachePath: string): void {
+  return (fingerprintCaptureTestOverrides.chmodCachePath ?? chmodSync)(cachePath, 0o600);
+}
+
 function readLiveCacheSync(sourceOverride: TemplateSource = "cached"): TemplateData | null {
   const cachePath = getCachePath();
 
   if (process.platform !== "win32") {
     try {
-      chmodSync(cachePath, 0o600);
-    } catch {
-      return null;
+      hardenCachePermissions(cachePath);
+    } catch (cause) {
+      // B-W7-96: only a missing cache file is a benign reason to skip the
+      // read. Any other chmod failure used to abandon the read entirely,
+      // discarding a valid fresh fingerprint; the read now proceeds and its
+      // own failure handling (quarantine, typed) applies.
+      if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+        return null;
+      }
     }
   }
 
@@ -347,7 +391,11 @@ async function atomicWriteJson(targetPath: string, payload: unknown): Promise<vo
 }
 
 async function writeLiveCache(template: TemplateData): Promise<void> {
-  await atomicWriteJson(getCachePath(), cloneTemplate(template, "live"));
+  const clone = cloneTemplate(template, "live");
+  // B-W7-103 hygiene: the evidence-write signal is a ride-on-result field for
+  // the immediate caller; it never persists into the cache file.
+  delete clone.evidenceWriteError;
+  await atomicWriteJson(getCachePath(), clone);
 }
 
 function toText(value: unknown): string | null {
@@ -490,10 +538,10 @@ async function runClaudeCapture(params: {
   baseUrl: string;
   timeoutMs: number;
   model?: string;
-}): Promise<void> {
+}): Promise<{ stderr: string }> {
   if (fingerprintCaptureTestOverrides.runClaudeCapture) {
     await fingerprintCaptureTestOverrides.runClaudeCapture(params);
-    return;
+    return { stderr: "" };
   }
 
   const isNodeScript = /\.(?:cjs|mjs|js)$/.test(params.binaryPath);
@@ -510,7 +558,7 @@ async function runClaudeCapture(params: {
   // Anthropic API path: in Bedrock/Vertex/Foundry/gateway mode it is ignored,
   // so an inherited CLAUDE_CODE_USE_BEDROCK=1 (etc.) sends this throwaway
   // "hi" to the real backend and bills the user for every capture.
-  await withClaudeCaptureSettings(params.baseUrl, async (settingsPath) => {
+  return await withClaudeCaptureSettings(params.baseUrl, async (settingsPath) => {
     const invocation = createClaudeCaptureSpawn(
       params.binaryPath,
       command,
@@ -523,11 +571,13 @@ async function runClaudeCapture(params: {
       ],
     );
 
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<{ stderr: string }>((resolve, reject) => {
       // Fail typed (B-W7-08): stderr is captured and the close event's exit
       // code/signal are read - a failing spawned claude rejects with the
       // code and an excerpt instead of resolving like a success and leaving
-      // the stale bundled fingerprint silently in force.
+      // the stale bundled fingerprint silently in force. The clean-exit
+      // resolution carries the collected stderr (B-W7-102) so a clean exit
+      // that never reached the capture server can name what the child said.
       const child = spawn(invocation.command, invocation.args, {
         cwd: dirname(settingsPath),
         env: createClaudeCaptureEnv(params.baseUrl),
@@ -567,7 +617,7 @@ async function runClaudeCapture(params: {
           );
           return;
         }
-        resolve();
+        resolve({ stderr: stderrText });
       });
     });
   });
@@ -581,9 +631,20 @@ function findClaudeBinary(): string | null {
   return findClaudeCodeBinary() ?? null;
 }
 
+function describeInstalledVersionProbeFailure(): string {
+  return cliVersionProbeFailure()?.message ?? "the installed Claude Code version probe failed";
+}
+
 function probeInstalledCCVersion(): string | null {
   try {
-    return fingerprintCaptureTestOverrides.detectCliVersion?.() ?? detectCliVersion();
+    const version = fingerprintCaptureTestOverrides.detectCliVersion?.() ?? detectCliVersion();
+    // B-W7-93/B-W7-97: a recorded probe failure means the bundled fallback
+    // label is NOT a reading of the installed CLI. Report unknown instead of
+    // comparing drift against the fabricated bundled version.
+    if (cliVersionProbeFailure()) {
+      return null;
+    }
+    return version;
   } catch {
     return null;
   }
@@ -660,6 +721,7 @@ export async function captureLiveTemplateAsync(
   }
 
   let capturedRequest: CapturedRequest | null = null;
+  const captureFailure: { serverError: Error | null } = { serverError: null };
   const captureNonce = createClaudeCodeCaptureNonce();
   const responseBody = createSseResponseBody();
   const server = createServer(async (req, res) => {
@@ -684,7 +746,11 @@ export async function captureLiveTemplateAsync(
         "anthropic-ratelimit-unified-status": "accepted",
       });
       res.end(responseBody);
-    } catch {
+    } catch (cause) {
+      // B-W7-102: the 500 used to discard the reason entirely, leaving the
+      // capture failure unrecoverable. The server-side reason is recorded so
+      // the typed capture failure can carry it.
+      captureFailure.serverError = cause instanceof Error ? cause : new Error(String(cause));
       res.writeHead(500, { "content-type": "application/json" });
       res.end('{"error":"capture_failed"}');
     }
@@ -705,7 +771,7 @@ export async function captureLiveTemplateAsync(
     });
 
     const baseUrl = `http://${LOOPBACK_HOST}:${address.port}/${captureNonce}`;
-    await runClaudeCapture({
+    const captureRun = await runClaudeCapture({
       binaryPath,
       baseUrl,
       timeoutMs,
@@ -717,8 +783,16 @@ export async function captureLiveTemplateAsync(
       // Fail typed (B-W7-08): the spawned claude exited cleanly but never
       // presented the capture nonce - previously this returned null and the
       // stale bundled fingerprint silently stayed in force.
+      // B-W7-102: the reason is now recoverable - a capture-server rejection
+      // and the child's stderr excerpt ride on the typed failure.
+      const serverFailure: Error | null = captureFailure.serverError;
+      const serverReason = serverFailure
+        ? `; the capture server rejected the presented request: ${serverFailure.message}`
+        : "";
+      const stderrExcerpt = captureRun.stderr.trim().replace(/\s+/g, " ").slice(-400);
+      const stderrNote = stderrExcerpt ? `; the spawned claude's stderr: ${stderrExcerpt}` : "";
       throw new Error(
-        "the claude fingerprint capture failed: the spawned claude exited cleanly without reaching the capture server",
+        `the claude fingerprint capture failed: the spawned claude exited cleanly without reaching the capture server${serverReason}${stderrNote}`,
       );
     }
 
@@ -729,14 +803,26 @@ export async function captureLiveTemplateAsync(
       );
     }
     if (options.cacheControlEvidencePath) {
-      await writeFile(
-        options.cacheControlEvidencePath,
-        `${JSON.stringify({
-          cc_version: template.cc_version,
-          cache_controls: summarizeClaudeCodeCacheControls(captured.body),
-        }, null, 2)}\n`,
-        "utf8",
-      );
+      try {
+        await writeFile(
+          options.cacheControlEvidencePath,
+          `${JSON.stringify({
+            cc_version: template.cc_version,
+            cache_controls: summarizeClaudeCodeCacheControls(captured.body),
+          }, null, 2)}\n`,
+          "utf8",
+        );
+      } catch (cause) {
+        // B-W7-103: an evidence-write failure used to throw away the entire
+        // successful capture. The evidence file is auxiliary diagnostics - the
+        // typed reason now rides on the returned template instead of the
+        // extraction being discarded.
+        const causeClass = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
+          ? ` (${(cause as NodeJS.ErrnoException).code})`
+          : "";
+        template.evidenceWriteError =
+          `the claude fingerprint capture succeeded but the cache-control evidence file could not be written at ${options.cacheControlEvidencePath}${causeClass} - the captured template was preserved; re-run with a writable evidence path to regenerate the evidence file`;
+      }
     }
     return template;
   } finally {
@@ -841,11 +927,16 @@ export function detectDrift(template: TemplateData, installedOverride?: string |
   }
 
   if (!installedVersion) {
+    // B-W7-97: a failed probe leaves the drift verdict UNKNOWN. It must not
+    // be reported as a verified "drifted:false" - checkCCCompat reports the
+    // same situation as "unknown", and so does the drift result now, with
+    // the probe reason riding along.
     return {
       drifted: false,
       cachedVersion,
       installedVersion: null,
-      message: "probe failed",
+      message: `installed Claude Code version is unknown (${describeInstalledVersionProbeFailure()}) - the drift verdict is unverified, not confirmed current`,
+      probeFailed: true,
     };
   }
 
@@ -873,7 +964,7 @@ export function checkCCCompat(installedOverride?: string | null): CompatResult {
       status: "unknown",
       installedVersion: null,
       range: SUPPORTED_CC_RANGE,
-      message: "installed Claude Code version is unknown",
+      message: `installed Claude Code version is unknown (${describeInstalledVersionProbeFailure()})`,
     };
   }
 

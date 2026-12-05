@@ -58,7 +58,9 @@ export const CLAUDE_CODE_CONFIG_SCOPED_TOOL_NAMES: ReadonlySet<string> = new Set
 
 const templateMetadata = getClaudeCodeTemplateMetadata();
 const templateHeaders = templateMetadata.headerValues;
-const CLAUDE_CODE_VERSION = templateMetadata.ccVersion ?? "2.1.137";
+// B-W7-100: required bundled fingerprint fields validated in
+// fingerprint-template - no fabricated fallbacks here.
+const CLAUDE_CODE_VERSION = templateMetadata.ccVersion;
 const CCH_REMOVED_VERSION = "2.1.183";
 
 export const CLIENT_SYSTEM_PREFACE =
@@ -107,16 +109,16 @@ export interface ClaudeCodeUpstreamBodyOptions {
 
 export function loadClaudeCodeSharedRequestProfile(): ClaudeCodeSharedRequestProfile {
   return {
-    anthropicBeta: templateMetadata.anthropicBeta ?? templateHeaders["anthropic-beta"] ?? "oauth-2025-04-20",
-    anthropicVersion: templateHeaders["anthropic-version"] ?? "2023-06-01",
+    anthropicBeta: templateMetadata.anthropicBeta ?? templateHeaders["anthropic-beta"],
+    anthropicVersion: templateHeaders["anthropic-version"],
     apiV1BaseUrl: `${CLAUDE_CODE_API_BASE_URL}/v1`,
     baseUrl: CLAUDE_CODE_API_BASE_URL,
     ccVersion: CLAUDE_CODE_VERSION,
     headerOrder: templateMetadata.headerOrder ? [...templateMetadata.headerOrder] : undefined,
     headerValues: { ...templateHeaders },
     packageVersion: templateHeaders["x-stainless-package-version"] ?? STAINLESS_PACKAGE_VERSION,
-    userAgent: templateHeaders["user-agent"] ?? `claude-cli/${CLAUDE_CODE_VERSION} (external, sdk-cli)`,
-    xApp: templateHeaders["x-app"] ?? "cli",
+    userAgent: templateHeaders["user-agent"],
+    xApp: templateHeaders["x-app"],
   };
 }
 
