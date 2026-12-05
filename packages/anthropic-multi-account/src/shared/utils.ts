@@ -9,6 +9,7 @@ export {
 import type { PluginClient } from "./types";
 import { ANTHROPIC_OAUTH_ADAPTER } from "./constants";
 import { getConfig } from "./config";
+import { deliverLogWithStderrFallback } from "./log-delivery";
 
 export async function showToast(
   client: PluginClient,
@@ -21,16 +22,15 @@ export async function showToast(
   } catch (error) {
     // B-W7-142: the toast DELIVERY failure is never invisible - the
     // quiet_mode gate above stays (pinned contract), but the failure
-    // itself is named on the app log channel.
+    // itself is named on the app log channel. The record's own delivery
+    // cannot vanish either (B-W7-124): a rejected sink re-emits the line
+    // to stderr.
     const failure = error instanceof Error ? error.message : String(error);
-    await client.app.log({
-      body: {
-        service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-        level: "error",
-        message: `Toast delivery failed (TUI may be unavailable): ${failure}`,
-        extra: { toastMessage: message, variant },
-      },
-    }).catch(() => {});
+    await deliverLogWithStderrFallback(client, {
+      level: "error",
+      message: `Toast delivery failed (TUI may be unavailable): ${failure}`,
+      extra: { toastMessage: message, variant },
+    });
   }
 }
 
@@ -40,7 +40,11 @@ export function debugLog(
   extra?: Record<string, unknown>,
 ): void {
   if (!getConfig().debug) return;
-  client.app.log({
-    body: { service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName, level: "debug", message, extra },
-  }).catch(() => {});
+  // B-W7-124: the delivery rejection now re-emits to stderr - the debug
+  // log cannot vanish.
+  void deliverLogWithStderrFallback(client, {
+    level: "debug",
+    message,
+    extra,
+  });
 }

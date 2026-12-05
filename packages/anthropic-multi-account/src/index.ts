@@ -36,6 +36,7 @@ import {
 } from "./request/upstream-request";
 import { syncBootstrapAuth } from "./oauth/bootstrap";
 import { sanitizeError } from "./shared/error-utils";
+import { deliverLogWithStderrFallback } from "./shared/log-delivery";
 import { getSessionId, startHeartbeat } from "./session-heartbeat";
 import type { ManagedAccount, PluginClient } from "./shared/types";
 import { ingestProviderModelsCapabilities, readProviderModels } from "./model/capabilities";
@@ -44,7 +45,22 @@ if (process.env.CLAUDE_MULTI_ACCOUNT_TRACE_PLUGIN === "1") {
   console.error("[anthropic-multi-account] module loaded");
 }
 
-function extractFirstUserText(input: Record<string, unknown>): string {
+// B-W7-120 (the 143 bar): the byte-length probe stringifies the hostile
+// input defensively - if the probe itself fails on the same input, the
+// length degrades to "unknown" in the emitted message; nothing of the
+// payload is ever read or named.
+function firstUserTextInputByteLength(input: Record<string, unknown>): number | "unknown" {
+  try {
+    return Buffer.byteLength(JSON.stringify(input) ?? "", "utf-8");
+  } catch {
+    return "unknown";
+  }
+}
+
+function extractFirstUserText(
+  input: Record<string, unknown>,
+  onParseFailure?: (error: unknown, inputByteLength: number | "unknown") => void,
+): string {
   try {
     const raw = input as { messages?: unknown; request?: { messages?: unknown } };
     const messages = (raw.messages ?? raw.request?.messages) as
@@ -59,7 +75,12 @@ function extractFirstUserText(input: Record<string, unknown>): string {
         }
       }
     }
-  } catch {}
+  } catch (error) {
+    // B-W7-120: a parse failure used to collapse into "" with zero trace.
+    // The empty-string fallback stays the non-fatal contract (pinned);
+    // the silence does not - the failure surfaces through the callback.
+    onParseFailure?.(error, firstUserTextInputByteLength(input));
+  }
   return "";
 }
 
@@ -121,13 +142,12 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
     const failureSummary = claudeIdentityReadFailures
       .map((failure) => `${failure.path} (${failure.cause})`)
       .join("; ");
-    void client.app.log({
-      body: {
-        service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-        level: "error",
-        message: `Claude identity files could not be read; the session heartbeat stays disabled and identity continuity degrades until they are readable: ${failureSummary}`,
-      },
-    }).catch(() => {});
+    // B-W7-124: the delivery rejection now re-emits to stderr - the
+    // identity-read-failure log cannot vanish.
+    void deliverLogWithStderrFallback(client, {
+      level: "error",
+      message: `Claude identity files could not be read; the session heartbeat stays disabled and identity continuity degrades until they are readable: ${failureSummary}`,
+    });
   }
   const claudeCodeVersion = template.cc_version ?? requestProfile.cliVersion;
   const upstreamAgentIdentity = template.agent_identity;
@@ -180,32 +200,30 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
 
   const startupDrift = claudeCodeIntegration.detectDrift(template);
   if (startupDrift.drifted) {
-    client.app.log({
-      body: {
-        service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-        level: "warn",
-        message: startupDrift.message,
-        extra: {
-          cachedVersion: startupDrift.cachedVersion,
-          installedVersion: startupDrift.installedVersion,
-        },
+    // B-W7-124: the delivery rejection now re-emits to stderr - the
+    // startup-drift log cannot vanish.
+    void deliverLogWithStderrFallback(client, {
+      level: "warn",
+      message: startupDrift.message,
+      extra: {
+        cachedVersion: startupDrift.cachedVersion,
+        installedVersion: startupDrift.installedVersion,
       },
-    }).catch(() => {});
+    });
   }
 
   const compat = claudeCodeIntegration.checkCompat();
   if (compat.status !== "ok" && compat.status !== "unknown") {
-    client.app.log({
-      body: {
-        service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-        level: "warn",
-        message: compat.message,
-        extra: {
-          installedVersion: compat.installedVersion,
-          range: compat.range,
-        },
+    // B-W7-124: the delivery rejection now re-emits to stderr - the
+    // compat-check log cannot vanish.
+    void deliverLogWithStderrFallback(client, {
+      level: "warn",
+      message: compat.message,
+      extra: {
+        installedVersion: compat.installedVersion,
+        range: compat.range,
       },
-    }).catch(() => {});
+    });
   }
 
   void claudeCodeIntegration.refreshLiveFingerprint({ silent: true })
@@ -215,17 +233,16 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
         return;
       }
 
-      return client.app.log({
-        body: {
-          service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-          level: "warn",
-          message: refreshedDrift.message,
-          extra: {
-            cachedVersion: refreshedDrift.cachedVersion,
-            installedVersion: refreshedDrift.installedVersion,
-          },
+      // B-W7-124: the delivery rejection now re-emits to stderr - the
+      // refreshed-drift log cannot vanish.
+      return deliverLogWithStderrFallback(client, {
+        level: "warn",
+        message: refreshedDrift.message,
+        extra: {
+          cachedVersion: refreshedDrift.cachedVersion,
+          installedVersion: refreshedDrift.installedVersion,
         },
-      }).catch(() => {});
+      });
     })
     .catch((error) => {
       // Fail loud (B-W7-57): a failed live fingerprint refresh used to be a
@@ -233,16 +250,15 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
       // in force with no signal anywhere. The failure surfaces at error
       // level naming the consequence; the stale template stays in force
       // (that remains the non-fatal contract).
-      client.app.log({
-        body: {
-          service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-          level: "error",
-          message: "live fingerprint refresh failed; the stale bundled fingerprint template remains in force",
-          extra: {
-            error: sanitizeError(error),
-          },
+      // B-W7-124: the delivery rejection now re-emits to stderr - the
+      // fingerprint-refresh-failure log cannot vanish.
+      void deliverLogWithStderrFallback(client, {
+        level: "error",
+        message: "live fingerprint refresh failed; the stale bundled fingerprint template remains in force",
+        extra: {
+          error: sanitizeError(error),
         },
-      }).catch(() => {});
+      });
     });
 
   const store = new AccountStore();
@@ -257,17 +273,16 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
       // accounts and no signal anywhere. The failure is surfaced at error
       // level naming the phase; the plugin still proceeds (returning false
       // stays the non-fatal contract).
-      client.app.log({
-        body: {
-          service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-          level: "error",
-          message: `bootstrap auth sync failed (${phase}); the plugin proceeds without synced accounts`,
-          extra: {
-            phase,
-            error: sanitizeError(error),
-          },
+      // B-W7-124: the delivery rejection now re-emits to stderr - the
+      // bootstrap-sync-failure log cannot vanish.
+      void deliverLogWithStderrFallback(client, {
+        level: "error",
+        message: `bootstrap auth sync failed (${phase}); the plugin proceeds without synced accounts`,
+        extra: {
+          phase,
+          error: sanitizeError(error),
         },
-      }).catch(() => {});
+      });
       return false;
     }
   };
@@ -447,7 +462,21 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
       input: Record<string, unknown>,
       output: { system?: string[] },
     ): Promise<void> => {
-      const billingHeader = composeBillingSystemEntry(extractFirstUserText(input), claudeCodeVersion);
+      const billingHeader = composeBillingSystemEntry(
+        extractFirstUserText(input, (error, inputByteLength) => {
+          // Fail loud (B-W7-120): a first-user-text parse failure used to
+          // return "" with zero trace. The empty fallback stays the
+          // non-fatal contract (pinned); the failure surfaces as a typed
+          // warn. Regulated bar (the 143 lesson): V8 error messages embed
+          // fragments of the payload (user prompts) - only the error NAME
+          // and the input byte-length are named, never error.message.
+          void deliverLogWithStderrFallback(client, {
+            level: "warn",
+            message: `first-user-text extraction failed: the transform input (${inputByteLength} bytes) could not be read (${error instanceof Error ? error.name : "unknown"})`,
+          });
+        }),
+        claudeCodeVersion,
+      );
       prependMissingSystemEntries(output, [
         billingHeader,
         upstreamAgentIdentity,
