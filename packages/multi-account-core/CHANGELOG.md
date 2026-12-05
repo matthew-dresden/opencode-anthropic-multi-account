@@ -1,5 +1,13 @@
 # opencode-multi-account-core
 
+## 0.3.46
+
+### Patch Changes
+
+- [`83ce963`](https://github.com/other-yuka/kyoli-gam/commit/83ce963fd4072471a7672453c32752bf6a639636) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: a usage-API outage degrades loudly, its reason never discarded (B-W7-32 closed)
+  
+  When the usage API was unreachable or returned an error, the rate-limit plane silently fell into its degraded routing posture (continuing on cached usage) and discarded the failure reason, so the outage was invisible and could persist with no indication. The outage now always lands on the error channel naming the account, the consequence (routing falls back to cached usage, which may be stale), and the cause, for both a thrown fetch error and a non-ok usage result.
+
 ## 0.3.45
 
 ### Patch Changes
