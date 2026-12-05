@@ -1,9 +1,16 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": ["scripts/**/*"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
+    },
+    "opencode-anthropic-multi-account#build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/providers/claude-code/src/**/*"
+      ]
     },
     "typecheck": {
       "dependsOn": ["^typecheck"]
@@ -59,6 +66,8 @@
         "$TURBO_ROOT$/packages/core/src/**/*"
       ]
     },
-    "test": {}
+    "test": {
+      "dependsOn": ["^build"]
+    }
   }
 }
