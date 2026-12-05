@@ -1,13 +1,19 @@
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { chmod, mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  CliConfigError,
   defaultConfigPath,
   initCliConfig,
   loadCliConfig,
   resolveConfigPath,
 } from "../src/config";
+
+const cliPath = fileURLToPath(new URL("../src/index.ts", import.meta.url));
+const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+const tsxLoaderPath = fileURLToPath(import.meta.resolve("tsx"));
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 
@@ -122,6 +128,101 @@ describe("loadCliConfig", () => {
     expect(config.logLevel).toBe("info");
   });
 
+  it("fails typed when the config file contains malformed JSON", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-malformed.json");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "{ definitely not json");
+
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toBeInstanceOf(
+      CliConfigError,
+    );
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toThrow(
+      new RegExp(`${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*kyoli config init --force`),
+    );
+  });
+
+  it("keeps the cli config parse failure position-only - a parser message embeds a window of the file content", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-credential-corrupt.json");
+    await mkdir(dirname(path), { recursive: true });
+    // Corruption sits next to a credential-shaped value: the raw V8 parse
+    // message embeds the surrounding content window, so the thrown error
+    // must never quote it (adminToken is a credential-capable field).
+    await writeFile(path, '{"adminToken": "canary-1a2b3c4d", "lanes": ##}');
+
+    const error = await loadCliConfig(["kyoli", "serve", "--config", path], {}).then(
+      () => {
+        throw new Error("the corrupt config must fail typed");
+      },
+      (loaded: unknown) => loaded,
+    );
+
+    expect(error).toBeInstanceOf(CliConfigError);
+    const message = (error as Error).message;
+    expect(message).toContain(path);
+    expect(message).toContain("kyoli config init --force");
+    expect(message).not.toContain("canary-1a2b3c4d");
+    expect(message).not.toContain("1a2b3c4d");
+    expect(message).not.toContain("adminToken");
+    expect(message).not.toContain("##");
+    expect(message).not.toContain('"lanes"');
+    expect(message).not.toContain("Unexpected token");
+    expect(message).not.toContain("is not valid JSON");
+    expect(message).toMatch(/JSON parse failed at position/);
+  });
+
+  it("carries the parse-failure position when the parser message exposes one", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-credential-truncated.json");
+    await mkdir(dirname(path), { recursive: true });
+    // A dropped quote inside the token value: V8's message for this class
+    // carries the failure offset, so the sanitized reason keeps the number.
+    await writeFile(path, '{"adminToken": "canary-1a2b3c4d, "lanes": 1}');
+
+    const error = await loadCliConfig(["kyoli", "serve", "--config", path], {}).then(
+      () => {
+        throw new Error("the corrupt config must fail typed");
+      },
+      (loaded: unknown) => loaded,
+    );
+
+    expect(error).toBeInstanceOf(CliConfigError);
+    const message = (error as Error).message;
+    expect(message).toContain(path);
+    expect(message).toContain("kyoli config init --force");
+    expect(message).not.toContain("canary-1a2b3c4d");
+    expect(message).not.toContain("1a2b3c4d");
+    expect(message).not.toContain("adminToken");
+    expect(message).toMatch(/JSON parse failed at position \d+/);
+  });
+
+  it("fails typed when the config file is not a JSON object", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-array.json");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "[]");
+
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toBeInstanceOf(
+      CliConfigError,
+    );
+    await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toThrow(/JSON object/);
+  });
+
+  it("fails typed when the config file is unreadable", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-unreadable.json");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ port: 3030 }));
+    await chmod(path, 0o000);
+
+    try {
+      await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toBeInstanceOf(
+        CliConfigError,
+      );
+      await expect(loadCliConfig(["kyoli", "serve", "--config", path], {})).rejects.toThrow(
+        new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      );
+    } finally {
+      await chmod(path, 0o644);
+    }
+  });
+
   it("initializes config without overwriting unless forced", async () => {
     const path = join(testDir, "tmp", "kyoli-config-init.json");
     await unlink(path).catch(() => undefined);
@@ -134,5 +235,22 @@ describe("loadCliConfig", () => {
     expect(config.host).toBe("127.0.0.1");
     expect(config.port).toBe(2021);
     expect(config.softQuotaThresholdPercent).toBe(95);
+  });
+
+  it("repairs a corrupt config file through the advertised remediation (kyoli config init --force)", async () => {
+    const path = join(testDir, "tmp", "kyoli-config-repair.json");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "{ corrupt");
+
+    const result = spawnSync(
+      process.execPath,
+      ["--conditions=source", "--import", tsxLoaderPath, cliPath, "config", "init", "--force", "--config", path],
+      { cwd: repoRoot, encoding: "utf8", timeout: 30_000 },
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    const config = await loadCliConfig(["kyoli", "serve", "--config", path], {});
+    expect(config.port).toBe(2021);
   });
 });

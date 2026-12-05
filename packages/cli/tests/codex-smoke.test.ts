@@ -7,6 +7,7 @@ import {
   runCodexE2EDoctor,
   runCodexFileSmokeDoctor,
   runCodexLoadDoctor,
+  runCodexSdkDoctor,
   runCodexSmokeDoctor,
   selectDefaultCodexModel,
 } from "../src/codex-smoke";
@@ -552,5 +553,28 @@ describe("runCodexSmokeDoctor", () => {
     expect(report.checks.find((check) => check.name === "account distribution")?.detail).toContain(
       "selection_strategy=round-robin",
     );
+  });
+
+  it("fails loud when doctor codex --sdk runs without the openai sdk installed", async () => {
+    const store = new MemoryAccountStore();
+    await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: {
+        accessToken: "sdk-less-access",
+        refreshToken: "sdk-less-refresh",
+        expiresAt: Date.now() + 60 * 60 * 1000,
+      },
+    });
+
+    const report = await runCodexSdkDoctor(store, {
+      host: "127.0.0.1",
+      port: 2021,
+      accountSelectionStrategy: "round-robin",
+    }, {});
+
+    const sdkCheck = report.checks.find((check) => check.name === "openai sdk installed");
+    expect(sdkCheck).toMatchObject({ status: "fail" });
+    expect(report.summary.fail).toBeGreaterThan(0);
   });
 });
