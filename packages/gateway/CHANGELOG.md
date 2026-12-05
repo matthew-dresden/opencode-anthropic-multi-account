@@ -1,5 +1,16 @@
 # @kyoli-gam/gateway
 
+## 0.0.129
+
+### Patch Changes
+
+- [`83432b3`](https://github.com/other-yuka/kyoli-gam/commit/83432b3ffcfd7442582ddfb10ec8fe1fe9a85194) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: the remaining five silent-failure mediums surface typed and loud (B-W7-81 partial/82/83/105/106)
+  
+  A transport failure (a non-ok response carrying no failure signal) fell through every failure-ledger branch unrecorded - it now records a transport classification; an explicitly-set invalid KYOLI_PORT silently started the gateway on the default port - it now fails typed naming the value; the model-catalog's fallback swap on a zero-model upstream was silent - it now announces the fallback on the error channel; the dashboard rendered a malformed success (200 without the expected payloads) as an empty dashboard indistinguishable from no accounts - it now names the missing payloads in the error banner; the codex OAuth callback server threw unhandled rejections on malformed request URLs, hanging the browser - the callback now answers a typed 400.
+- Updated dependencies [[`83432b3`](https://github.com/other-yuka/kyoli-gam/commit/83432b3ffcfd7442582ddfb10ec8fe1fe9a85194)]:
+  - @kyoli-gam/core@0.0.128
+  - @kyoli-gam/provider-codex-chatgpt@0.0.128
+
 ## 0.0.128
 
 ### Patch Changes
