@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getJsonErrorPosition } from "./json-parse-error";
 
 export interface ClaudeCodeIdentity {
   accountUuid?: string;
@@ -121,6 +122,23 @@ type IdentityFileOutcome =
   | { identity: ClaudeCodeIdentity }
   | { message: string };
 
+function describeCause(error: unknown): string {
+  // The raw parse error is never interpolated: V8's message embeds a window
+  // of the file content verbatim (the Unexpected-token error class quotes
+  // the surrounding snippet), and ~/.claude.json carries credential
+  // material (the anthropic-multi-account identity.ts B-W7-55 exemplar,
+  // mirrored byte-consistently). The surface keeps the parse class and the
+  // tail-anchored position figure only; the errno branches keep their typed
+  // messages (path + errno class, no content).
+  if (error instanceof SyntaxError) {
+    const position = getJsonErrorPosition(error);
+    return position === "unknown"
+      ? "JSON parse failed (invalid JSON)"
+      : `JSON parse failed at position ${position}`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 function readIdentityFile(path: string): IdentityFileOutcome {
   try {
     const payload = JSON.parse(readFileSync(path, "utf-8")) as ClaudeIdentityFile;
@@ -135,8 +153,7 @@ function readIdentityFile(path: string): IdentityFileOutcome {
     if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
       return { identity: {} };
     }
-    const message = cause instanceof Error ? cause.message : String(cause);
-    return { message };
+    return { message: describeCause(cause) };
   }
 }
 

@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { CLAUDE_CODE_CACHED_USAGE_FORMAT } from "@kyoli-gam/core";
+import { getJsonErrorPosition } from "./json-parse-error";
 import { detectClaudeCodeOAuthConfig } from "./oauth-config";
 import type { ClaudeCodeOAuthConfig } from "./oauth-config";
 
@@ -314,10 +315,11 @@ async function postTokenEndpoint(
 
     const bodyText = await response.text();
     let payload: TokenEndpointResponse | undefined;
+    let parseError: unknown;
     try {
       payload = JSON.parse(bodyText) as TokenEndpointResponse;
-    } catch {
-      payload = undefined;
+    } catch (error) {
+      parseError = error;
     }
 
     if (!response.ok) {
@@ -337,6 +339,9 @@ async function postTokenEndpoint(
           status: response.status,
           oauthError,
           oauthErrorDescription,
+          // B-W7-101 (security loop): the excerpt is allowed only on the
+          // error-status plane - the OAuth error document carries error
+          // descriptions, not tokens.
           bodyExcerpt: payload === undefined && bodyText.trim().length > 0
             ? bodyExcerpt(bodyText)
             : undefined,
@@ -345,9 +350,16 @@ async function postTokenEndpoint(
     }
 
     if (payload === undefined) {
+      // B-W7-101 (security loop): a 200 token response IS the token payload -
+      // a proxy-mangled body can carry credential material, so the body is
+      // never quoted here. The surface names the status, the "not valid
+      // JSON" cause class, and the tail-anchored parse position figure only
+      // (byte-consistent with the codex token-endpoint idiom for the same
+      // endpoint class).
+      const position = getJsonErrorPosition(parseError);
       throw new ClaudeCodeTokenEndpointError(
-        `the Claude Code token endpoint responded ${response.status} but the body is not JSON: ${bodyExcerpt(bodyText)} - the token response could not be parsed`,
-        { status: response.status, bodyExcerpt: bodyExcerpt(bodyText) },
+        `the Claude Code token endpoint responded ${response.status} but the body is not valid JSON (${position === "unknown" ? "invalid JSON" : `parse failed at position ${position}`}) - the response body is never quoted on a credential-bearing endpoint; retry the token request`,
+        { status: response.status },
       );
     }
 

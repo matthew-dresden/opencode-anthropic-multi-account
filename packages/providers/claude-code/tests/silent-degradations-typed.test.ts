@@ -364,6 +364,41 @@ describe("B-W7-99: a corrupt claude identity file fails typed - the device ident
     expect(loadClaudeCodeIdentity()).toEqual({});
   });
 
+  it("a corrupt identity file's parse cause is class + position only - no content window rides onto the error", async () => {
+    const home = await makeTempDir("bw799-content-window");
+    // The canary sits adjacent to the corruption: V8's raw SyntaxError
+    // message embeds a window of the file content verbatim (the
+    // Unexpected-token error class quotes the surrounding snippet), and
+    // identity files carry credential material.
+    await writeFile(
+      join(home, ".claude.json"),
+      '{ "userID": canary-device-1a2b3c4d }',
+      "utf-8",
+    );
+    setClaudeCodeIdentityHomeForTest(home);
+    resetClaudeCodeIdentityForTest();
+
+    let caught: Error | undefined;
+    try {
+      loadClaudeCodeIdentity();
+      caught = new Error("unexpectedly resolved an identity");
+    } catch (error) {
+      caught = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      resetClaudeCodeIdentityForTest();
+    }
+
+    expect(caught?.name).toBe("ClaudeCodeIdentityReadError");
+    expect(caught?.message).not.toContain("canary-device-1a2b3c4d");
+    const failures = (caught as unknown as {
+      failures?: Array<{ path: string; message: string }>;
+    })?.failures;
+    expect(failures).toHaveLength(1);
+    expect(failures?.[0]?.message).not.toContain("canary-device-1a2b3c4d");
+    expect(failures?.[0]?.message).toMatch(/JSON parse failed/);
+    expect(failures?.[0]?.path).toBe(join(home, ".claude.json"));
+  });
+
   it("a provider request with a corrupt identity file rejects typed instead of shipping a random device id", async () => {
     const home = await makeTempDir("bw799-provider");
     await writeFile(join(home, ".claude.json"), "{ corrupt", "utf-8");
@@ -539,7 +574,53 @@ describe("B-W7-101: a token-endpoint error body is typed - the invalid_grant rea
     );
 
     expect(error?.name).toBe("ClaudeCodeTokenEndpointError");
-    expect(error?.message).toMatch(/not json|non-JSON/i);
+    expect(error?.message).toMatch(/not valid JSON/i);
     expect(error?.message).not.toContain("missing access_token");
+  });
+
+  it("a proxy-mangled 200 that embeds token values never quotes them - no content window on a credential-bearing response", async () => {
+    const error = await refreshClaudeCodeOAuthToken("canary-bw799-refresh-token", {
+      config: oauthConfig,
+      fetch: (async () =>
+        new Response(
+          '{"access_token": "canary-access-1a2b3c4d-value", "refresh_token": "canary-refresh-1a2b3c4d-value", "expires_in": 3600} trailing-proxy-garbage',
+          { status: 200, headers: { "content-type": "application/json" } },
+        )) as typeof fetch,
+    }).then(
+      () => undefined as Error | undefined,
+      (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+    );
+
+    expect(error?.name).toBe("ClaudeCodeTokenEndpointError");
+    // The canary token values are in the body; the surfaced error must not
+    // carry ANY of them, and no body excerpt field at all.
+    expect(error?.message).not.toContain("canary-access-1a2b3c4d-value");
+    expect(error?.message).not.toContain("canary-refresh-1a2b3c4d-value");
+    expect(error?.message).not.toContain("trailing-proxy-garbage");
+    expect((error as unknown as { bodyExcerpt?: string })?.bodyExcerpt).toBeUndefined();
+    // The dictated surface form: status + "the body is not valid JSON" + the
+    // tail-anchored parse position.
+    expect(error?.message).toContain("200");
+    expect(error?.message).toMatch(/not valid JSON/);
+    expect(error?.message).toMatch(/position \d+/);
+  });
+
+  it("an error-status non-JSON body keeps its excerpt (the error plane carries descriptions, not tokens)", async () => {
+    const error = await refreshClaudeCodeOAuthToken("canary-bw799-refresh-token", {
+      config: oauthConfig,
+      fetch: (async () =>
+        new Response("<html>bad gateway upstream</html>", {
+          status: 502,
+          headers: { "content-type": "text/html" },
+        })) as typeof fetch,
+    }).then(
+      () => undefined as Error | undefined,
+      (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught))),
+    );
+
+    expect(error?.name).toBe("ClaudeCodeTokenEndpointError");
+    expect(error?.message).toContain("502");
+    expect(error?.message).toContain("bad gateway upstream");
+    expect((error as unknown as { bodyExcerpt?: string })?.bodyExcerpt).toContain("bad gateway");
   });
 });
