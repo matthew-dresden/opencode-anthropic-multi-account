@@ -9,6 +9,7 @@ import {
   resetClaudeCodeOAuthConfigForTest,
 } from "../src/oauth-config";
 import {
+  FALLBACK_CLAUDE_CODE_BASE_MODELS,
   _resetClaudeCodeModelCatalogForTest,
   createClaudeCodeModelCatalog,
   type ClaudeCodeModelCatalogOptions,
@@ -204,6 +205,30 @@ describe("B-W7-46: the model-catalog outer catch preserves the inner result or f
     const catalog = createClaudeCodeModelCatalog(catalogOptions());
     const models = await catalog.listModels();
     expect(models.length).toBeGreaterThan(0);
+  });
+
+  it("a 5xx catalog response collapses to an empty live list and still lands the fallback catalog (the 5xx path is pinned)", async () => {
+    let fetchCalls = 0;
+    const catalog = createClaudeCodeModelCatalog(catalogOptions({
+      selectCredential: async () => ({ value: "canary-1a2b3c4d", accountId: "account-bw746" }),
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response("bad gateway", { status: 502 });
+      }) as typeof fetch,
+    }));
+
+    const models = await catalog.listModels();
+
+    // The 502 response body never becomes live data: the served list is
+    // the verified fallback catalog. The non-401/403 status is a preserved
+    // benign result, so it does not feed the credential-rotation retry
+    // loop - one fetch, one collapse, fallback swap fired.
+    expect(fetchCalls).toBe(1);
+    const upstreamIds = models.map((model) => model.upstreamId);
+    expect(upstreamIds.length).toBeGreaterThan(0);
+    for (const entry of FALLBACK_CLAUDE_CODE_BASE_MODELS) {
+      expect(upstreamIds).toContain(entry.id);
+    }
   });
 });
 

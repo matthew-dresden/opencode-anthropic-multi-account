@@ -183,17 +183,31 @@ describe("account status", () => {
   it("lists ready OAuth accounts by provider and least recent use", () => {
     const older = new Date(Date.now() - 120_000).toISOString();
     const newer = new Date(Date.now() - 60_000).toISOString();
+    // AccountKind is "oauth"-only through the typed create path, but the
+    // kind column in SQLite is read back unchecked (rowToAccount), so a
+    // legacy row can still carry "api-key" at runtime. The double cast is
+    // deliberate: this fixture simulates exactly that row, and the
+    // assertions below pin that such a row is never listed as ready.
+    const legacyApiKeyRow = {
+      ...account({ id: "api" }),
+      kind: "api-key",
+    } as unknown as AccountRecord;
 
     expect(
       listReadyAccounts([
         account({ id: "newer", lastUsedAt: newer }),
-        account({ id: "api", kind: "api-key" }),
+        legacyApiKeyRow,
         account({ id: "limited", rateLimitResetAt: new Date(Date.now() + 60_000).toISOString() }),
         account({ id: "auth-cooldown", authCooldownUntil: new Date(Date.now() + 60_000).toISOString() }),
         account({ id: "disabled", enabled: false }),
         account({ id: "older", lastUsedAt: older }),
       ]).map((row) => row.id),
     ).toEqual(["older", "newer"]);
+    // The behavioral pin: the api-key-shaped row is excluded from the
+    // ready list while an otherwise-identical oauth account is included.
+    expect(
+      listReadyAccounts([legacyApiKeyRow, account({ id: "api-oauth-twin" })]).map((row) => row.id),
+    ).toEqual(["api-oauth-twin"]);
   });
 
   it("lists blocked accounts with operator-facing reasons", () => {
