@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   initCoreConfig,
   loadConfig,
@@ -135,5 +135,57 @@ describe("B-W7-23: pool/chain config errors fail typed, never silently disable c
     await savePoolChainConfig({ pools: [], chains: [] });
     const config = await loadPoolChainConfig();
     expect(config.pools).toEqual([]);
+  });
+});
+
+// B-W7-72: the project-config probe swallowed every fs error, so a
+// non-ENOENT failure (EACCES, ENOTDIR, ...) silently switched the config
+// source from the project file to the global file - the plugin then ran
+// on a different pool/chain configuration with zero indication.
+describe("B-W7-72: a non-ENOENT project-config probe failure fails typed, never switches config source", () => {
+  beforeEach(async () => {
+    const env = await setupTestEnv();
+    cleanup = env.cleanup;
+    configPath = join(env.dir, CONFIG_FILENAME);
+    initCoreConfig(CONFIG_FILENAME);
+    resetConfigCache();
+  });
+
+  afterEach(async () => {
+    resetConfigCache();
+    vi.restoreAllMocks();
+    if (cleanup) {
+      await cleanup();
+      cleanup = undefined;
+    }
+  });
+
+  test("an EACCES probe failure on the project config rejects typed naming the path", async () => {
+    const accessSpy = vi.spyOn(fs, "access").mockRejectedValue(
+      Object.assign(new Error("permission denied"), { code: "EACCES" }),
+    );
+
+    let caught: unknown;
+    try {
+      await loadPoolChainConfig();
+    } catch (error) {
+      caught = error;
+    }
+    accessSpy.mockRestore();
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toMatch(/multiauth-pools\.json/);
+    expect((caught as Error).message).toMatch(/EACCES/);
+    expect((caught as Error).message).toMatch(/NOT silently switched/);
+  });
+
+  test("the guard: an ENOENT project config still falls through to the global file", async () => {
+    const accessSpy = vi.spyOn(fs, "access").mockRejectedValue(
+      Object.assign(new Error("no such file"), { code: "ENOENT" }),
+    );
+
+    const config = await loadPoolChainConfig();
+    accessSpy.mockRestore();
+    expect(config.pools).toEqual([]);
+    expect(config.chains).toEqual([]);
   });
 });

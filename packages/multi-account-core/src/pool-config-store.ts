@@ -25,10 +25,24 @@ function buildTempPath(targetPath: string): string {
 
 async function resolveConfigPath(): Promise<string> {
   const projectPath = join(process.cwd(), ".opencode", POOL_CONFIG_FILENAME);
+  let probeError: unknown;
   try {
     await fs.access(projectPath);
     return projectPath;
-  } catch {
+  } catch (error) {
+    probeError = error;
+  }
+  // Fail typed (B-W7-72): only a MISSING project config (ENOENT) falls
+  // through to the global file; every other probe failure (EACCES,
+  // ENOTDIR, ...) rejects - silently switching the config source ran the
+  // plugin on a different pool/chain configuration with zero indication.
+  const code = getErrorCode(probeError);
+  if (code !== "ENOENT") {
+    throw new Error(
+      `the project pool/chain config ${projectPath} could not be probed (${code ?? "unknown fs error"}); `
+        + "the config source is NOT silently switched to the global file; "
+        + "remediation=repair the project .opencode path's permissions or remove the blocker so the project config can be probed",
+    );
   }
   return getGlobalConfigPath();
 }
