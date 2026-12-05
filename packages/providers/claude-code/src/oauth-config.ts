@@ -44,6 +44,24 @@ const fallbackConfig: ClaudeCodeOAuthConfig = {
 
 let memoizedConfig: ClaudeCodeOAuthConfig | null = null;
 
+// Mirrors the anthropic-multi-account detector's test seam: the real
+// implementations run unless a test overrides them, so the failure paths are
+// exercised through the production code, not around it.
+interface ClaudeCodeBinaryDetectionOverrides {
+  existsSync?: (path: string) => boolean;
+  execFileSync?: typeof execFileSync;
+  pathEnv?: string;
+  platform?: () => NodeJS.Platform;
+}
+
+let binaryDetectionOverrides: ClaudeCodeBinaryDetectionOverrides = {};
+
+export function setClaudeCodeBinaryDetectionOverridesForTest(
+  overrides: ClaudeCodeBinaryDetectionOverrides | null,
+): void {
+  binaryDetectionOverrides = overrides ?? {};
+}
+
 export class ClaudeCodeOAuthConfigReadError extends Error {
   readonly path: string | undefined;
 
@@ -135,15 +153,17 @@ export function resetClaudeCodeOAuthConfigForTest(): void {
 }
 
 export function findClaudeCodeBinary(): string | undefined {
+  const existsSyncForProbe = binaryDetectionOverrides.existsSync ?? existsSync;
+  const currentPlatform = binaryDetectionOverrides.platform?.() ?? platform();
   const override = process.env.KYOLI_CLAUDE_CODE_PATH;
-  if (override && existsSync(override)) return override;
+  if (override && existsSyncForProbe(override)) return override;
 
-  const currentPlatform = platform();
   const delimiter = currentPlatform === "win32" ? ";" : ":";
   const binaryNames = currentPlatform === "win32"
     ? ["claude.exe", "claude.cmd", "claude"]
     : ["claude"];
-  const pathCandidates = (process.env.PATH ?? "")
+  const pathEnv = binaryDetectionOverrides.pathEnv ?? process.env.PATH ?? "";
+  const pathCandidates = pathEnv
     .split(delimiter)
     .filter(Boolean)
     .flatMap((dir) => binaryNames.map((name) => join(dir, name)));
@@ -166,31 +186,61 @@ export function findClaudeCodeBinary(): string | undefined {
       ];
 
   const candidates = [...pathCandidates, ...knownCandidates].filter((candidate, index, all) =>
-    all.indexOf(candidate) === index && existsSync(candidate)
+    all.indexOf(candidate) === index && existsSyncForProbe(candidate)
   );
 
   if (candidates.length <= 1) return candidates[0];
 
-  return candidates
+  const versioned = candidates
     .map((candidate) => ({ path: candidate, version: probeClaudeVersion(candidate) }))
-    .filter((candidate) => candidate.version)
-    .sort((left, right) => compareVersionStrings(right.version, left.version))[0]?.path
-    ?? candidates[0];
+    .filter((candidate): candidate is { path: string; version: string } =>
+      Boolean(candidate.version)
+    );
+
+  if (versioned.length === 0) {
+    // B-W7-126-duplicate: every probe failed, so the newest-pick is not
+    // available. The pick stays (first candidate - the fallback behavior is
+    // unchanged) but the demotion announces itself; it is no longer a silent
+    // stand-in for a confident newest-version selection.
+    console.error(
+      `[provider-claude-code] all claude version probes failed; defaulting to the first candidate ${candidates[0]} (probed: ${candidates.join(", ")}) - the newest-pick demotion is NOT silent`,
+    );
+    return candidates[0];
+  }
+
+  return versioned.sort((left, right) => compareVersionStrings(right.version, left.version))[0].path;
 }
 
 export function probeClaudeVersion(path: string): string | undefined {
+  const execFileSyncForProbe = binaryDetectionOverrides.execFileSync ?? execFileSync;
+  const currentPlatform = binaryDetectionOverrides.platform?.() ?? platform();
   try {
-    const output = execFileSync(path, ["--version"], {
+    const output = execFileSyncForProbe(path, ["--version"], {
       timeout: 2000,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
-      shell: platform() === "win32" && /\.(cmd|bat)$/i.test(path),
+      shell: currentPlatform === "win32" && /\.(cmd|bat)$/i.test(path),
     });
     return output.match(/(\d+\.\d+\.\d+(?:[.-][\w.-]+)?)/)?.[1];
-  } catch {
+  } catch (cause) {
+    // B-W7-135: a failed version probe used to vanish into undefined with no
+    // trace, demoting the candidate to unversioned invisibly. The probe now
+    // names the candidate and the cause on the error channel; no version is
+    // invented and the pick order is unchanged.
+    console.error(
+      `[provider-claude-code] the claude version probe failed for ${path}: ${describeProbeCause(cause)} - the candidate demotes to unversioned, NOT silently skipped`,
+    );
     return undefined;
   }
+}
+
+function describeProbeCause(cause: unknown): string {
+  const code = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
+    ? ` (${(cause as NodeJS.ErrnoException).code})`
+    : "";
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return `${message}${code}`;
 }
 
 function compareVersionStrings(left: string | undefined, right: string | undefined): number {
@@ -333,26 +383,50 @@ function applyEnvOverride(config: ClaudeCodeOAuthConfig): ClaudeCodeOAuthConfig 
 }
 
 async function loadCachedConfig(hash: string): Promise<ClaudeCodeOAuthConfigPayload | undefined> {
+  const path = getCachePath();
   try {
-    const parsed = JSON.parse(await readFile(getCachePath(), "utf-8")) as {
+    const parsed = JSON.parse(await readFile(path, "utf-8")) as {
       entries?: Record<string, unknown>;
     };
     const value = parsed.entries?.[hash];
     if (!value || typeof value !== "object") return undefined;
     const payload = normalizePayload(value as ClaudeCodeOAuthConfigPayload);
     return isValidPayload(payload) ? payload : undefined;
-  } catch {
+  } catch (cause) {
+    // B-W7-118-duplicate: an unreadable or corrupt cache used to collapse
+    // into undefined with no trace. A missing cache file is the normal
+    // no-cache-yet state (a clean miss, no warn); every other failure names
+    // the cache path and the cause on the error channel. The fallback
+    // behavior is unchanged: detection proceeds without the cache.
+    if (isMissingPathError(cause)) return undefined;
+    console.error(
+      `[provider-claude-code] the claude code oauth config cache read failed at ${path}: ${describeProbeCause(cause)} - detection proceeds without the cache, the unreadable cache is NOT silently ignored`,
+    );
     return undefined;
   }
 }
 
 async function saveCachedConfig(hash: string, payload: ClaudeCodeOAuthConfigPayload): Promise<void> {
+  const path = getCachePath();
   try {
-    const path = getCachePath();
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, JSON.stringify({ entries: { [hash]: payload }, savedAt: Date.now() }, null, 2));
-  } catch {
+  } catch (cause) {
+    // B-W7-118-duplicate: a failed cache write used to disappear, so the
+    // fingerprint cache silently never persisted (the B-W7-95 class) and
+    // every start rescanned the binary with nothing anywhere naming why.
+    // The write stays best-effort (detection is not failed by it) but the
+    // failure is no longer silent.
+    console.error(
+      `[provider-claude-code] the claude code oauth config cache write failed at ${path}: ${describeProbeCause(cause)} - detection still lands the scanned config, but the cache will not persist and every start rescans the binary`,
+    );
   }
+}
+
+function isMissingPathError(error: unknown): boolean {
+  return error instanceof Error
+    && "code" in error
+    && error.code === "ENOENT";
 }
 
 function getCachePath(): string {
