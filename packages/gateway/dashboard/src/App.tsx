@@ -585,20 +585,30 @@ export function App() {
 
   const deleteStickySession = useCallback(async (session: StickySession) => {
     if (!window.confirm(`release route pin ${session.key}?`)) return;
-    await requestJson("/admin/sticky-sessions/delete", {
-      method: "POST",
-      body: JSON.stringify({ key: session.key }),
-    });
-    await refresh("manual");
+    try {
+      await requestJson("/admin/sticky-sessions/delete", {
+        method: "POST",
+        body: JSON.stringify({ key: session.key }),
+      });
+      await refresh("manual");
+    } catch (caught) {
+      if (caught instanceof UnauthorizedError) return;
+      setError(caught instanceof Error ? caught.message : "Session release failed.");
+    }
   }, [refresh, requestJson]);
 
   const purgeOldStickySessions = useCallback(async () => {
     if (!window.confirm("release route pins that have not been used for 24 hours?")) return;
-    await requestJson("/admin/sticky-sessions/purge", {
-      method: "POST",
-      body: JSON.stringify({ maxAgeSeconds: 24 * 60 * 60 }),
-    });
-    await refresh("manual");
+    try {
+      await requestJson("/admin/sticky-sessions/purge", {
+        method: "POST",
+        body: JSON.stringify({ maxAgeSeconds: 24 * 60 * 60 }),
+      });
+      await refresh("manual");
+    } catch (caught) {
+      if (caught instanceof UnauthorizedError) return;
+      setError(caught instanceof Error ? caught.message : "Session purge failed.");
+    }
   }, [refresh, requestJson]);
 
   const goToSection = useCallback((section: SectionId) => {

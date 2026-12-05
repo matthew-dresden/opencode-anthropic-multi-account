@@ -438,6 +438,62 @@ describe("Kyoli dashboard", () => {
       expect(screen.queryByRole("dialog", { name: "Codex reset credit" })).toBeNull();
     });
   });
+
+  it("surfaces a failed session release in the error banner instead of an invisible rejection", async () => {
+    const fetchMock = createFetchMock({
+      sessionReleaseFailure: { status: 500, message: "sticky store unavailable" },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<App />);
+    await screen.findAllByText("Codex Primary");
+
+    await userEvent.click(screen.getByRole("button", { name: "Release" }));
+
+    expect(await screen.findByText("sticky store unavailable")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/admin/sticky-sessions/delete",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("surfaces a failed purge of old route pins in the error banner instead of an invisible rejection", async () => {
+    const fetchMock = createFetchMock({
+      sessionReleaseFailure: { status: 500, message: "purge rejected by store" },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<App />);
+    await screen.findAllByText("Codex Primary");
+
+    const purgeButton = screen.getByRole("button", { name: "Purge old pins" });
+    expect((purgeButton as HTMLButtonElement).disabled).toBe(false);
+    await userEvent.click(purgeButton);
+
+    expect(await screen.findByText("purge rejected by store")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/admin/sticky-sessions/purge",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("routes a 401 session release to the token prompt without an error banner", async () => {
+    const fetchMock = createFetchMock({
+      sessionReleaseFailure: { status: 401, message: "Unauthorized" },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<App />);
+    await screen.findAllByText("Codex Primary");
+
+    await userEvent.click(screen.getByRole("button", { name: "Release" }));
+
+    expect(await screen.findByTestId(dashboardTestIds.tokenPrompt)).toBeTruthy();
+    expect(screen.queryByText("Unauthorized")).toBeNull();
+  });
 });
 
 function createFetchMock(options: {
@@ -446,6 +502,7 @@ function createFetchMock(options: {
   resetCreditsAvailable?: number;
   resetCreditsResponse?: Promise<Response>;
   resetCreditsUnauthorized?: boolean;
+  sessionReleaseFailure?: { status: number; message: string };
 } = {}) {
   const responses = options.responses ?? defaultResponses;
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -483,6 +540,16 @@ function createFetchMock(options: {
         result: { code: "reset", windows_reset: 1 },
         usage_refresh: { ok: true },
       });
+    }
+    if (
+      options.sessionReleaseFailure &&
+      init?.method === "POST" &&
+      (path === "/admin/sticky-sessions/delete" || path === "/admin/sticky-sessions/purge")
+    ) {
+      return Response.json(
+        { error: { message: options.sessionReleaseFailure.message } },
+        { status: options.sessionReleaseFailure.status },
+      );
     }
     return Response.json({ error: { message: `Unhandled ${path}` } }, { status: 404 });
   });
