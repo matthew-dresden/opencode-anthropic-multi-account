@@ -1,5 +1,13 @@
 # opencode-anthropic-multi-account
 
+## 0.3.64
+
+### Patch Changes
+
+- [`9851ff1`](https://github.com/other-yuka/kyoli-gam/commit/9851ff1cf435221ed077682e36a6e35b2eea0196) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - the two always-pass test stubs (harness smoke + win32 guard) became honest verifiable assertions / skips (B-W7-107, B-W7-113)
+- Updated dependencies [[`9851ff1`](https://github.com/other-yuka/kyoli-gam/commit/9851ff1cf435221ed077682e36a6e35b2eea0196)]:
+  - opencode-multi-account-core@0.3.64
+
 ## 0.3.63
 
 ### Patch Changes
