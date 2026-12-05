@@ -162,7 +162,46 @@ describe("B-W7-34: the default configuration emits refresh failures somewhere re
     }
   });
 
-  test("a wired onError still receives the failure event, and a successful refresh emits nothing", async () => {
+  test("a wired onError receives the failure event, and the default error channel stays silent", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const store = new MemoryAccountStore();
+    const account = await store.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: { cachedUsageAt: Date.now() - 10_000 },
+    });
+    const onError = vi.fn();
+    const provider = createUsageProvider(async () => ({
+      ok: false,
+      status: 500,
+      message: "usage endpoint down",
+    }));
+    const service = new UsageRefreshService({
+      accounts: store,
+      providers: [provider],
+      intervalMs: 1,
+      onError,
+    });
+
+    try {
+      await service.refreshOnce();
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith({
+        accountId: account.id,
+        provider: "codex",
+        status: 500,
+        message: "usage endpoint down",
+      });
+      // A wired handler owns the event: the default error channel stays
+      // out of the way instead of double-emitting.
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      service.stop();
+    }
+  });
+
+  test("a successful refresh emits nothing, through the wired handler or the error channel", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const store = new MemoryAccountStore();
     const account = await store.create({
