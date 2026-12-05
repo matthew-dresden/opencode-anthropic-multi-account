@@ -14,7 +14,6 @@ useDefault = true
 
 [[allowlists]]
 description = "the synthetic leak-test canaries (path-scoped: the auth test files only)"
-condition = "Path"
 paths = [
   '''(?i)tests/.*auth.*\.test\.ts$''',
   '''(?i)tests/auth.*\.test\.ts$''',
