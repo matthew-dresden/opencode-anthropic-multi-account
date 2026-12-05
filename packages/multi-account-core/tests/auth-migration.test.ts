@@ -229,4 +229,33 @@ describe("migrateFromAuthJson", () => {
     expect(account.accessToken).toBeUndefined();
     expect(account.expiresAt).toBeUndefined();
   });
+
+  it("reports no import when the store no-ops the insert on a concurrent duplicate", async () => {
+    await writeAuthJson({
+      anthropic: { type: "oauth", refresh: "canary-b4c5d6e7", access: "canary-at-race", expires: 9999999999 },
+    });
+
+    // Simulate the concurrent writer: between the empty-store check at the
+    // top of migrateFromAuthJson and the insert, another process (a second,
+    // real AccountStore) stores the same refresh token. The migration's
+    // insert must then come back as the store's honest no-op and the
+    // migration must report no import instead of success.
+    const originalAddAccount = store.addAccount.bind(store);
+    store.addAccount = async (account) => {
+      const rival = new AccountStore();
+      await rival.addAccount(account);
+      return originalAddAccount(account);
+    };
+
+    const result = await migrateFromAuthJson("anthropic", store);
+
+    expect(result).toBe(false);
+
+    const storage = await store.load();
+    expect(storage.accounts).toHaveLength(1);
+    expect(storage.accounts[0]!.refreshToken).toBe("canary-b4c5d6e7");
+    // The active pointer must never move to the never-inserted row; the
+    // pool stays exactly as the winning concurrent writer left it.
+    expect(storage.activeAccountUuid).toBeUndefined();
+  });
 });

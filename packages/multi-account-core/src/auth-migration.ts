@@ -150,7 +150,14 @@ export async function migrateFromAuthJson(
     isAuthDisabled: false,
   };
 
-  await store.addAccount(newAccount);
+  const inserted = await store.addAccount(newAccount);
+  if (!inserted) {
+    // Honest outcome (B-W7-68 caller migration): the store no-opped a
+    // duplicate insert (a concurrent process imported the same credential
+    // first). No import happened - report it and leave the pool, including
+    // the active pointer, exactly as the winning writer left it.
+    return false;
+  }
   await store.setActiveUuid(newAccount.uuid);
 
   return true;
