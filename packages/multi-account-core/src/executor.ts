@@ -89,7 +89,7 @@ function readStickyHeaderFromInit(headers: HeadersInit | undefined): string | un
 
 function extractFirstUserTextFromBody(
   body: BodyInit | null | undefined,
-  onParseFailure?: (error: unknown) => void,
+  onParseFailure?: (error: unknown, bodyByteLength: number) => void,
 ): string | undefined {
   if (typeof body !== "string") {
     return undefined;
@@ -132,7 +132,10 @@ function extractFirstUserTextFromBody(
   } catch (error) {
     // B-W7-143: the parse failure is named before the header fallback -
     // the fallback priority stays (pinned), the silence does not.
-    onParseFailure?.(error);
+    // Regulated bar: only the error NAME and the body byte-length go to
+    // the callback - error.message from JSON.parse embeds fragments of
+    // the serialized payload (user prompts) on some V8 versions.
+    onParseFailure?.(error, Buffer.byteLength(body, "utf-8"));
     return undefined;
   }
 }
@@ -148,7 +151,7 @@ function buildStickyKeyFromFirstUserText(text: string | undefined): string | und
 function extractStickyKey(
   input: RequestInfo | URL,
   init?: RequestInit,
-  onParseFailure?: (error: unknown) => void,
+  onParseFailure?: (error: unknown, bodyByteLength: number) => void,
 ): string | undefined {
   const bodyText = init?.body ?? (input instanceof Request ? input.body : undefined);
   const firstUserStickyKey = buildStickyKeyFromFirstUserText(
@@ -220,11 +223,15 @@ export function createExecutorForProvider(
     let networkErrorCount = 0;
     let corruptAccountSkips = 0;
     const startupFailureAccounts = new Set<string>();
-    const stickyKey = extractStickyKey(input, init, (error) => {
+    const stickyKey = extractStickyKey(input, init, (error, bodyByteLength) => {
       // B-W7-143: the sticky-key parse failure announces itself on the
       // loud channel before the session-id header fallback applies.
+      // Regulated bar (B-W7-143): V8 SyntaxError messages embed
+      // fragments of the serialized payload (user prompts) - only the
+      // error NAME and the body byte-length are named, never
+      // error.message from JSON.parse.
       console.error(
-        `[multi-account-core] sticky-key extraction: the request body failed to parse; falling back to the session-id header: ${error instanceof Error ? error.message : String(error)}`,
+        `[multi-account-core] sticky-key extraction: the request body (${bodyByteLength} bytes) failed to parse (${error instanceof Error ? error.name : "unknown"}); falling back to the session-id header`,
       );
     });
     const createFetchArguments = responseSupervisor
