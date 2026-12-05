@@ -1,5 +1,16 @@
 # @kyoli-gam/provider-claude-code
 
+## 0.0.134
+
+### Patch Changes
+
+- [#71](https://github.com/matthew-dresden/opencode-anthropic-multi-account/pull/71) [`1547a2d`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/1547a2d9476f0b073621fcfd37b13be0613d1c85) Thanks [@matthewdresden-opencode-mcp](https://github.com/apps/matthewdresden-opencode-mcp)! - the fingerprint-capture-env source-text test became a behavioral teardown assertion (B-W7-116)
+
+- [#79](https://github.com/matthew-dresden/opencode-anthropic-multi-account/pull/79) [`a29ebbb`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/a29ebbb5d26b2ca89d21833c0f7ff3e4c0bdad83) Thanks [@matthewdresden-opencode-mcp](https://github.com/apps/matthewdresden-opencode-mcp)! - unreadable bodies, non-JSON remap skips, malformed SSE lines, garbage numeric env, and unparseable clamp/stamp inputs all surface typed warnings instead of silently degrading (B-W7-133, B-W7-136, B-W7-137).
+- Updated dependencies [[`57176d2`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/57176d2678b024e286a86c79681d81804a09af36)]:
+  - opencode-multi-account-core@0.3.66
+  - @kyoli-gam/core@0.0.132
+
 ## 0.0.133
 
 ### Patch Changes

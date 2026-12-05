@@ -1,5 +1,16 @@
 # @kyoli-gam/cli
 
+## 0.0.138
+
+### Patch Changes
+
+- [#75](https://github.com/matthew-dresden/opencode-anthropic-multi-account/pull/75) [`9a670b8`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/9a670b846e8a5ec32d157579e904fcfee80ec680) Thanks [@matthewdresden-opencode-mcp](https://github.com/apps/matthewdresden-opencode-mcp)! - unknown commands fail typed with non-zero exit, binary-probe read failures warn, browser-launch failures surface with the manual authorize URL, and the changeset changelog repo points at this repository (B-W7-140, B-W7-141, B-W7-147).
+- Updated dependencies [[`1547a2d`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/1547a2d9476f0b073621fcfd37b13be0613d1c85), [`a29ebbb`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/a29ebbb5d26b2ca89d21833c0f7ff3e4c0bdad83)]:
+  - @kyoli-gam/provider-claude-code@0.0.134
+  - @kyoli-gam/core@0.0.132
+  - @kyoli-gam/gateway@0.0.133
+  - @kyoli-gam/provider-codex-chatgpt@0.0.132
+
 ## 0.0.137
 
 ### Patch Changes
