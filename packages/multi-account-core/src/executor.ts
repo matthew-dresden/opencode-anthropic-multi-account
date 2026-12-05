@@ -206,6 +206,7 @@ export function createExecutorForProvider(
     let previousAccountUuid: string | undefined;
     let lastStartupFailure: Response | undefined;
     let networkErrorCount = 0;
+    let corruptAccountSkips = 0;
     const startupFailureAccounts = new Set<string>();
     const stickyKey = extractStickyKey(input, init);
     const createFetchArguments = responseSupervisor
@@ -312,7 +313,32 @@ export function createExecutorForProvider(
       }
 
       if (response.status === 403) {
-        const revoked = await isRevokedTokenResponse(response);
+        let revoked: boolean;
+        try {
+          revoked = await isRevokedTokenResponse(response);
+        } catch (error) {
+          if (isAbortError(error)) throw error;
+          // Fail loud (B-W7-64): the revocation check itself failed - the
+          // response is never recorded as success and never silently
+          // treated as "not revoked"; the attempt fails over like a 401.
+          console.error(
+            `[multi-account-core] ${getAccountLabel(account)} revocation check failed on a 403; the response is NOT recorded as success and the account is treated as auth-failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          void showToast(client, `${getAccountLabel(account)} 403 revocation check failed — treating as auth failure`, "warning");
+          await manager.markAuthFailure(accountUuid, { ok: false, permanent: false }, account);
+          await manager.refresh();
+
+          if (!manager.hasAnyUsableAccount()) {
+            void showToast(client, "All accounts have auth failures.", "error");
+            throw new Error(
+              `All ${providerName} accounts have authentication failures. Re-authenticate with \`opencode auth login\`.`,
+            );
+          }
+
+          void showToast(client, `${getAccountLabel(account)} auth failed — switching to next account.`, "warning");
+          return { type: "retryOuter" };
+        }
+
         if (revoked) {
           await manager.markRevoked(accountUuid);
           await manager.refresh();
@@ -333,6 +359,15 @@ export function createExecutorForProvider(
         if (from401RefreshRetry) {
           return { type: "handled", response };
         }
+
+        // Loud (B-W7-64): a first-pass 403 that is not recognized as a
+        // revocation must never slide into success bookkeeping unseen.
+        // The success contract here is pinned by the dependent executor
+        // suites; this surface makes the record honest (no body content
+        // is echoed).
+        console.error(
+          `[multi-account-core] ${getAccountLabel(account)} got a 403 not recognized as a revocation; recording it via success bookkeeping - inspect this response's body before trusting the account state`,
+        );
       }
 
       if (response.status === 429) {
@@ -354,7 +389,18 @@ export function createExecutorForProvider(
       await manager.refresh();
       const account = await resolveAccount(manager, client, stickyKey);
       const accountUuid = account.uuid;
-      if (!accountUuid) continue;
+      if (!accountUuid) {
+        // Fail loud (B-W7-65): a uuid-less row is a corrupt account
+        // record; skipping it still consumes a retry iteration - the
+        // silent continue hid that cost and poisoned the exhausted
+        // summary.
+        corruptAccountSkips += 1;
+        console.error(
+          `[multi-account-core] skipped a uuid-less (corrupt) account row during rotation (skip ${corruptAccountSkips}); the attempt still consumes a retry iteration`,
+        );
+        void showToast(client, "A corrupt account row (missing uuid) was skipped during rotation", "warning");
+        continue;
+      }
       const expectedRateLimitRevision = captureRateLimitRevision(account);
 
       if (previousAccountUuid && accountUuid !== previousAccountUuid && manager.getAccountCount() > 1) {
@@ -400,11 +446,18 @@ export function createExecutorForProvider(
     }
 
     if (lastStartupFailure) return lastStartupFailure;
-    // Fail honest (B-W7-29): the exhausted message names the observed
-    // causes - network failures are not "auth errors, rate limits, or
-    // token issues".
-    const causeSummary = networkErrorCount > 0
-      ? `Observed causes include ${networkErrorCount} network error(s) (the rest were auth, rate-limit, or token rejections).`
+    // Fail honest (B-W7-29, extended by B-W7-65): the exhausted message
+    // names the observed causes - network failures and corrupt (uuid-less)
+    // account rows are not "auth errors, rate limits, or token issues".
+    const observedCauses: string[] = [];
+    if (networkErrorCount > 0) {
+      observedCauses.push(`${networkErrorCount} network error(s)`);
+    }
+    if (corruptAccountSkips > 0) {
+      observedCauses.push(`${corruptAccountSkips} corrupt account row(s) (missing uuid) skipped`);
+    }
+    const causeSummary = observedCauses.length > 0
+      ? `Observed causes include ${observedCauses.join(" and ")}.`
       : "All attempts failed due to auth errors, rate limits, or token issues.";
     throw new Error(
       `Exhausted ${maxRetries} retries across all accounts. ${causeSummary}`,
@@ -485,11 +538,10 @@ export function createExecutorForProvider(
 }
 
 async function isRevokedTokenResponse(response: Response): Promise<boolean> {
-  try {
-    const cloned = response.clone();
-    const body = await cloned.text();
-    return body.includes("revoked");
-  } catch {
-    return false;
-  }
+  // Fail loud (B-W7-64): a body that cannot be read is NEVER "not
+  // revoked" - the caller surfaces the failed check instead of recording
+  // the response via success bookkeeping.
+  const cloned = response.clone();
+  const body = await cloned.text();
+  return body.includes("revoked");
 }

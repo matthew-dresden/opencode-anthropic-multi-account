@@ -37,17 +37,30 @@ function describeCorruptReason(reason: CorruptStorageReason): string {
 export class CorruptStorageError extends Error {
   readonly path: string;
   readonly reason: CorruptStorageReason;
+  /** Set when the pre-failure backup was requested but could not be written (B-W7-61). */
+  readonly backupFailure?: string;
 
-  constructor(path: string, reason: CorruptStorageReason, options?: { cause?: unknown }) {
+  constructor(
+    path: string,
+    reason: CorruptStorageReason,
+    options?: { cause?: unknown; backupFailure?: string },
+  ) {
+    // Loud (B-W7-61): a failed backup loses the ONLY recovery evidence -
+    // the typed failure names it; the silent catch is gone.
+    const backupNote = options?.backupFailure
+      ? ` The pre-failure backup could NOT be written (${options.backupFailure}): the original bytes remain in place at this path - copy the file manually before any repair and never delete it.`
+      : "";
     super(
       `The accounts store is corrupt and was not loaded (${describeCorruptReason(reason)}): ${path}. `
         + "The store is not loadable; restore from backup or repair the file before writing. "
-        + "The store never overwrites a corrupt file with empty storage.",
+        + "The store never overwrites a corrupt file with empty storage."
+        + backupNote,
       options,
     );
     this.name = "CorruptStorageError";
     this.path = path;
     this.reason = reason;
+    this.backupFailure = options?.backupFailure;
     Object.setPrototypeOf(this, CorruptStorageError.prototype);
   }
 }
@@ -89,16 +102,22 @@ async function backupCorruptFile(targetPath: string, content: string): Promise<v
   }
 }
 
+/**
+ * Best-effort pre-failure backup - but never silent (B-W7-61): a failed
+ * backup loses the only recovery evidence, so the failure summary is
+ * returned and the typed corruption error names it.
+ */
 async function backupCorruptContent(
   targetPath: string,
   content: string,
   backupOnCorrupt: boolean,
-): Promise<void> {
-  if (!backupOnCorrupt) return;
+): Promise<string | undefined> {
+  if (!backupOnCorrupt) return undefined;
   try {
     await backupCorruptFile(targetPath, content);
-  } catch {
-    // best-effort backup: the typed failure below still names the file
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   }
 }
 
@@ -136,20 +155,21 @@ export async function readStorageFromDisk(
   try {
     parsed = JSON.parse(content);
   } catch (error) {
-    await backupCorruptContent(targetPath, content, backupOnCorrupt);
+    const backupFailure = await backupCorruptContent(targetPath, content, backupOnCorrupt);
     // The raw parse error is NOT attached as cause: V8's message embeds
     // a ~26-char snippet of file content at the failure position - a
     // credential fragment if the corruption sits inside a token value.
     // The sanitized position (the message's position figure only).
     throw new CorruptStorageError(targetPath, "parse", {
       cause: new Error(`JSON parse failed at position ${getJsonErrorPosition(error)}`),
+      backupFailure,
     });
   }
 
   const validation = v.safeParse(AccountStorageSchema, parsed);
   if (!validation.success) {
-    await backupCorruptContent(targetPath, content, backupOnCorrupt);
-    throw new CorruptStorageError(targetPath, "schema");
+    const backupFailure = await backupCorruptContent(targetPath, content, backupOnCorrupt);
+    throw new CorruptStorageError(targetPath, "schema", { backupFailure });
   }
 
   return validation.output;

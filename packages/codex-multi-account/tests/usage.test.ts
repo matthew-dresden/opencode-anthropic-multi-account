@@ -284,15 +284,27 @@ describe("fetchProfile", () => {
     expect(result.data.planTier).toBe("free");
   });
 
-  it("returns defaults for invalid JWT (no crash)", async () => {
+  it("fails typed for an unparsable JWT - never a fabricated free tier over the cached plan (B-W7-66)", async () => {
     const { fetchProfile } = await import("../src/usage");
 
+    expect(() => fetchProfile("not-a-jwt")).not.toThrow();
     const result = fetchProfile("not-a-jwt");
 
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.data.planTier).toBe("free");
-    expect(result.data.email).toBeUndefined();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain("unparsable");
+    expect(result.reason).toContain("remediation=");
+    // The reason names the cause class, never the token content.
+    expect(result.reason).not.toContain("not-a-jwt");
+  });
+
+  it("fails typed when JWT claims decode to a non-object payload (B-W7-66)", async () => {
+    const { fetchProfile } = await import("../src/usage");
+    const notObject = Buffer.from("42").toString("base64url");
+
+    const result = fetchProfile(`hdr.${notObject}.sig`);
+
+    expect(result.ok).toBe(false);
   });
 });
 

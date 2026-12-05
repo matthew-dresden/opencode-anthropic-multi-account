@@ -97,10 +97,6 @@ function tokenEndpoint(): string {
   return `${OAUTH_ISSUER}/oauth/token`;
 }
 
-function parseTokenResponse(json: unknown): TokenResponse {
-  return v.parse(TokenResponseSchema, json);
-}
-
 async function postTokenForm(body: URLSearchParams): Promise<TokenResponse> {
   const response = await fetch(tokenEndpoint(), {
     method: "POST",
@@ -110,13 +106,67 @@ async function postTokenForm(body: URLSearchParams): Promise<TokenResponse> {
     body,
   });
 
-  const payload = await response.json().catch(() => ({} as Record<string, unknown>));
+  const raw = await response.text();
 
   if (!response.ok) {
     throw new Error(`Token request failed: ${response.status}`);
   }
 
-  return parseTokenResponse(payload);
+  // A non-JSON 200 used to fall into `.catch(() => ({}))`, so the schema
+  // check fired a generic ValiError with the real cause discarded. The raw
+  // body is never interpolated: token endpoint bodies can carry credential
+  // material (raw-parse-message doctrine, #39) - the surface names the
+  // status, the cause class, the parse position figure only, and the
+  // remediation (byte-consistent with the anthropic token endpoint idiom).
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch (error) {
+    throw new CodexTokenResponseError(
+      `Codex token request returned invalid JSON. status=${response.status}; position=${getJsonErrorPosition(error)}; remediation=retry the token request (a persistently malformed response means the upstream auth endpoint is broken)`,
+    );
+  }
+
+  const parsed = v.safeParse(TokenResponseSchema, payload);
+  if (!parsed.success) {
+    const issue = parsed.issues[0];
+    const path = issue?.path?.map((item) => String(item.key)).join(".");
+    // Structured issue fields only: kind, expected, and the path keys are
+    // schema vocabulary (verified against pinned valibot 1.4.2 for this
+    // schema's failure modes). issue.message is never interpolated - it
+    // JSON-stringifies the received VALUE, so any payload fragment would
+    // ride onto the error surface. `received` is excluded for the same
+    // reason.
+    throw new CodexTokenResponseError(
+      `Codex token response failed schema validation. status=${response.status}; field=${path ?? "unknown"}; kind=${issue?.kind ?? "unknown"}; expected=${issue?.expected ?? "unknown"}; remediation=retry the token request (a persistently invalid shape means the upstream auth endpoint changed)`,
+    );
+  }
+
+  return parsed.output;
+}
+
+/** The sanitized parse position (the V8 message's offset figure only —
+ * never the message itself, which embeds a content snippet). Tail-anchored:
+ * only a message-final "at position N" (optionally with V8's line/column
+ * suffix) is a position the parser itself reported. Byte-consistent mirror
+ * of the multi-account-core parse-error.ts helper (the helper is not in the
+ * core package's public API, so per-package mirrors are the landed shape). */
+function getJsonErrorPosition(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const match = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message);
+  return match === null ? "unknown" : match[1] ?? "unknown";
+}
+
+/** A token endpoint 200 whose body is not valid JSON or fails the token
+ * response schema. Mirrors the anthropic token-endpoint idiom: the raw body
+ * is never carried NOR interpolated on a credential-bearing endpoint - the
+ * surface names the status, the cause class, the structured issue fields
+ * (schema vocabulary only), and the remediation. */
+export class CodexTokenResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CodexTokenResponseError";
+  }
 }
 
 export async function generatePKCE(): Promise<{ verifier: string; challenge: string }> {
