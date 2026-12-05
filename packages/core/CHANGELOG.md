@@ -1,5 +1,12 @@
 # @kyoli-gam/core
 
+## 0.0.133
+
+### Patch Changes
+
+- Updated dependencies [[`fc15f0a`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/fc15f0a3e05acc02b6f6b0f1c91e7f09657e39f7)]:
+  - opencode-multi-account-core@0.3.67
+
 ## 0.0.132
 
 ### Patch Changes

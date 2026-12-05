@@ -1,7 +1,7 @@
 {
   "name": "opencode-multi-account-core",
   "private": true,
-  "version": "0.3.66",
+  "version": "0.3.67",
   "description": "Shared core for OpenCode Plugin Mode",
   "type": "module",
   "main": "./dist/index.js",
