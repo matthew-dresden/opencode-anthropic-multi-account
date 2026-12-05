@@ -15,6 +15,8 @@ import {
 } from "../src/request/upstream-request";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
+import { claudeCodeIntegration } from "../src/claude-code/index";
+import * as bootstrapModule from "../src/oauth/bootstrap";
 import { loadConfig, resetConfigCache } from "../src/shared/config";
 import { createMockClient, setupTestEnv } from "./helpers";
 import { createRealisticRequestPayload } from "./fixtures/realistic-request-payload";
@@ -510,6 +512,116 @@ describe("index", () => {
       });
     } finally {
       await cleanup();
+    }
+  });
+
+  // B-W7-120: a first-user-text parse failure used to collapse into ""
+  // with zero trace. The failure surfaces as a typed warn; the 143 bar
+  // applies - only the error NAME and the input byte-length are named,
+  // never error.message (V8 embeds payload fragments).
+  test("a first-user-text parse failure surfaces a typed warn naming no payload content", async () => {
+    const client = createMockClient();
+    const plugin = await ClaudeMultiAuthPlugin({ client } as any);
+    const transform = plugin["experimental.chat.system.transform"] as (
+      input: unknown,
+      output: { system?: string[] },
+    ) => Promise<void>;
+
+    const payloadFragment = "confidential-user-prompt-fragment-7f3a";
+    const hostileInput: Record<string, unknown> = {};
+    Object.defineProperty(hostileInput, "messages", {
+      enumerable: true,
+      get() {
+        throw new Error(`synthetic parse explosion: ${payloadFragment}`);
+      },
+    });
+
+    const output: { system?: string[] } = { system: ["existing"] };
+    await transform(hostileInput, output);
+
+    const warn = client.logs.find((entry) => (
+      entry.level === "warn" && entry.message.includes("first-user-text extraction failed")
+    ));
+    expect(warn).toBeDefined();
+    expect(warn?.message).toMatch(/\(Error\)/);
+    expect(warn?.message).toContain("bytes");
+    expect(warn?.message).not.toContain(payloadFragment);
+    expect(warn?.message).not.toContain("synthetic parse explosion");
+    // the transform still completes - the empty fallback stays the
+    // non-fatal contract (pinned)
+    expect(output.system?.[0]).toContain("x-anthropic-billing-header: cc_version=");
+  });
+
+  // B-W7-124: when the app-log sink itself rejects, the bootstrap sync
+  // failure log must not vanish - the same line re-emits to stderr.
+  test("a rejecting app-log sink falls back to stderr for the bootstrap sync failure log", async () => {
+    const { cleanup } = await setupTestEnv();
+    const client = createMockClient();
+    client.app.log = async () => {
+      throw new Error("app log transport unavailable");
+    };
+    const syncSpy = vi.spyOn(bootstrapModule, "syncBootstrapAuth")
+      .mockRejectedValue(new Error("bootstrap sink probe failure"));
+    const stderrWrites: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk: Uint8Array | string) => {
+        stderrWrites.push(String(chunk));
+        return true;
+      });
+    try {
+      await ClaudeMultiAuthPlugin({ client } as any);
+      await Promise.resolve();
+
+      expect(client.logs.length).toBe(0);
+      const failureLine = stderrWrites.find((line) => line.includes("bootstrap auth sync failed"));
+      expect(failureLine).toBeDefined();
+      expect(failureLine).toContain("[anthropic-multi-account] error:");
+      expect(failureLine).toContain("plugin-init");
+    } finally {
+      syncSpy.mockRestore();
+      stderrSpy.mockRestore();
+      await cleanup();
+    }
+  });
+
+  // B-W7-124: when the app-log sink itself rejects, the startup drift
+  // warn must not vanish - the same line re-emits to stderr.
+  test("a rejecting app-log sink falls back to stderr for the startup drift warn log", async () => {
+    const client = createMockClient();
+    client.app.log = async () => {
+      throw new Error("app log transport unavailable");
+    };
+    const driftMessage = "drift sink probe: cached and installed claude versions disagree";
+    const driftSpy = vi.spyOn(claudeCodeIntegration, "detectDrift")
+      .mockReturnValueOnce({
+        drifted: true,
+        cachedVersion: "1.0.0",
+        installedVersion: "2.0.0",
+        message: driftMessage,
+      })
+      .mockReturnValue({ drifted: false, cachedVersion: null, installedVersion: null, message: "" });
+    const fingerprintSpy = vi.spyOn(claudeCodeIntegration, "refreshLiveFingerprint")
+      .mockResolvedValue(null);
+    const stderrWrites: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk: Uint8Array | string) => {
+        stderrWrites.push(String(chunk));
+        return true;
+      });
+    try {
+      await ClaudeMultiAuthPlugin({ client } as any);
+      await Promise.resolve();
+
+      expect(client.logs.length).toBe(0);
+      const warnLine = stderrWrites.find((line) => line.includes(driftMessage));
+      expect(warnLine).toBeDefined();
+      expect(warnLine).toContain("[anthropic-multi-account] warn:");
+    } finally {
+      driftSpy.mockRestore();
+      fingerprintSpy.mockRestore();
+      stderrSpy.mockRestore();
     }
   });
 

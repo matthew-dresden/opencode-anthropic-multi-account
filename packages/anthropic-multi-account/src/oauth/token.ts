@@ -1,7 +1,5 @@
-import {
-  ANTHROPIC_OAUTH_ADAPTER,
-  TOKEN_EXPIRY_BUFFER_MS,
-} from "../shared/constants";
+import { TOKEN_EXPIRY_BUFFER_MS } from "../shared/constants";
+import { deliverLogWithStderrFallback } from "../shared/log-delivery";
 import { refreshWithOAuth } from "./anthropic-oauth";
 import type {
   ManagedAccount,
@@ -42,16 +40,14 @@ export async function refreshToken(
       const isPermanent = PERMANENT_FAILURE_MESSAGE_PATTERNS
         .some((pattern) => pattern.test(message));
 
-      await client.app
-        .log({
-          body: {
-            service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-            level: isPermanent ? "error" : "warn",
-            message: `Token refresh failed: ${message}${isPermanent ? " (permanent)" : ""}`,
-            extra: { accountId },
-          },
-        })
-        .catch(() => {});
+      // B-W7-124: the refresh-failure log cannot vanish - the mirror of
+      // the codex logRefreshFailure fix. The app-log sink is the primary
+      // channel; a rejected delivery re-emits the same line to stderr.
+      await deliverLogWithStderrFallback(client, {
+        level: isPermanent ? "error" : "warn",
+        message: `Token refresh failed: ${message}${isPermanent ? " (permanent)" : ""}`,
+        extra: { accountId },
+      });
 
       return { ok: false, permanent: isPermanent };
     } finally {

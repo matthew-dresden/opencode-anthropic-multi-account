@@ -179,6 +179,66 @@ describe("token", () => {
         expect(client.logs[0]?.message).toContain(message);
       }
     });
+
+    // B-W7-124: when the app-log sink itself rejects, the refresh-failure
+    // log must not vanish - the same line re-emits to process.stderr.
+    test("falls back to stderr when the app log rejects on a permanent refresh failure", async () => {
+      const client = createMockClient();
+      client.app.log = async () => {
+        throw new Error("app log transport unavailable");
+      };
+      refreshWithOAuthSpy.mockRejectedValue(new Error(
+        "[anthropic-oauth] refreshWithOAuth failed: body={\"error\":\"invalid_grant\",\"error_description\":\"Refresh token revoked\"}",
+      ));
+
+      const stderrWrites: string[] = [];
+      const stderrSpy = vi
+        .spyOn(process.stderr, "write")
+        .mockImplementation((chunk: Uint8Array | string) => {
+          stderrWrites.push(String(chunk));
+          return true;
+        });
+      try {
+        const result = await refreshToken("old-refresh", "account-log-down-perm", client);
+
+        expect(result).toEqual({ ok: false, permanent: true });
+        expect(client.logs.length).toBe(0);
+        expect(stderrWrites.length).toBe(1);
+        expect(stderrWrites[0]).toContain("[anthropic-multi-account] error:");
+        expect(stderrWrites[0]).toContain("Token refresh failed");
+        expect(stderrWrites[0]).toContain("invalid_grant");
+        expect(stderrWrites[0]).toContain("(permanent)");
+      } finally {
+        stderrSpy.mockRestore();
+      }
+    });
+
+    test("falls back to stderr when the app log rejects on a transient refresh failure", async () => {
+      const client = createMockClient();
+      client.app.log = async () => {
+        throw new Error("app log transport unavailable");
+      };
+      refreshWithOAuthSpy.mockRejectedValue(new Error("network error"));
+
+      const stderrWrites: string[] = [];
+      const stderrSpy = vi
+        .spyOn(process.stderr, "write")
+        .mockImplementation((chunk: Uint8Array | string) => {
+          stderrWrites.push(String(chunk));
+          return true;
+        });
+      try {
+        const result = await refreshToken("old-refresh", "account-log-down-transient", client);
+
+        expect(result).toEqual({ ok: false, permanent: false });
+        expect(client.logs.length).toBe(0);
+        expect(stderrWrites.length).toBe(1);
+        expect(stderrWrites[0]).toContain("[anthropic-multi-account] warn:");
+        expect(stderrWrites[0]).toContain("Token refresh failed: network error");
+      } finally {
+        stderrSpy.mockRestore();
+      }
+    });
   });
 
   describe("refreshToken Promise dedup", () => {

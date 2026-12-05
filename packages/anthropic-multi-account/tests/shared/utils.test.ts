@@ -14,7 +14,7 @@ afterAll(() => {
   vi.doMock("../../src/shared/config", () => originalConfigModule);
 });
 
-const { formatWaitTime, getAccountLabel, showToast } = await import("../../src/shared/utils");
+const { debugLog, formatWaitTime, getAccountLabel, showToast } = await import("../../src/shared/utils");
 
 function createAccount(overrides: Partial<ManagedAccount> = {}): ManagedAccount {
   return {
@@ -91,5 +91,67 @@ describe("utils", () => {
     expect(client.logs[0]?.level).toBe("error");
     expect(client.logs[0]?.message).toMatch(/toast delivery failed/i);
     expect(client.logs[0]?.message).toMatch(/tui unavailable/);
+  });
+
+  // B-W7-124: when the app-log sink itself rejects, the toast-failure
+  // record must not vanish either - the same line re-emits to stderr.
+  test("a rejecting app-log sink falls back to stderr for the toast-failure log", async () => {
+    getConfigMock.mockReturnValue({ quiet_mode: false, debug: false });
+    const client = createMockClient();
+    client.tui.showToast = vi.fn(async () => {
+      throw new Error("tui unavailable");
+    });
+    client.app.log = async () => {
+      throw new Error("app log transport unavailable");
+    };
+
+    const stderrWrites: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk: Uint8Array | string) => {
+        stderrWrites.push(String(chunk));
+        return true;
+      });
+    try {
+      await showToast(client, "hello", "warning");
+
+      expect(client.logs.length).toBe(0);
+      expect(stderrWrites.length).toBe(1);
+      expect(stderrWrites[0]).toContain("[anthropic-multi-account] error:");
+      expect(stderrWrites[0]).toMatch(/toast delivery failed/i);
+      expect(stderrWrites[0]).toMatch(/tui unavailable/);
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  // B-W7-124: when the app-log sink itself rejects, a debug line must not
+  // vanish - the same line re-emits to stderr.
+  test("a rejecting app-log sink falls back to stderr for the debug log", async () => {
+    getConfigMock.mockReturnValue({ quiet_mode: false, debug: true });
+    const client = createMockClient();
+    client.app.log = async () => {
+      throw new Error("app log transport unavailable");
+    };
+
+    const stderrWrites: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk: Uint8Array | string) => {
+        stderrWrites.push(String(chunk));
+        return true;
+      });
+    try {
+      debugLog(client, "debug sink probe: rotation state checkpoint");
+
+      await Promise.resolve();
+
+      expect(client.logs.length).toBe(0);
+      expect(stderrWrites.length).toBe(1);
+      expect(stderrWrites[0]).toContain("[anthropic-multi-account] debug:");
+      expect(stderrWrites[0]).toContain("debug sink probe: rotation state checkpoint");
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 });
