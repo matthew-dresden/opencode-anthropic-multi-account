@@ -2,7 +2,7 @@ import { mkdir, readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { captureLiveTemplateAsync } from "../src/fingerprint-capture";
 import {
   CLAUDE_CAPTURE_ALTERNATE_BACKEND_ENV_VARS,
@@ -192,6 +192,43 @@ describe("fingerprint capture environment", () => {
         && command !== "reg.exe"
       ))).toBe(true);
     } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("treats an unreadable osrelease as unknown, never as a confident not-WSL (B-W7-134)", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "kyoli-claude-wsl-probe-"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // B-W7-134: an unreadable /proc/sys/kernel/osrelease used to be
+      // conflated with not-WSL - a confident false with no trace. The real
+      // probe's read step is injectable (osreleaseReader), so the real-read
+      // failure path is exercised through the production code, not around
+      // it: the read failure must be named on the error channel and the WSL
+      // determination must stay unknown, never a confident false.
+      const outcome = await hasClaudeEndpointManagedSettings({
+        platform: "linux",
+        managedSettingsDir: join(tempDir, "missing"),
+        osreleaseReader: async () => {
+          throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+        },
+      });
+      expect(outcome).toBe(false);
+      const logged = errorSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(logged).toContain("/proc/sys/kernel/osrelease");
+      expect(logged).toContain("EACCES");
+      expect(logged).toMatch(/unknown/i);
+
+      // A readable-but-plain kernel release stays a silent, confident no.
+      const plainOutcome = await hasClaudeEndpointManagedSettings({
+        platform: "linux",
+        managedSettingsDir: join(tempDir, "missing"),
+        osreleaseReader: async () => "6.8.0-45-generic\n",
+      });
+      expect(plainOutcome).toBe(false);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
       await rm(tempDir, { recursive: true, force: true });
     }
   });

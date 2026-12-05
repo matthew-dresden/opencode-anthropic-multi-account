@@ -92,6 +92,10 @@ interface ClaudeManagedSettingsProbeOptions {
   managedSettingsDir?: string;
   commandProbe?: (command: string, args: string[]) => boolean;
   wslProbe?: () => Promise<boolean>;
+  // B-W7-134: the real probe's osrelease read is injectable so the REAL read
+  // failure path is testable - the injected read replaces the file access,
+  // never the probe logic around it.
+  osreleaseReader?: (path: string, encoding: "utf8") => Promise<string>;
 }
 
 export async function hasClaudeEndpointManagedSettings(
@@ -110,8 +114,25 @@ export async function hasClaudeEndpointManagedSettings(
 
   // WSL can inherit Windows HKLM/HKCU Claude policies. There is no reliable,
   // side-effect-free registry read from every WSL distribution, so fail closed.
-  if (currentPlatform === "linux" && await (options.wslProbe ?? isWslEnvironment)()) {
-    return true;
+  if (currentPlatform === "linux") {
+    // B-W7-134: an unreadable /proc/sys/kernel/osrelease used to be conflated
+    // with not-WSL - a confident false with no trace. The probe now
+    // distinguishes unknown from no, and unknown is surfaced on the error
+    // channel; it is never presented as a confident not-WSL.
+    let wslState: ClaudeWslProbeState;
+    if (options.wslProbe) {
+      wslState = (await options.wslProbe()) ? { state: "yes" } : { state: "no" };
+    } else {
+      wslState = await probeWslEnvironment(options.osreleaseReader);
+    }
+    if (wslState.state === "yes") {
+      return true;
+    }
+    if (wslState.state === "unknown") {
+      console.error(
+        `[provider-claude-code] the WSL probe could not read ${OSRELEASE_PATH} (${describeProbeCause(wslState.cause)}) - the WSL determination is unknown, NOT a confident not-WSL; Windows HKLM/HKCU Claude policies may still apply and the managed-settings posture cannot be confirmed`,
+      );
+    }
   }
 
   const commandProbe = options.commandProbe ?? probeManagedSettingsCommand;
@@ -144,17 +165,37 @@ export async function hasClaudeEndpointManagedSettings(
   return false;
 }
 
-async function isWslEnvironment(): Promise<boolean> {
+// B-W7-134: unknown is distinct from no - an unreadable osrelease is a
+// read failure carrying its cause, not evidence the host is not WSL.
+type ClaudeWslProbeState =
+  | { state: "yes" }
+  | { state: "no" }
+  | { state: "unknown"; cause: unknown };
+
+const OSRELEASE_PATH = "/proc/sys/kernel/osrelease";
+
+async function probeWslEnvironment(
+  readOsrelease: (path: string, encoding: "utf8") => Promise<string> = readFile,
+): Promise<ClaudeWslProbeState> {
   if (process.env.WSL_INTEROP || process.env.WSL_DISTRO_NAME) {
-    return true;
+    return { state: "yes" };
   }
 
+  let kernelRelease: string;
   try {
-    const kernelRelease = await readFile("/proc/sys/kernel/osrelease", "utf8");
-    return /(?:microsoft|wsl)/iu.test(kernelRelease);
-  } catch {
-    return false;
+    kernelRelease = await readOsrelease(OSRELEASE_PATH, "utf8");
+  } catch (cause) {
+    return { state: "unknown", cause };
   }
+  return /(?:microsoft|wsl)/iu.test(kernelRelease) ? { state: "yes" } : { state: "no" };
+}
+
+function describeProbeCause(cause: unknown): string {
+  const code = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
+    ? ` (${(cause as NodeJS.ErrnoException).code})`
+    : "";
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return `${message}${code}`;
 }
 
 function defaultManagedSettingsDirs(currentPlatform: NodeJS.Platform): string[] {

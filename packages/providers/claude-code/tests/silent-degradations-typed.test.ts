@@ -1,7 +1,7 @@
 import { mkdir, access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CredentialUnavailableError, MemoryAccountStore, StickyAccountPool } from "@kyoli-gam/core";
 import { refreshClaudeCodeAccountMetadata, refreshClaudeCodeOAuthToken } from "../src/oauth";
 import {
@@ -477,6 +477,86 @@ describe("B-W7-99: a corrupt claude identity file fails typed - the device ident
 
     expect(outcome).toBeInstanceOf(Error);
     expect((outcome as Error).name).toBe("ClaudeCodeIdentityReadError");
+  });
+});
+
+describe("B-W7-135/118-duplicate: the oauth config cache failures surface typed - the fallback picks stay, the silence goes", () => {
+  function joinedErrors(spy: { mock: { calls: Array<Array<unknown>> } }): string {
+    return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
+  }
+
+  async function writeScannableClaudeBinary(dir: string, name: string): Promise<string> {
+    const fake = join(dir, name);
+    await writeFile(
+      fake,
+      'const CLIENT_ID: "9d1c250a-e61b-44d9-88ed-5944d1962f5e";\n',
+      "utf-8",
+    );
+    return fake;
+  }
+
+  function restoreCachePathEnv(previous: string | undefined): void {
+    if (previous === undefined) {
+      delete process.env.KYOLI_CLAUDE_OAUTH_CONFIG_CACHE;
+    } else {
+      process.env.KYOLI_CLAUDE_OAUTH_CONFIG_CACHE = previous;
+    }
+  }
+
+  it("a cache read failure names the cache path and the cause on the error channel, and detection still lands the scanned config", async () => {
+    const dir = await makeTempDir("bw7-cache-read");
+    const fake = await writeScannableClaudeBinary(dir, "claude");
+    // A directory at the cache path: the cache read fails EISDIR (not the
+    // benign no-cache-yet ENOENT, which stays a clean miss).
+    const cachePath = join(dir, "unreadable-cache");
+    await mkdir(cachePath);
+    process.env.KYOLI_CLAUDE_CODE_PATH = fake;
+    const previousCachePath = process.env.KYOLI_CLAUDE_OAUTH_CONFIG_CACHE;
+    process.env.KYOLI_CLAUDE_OAUTH_CONFIG_CACHE = cachePath;
+    resetClaudeCodeOAuthConfigForTest();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const config = await detectClaudeCodeOAuthConfig();
+      // The fallback behavior is unchanged: detection does not fail and does
+      // not trust the unreadable cache.
+      expect(config.source).toBe("detected");
+      const logged = joinedErrors(errorSpy);
+      expect(logged).toContain(cachePath);
+      expect(logged).toMatch(/cache read failed/i);
+      expect(logged).toMatch(/EISDIR/);
+    } finally {
+      errorSpy.mockRestore();
+      restoreCachePathEnv(previousCachePath);
+    }
+  });
+
+  it("a cache write failure names the cache path and the cause on the error channel, and detection still lands the scanned config", async () => {
+    const dir = await makeTempDir("bw7-cache-write");
+    const fake = await writeScannableClaudeBinary(dir, "claude");
+    // The cache path lives under a regular file: the write-side mkdir fails
+    // (ENOTDIR/EEXIST), the B-W7-95-class silent write failure.
+    const blocker = join(dir, "blocker");
+    await writeFile(blocker, "a regular file masquerading as a directory", "utf-8");
+    const cachePath = join(blocker, "kyoli-cache.json");
+    process.env.KYOLI_CLAUDE_CODE_PATH = fake;
+    const previousCachePath = process.env.KYOLI_CLAUDE_OAUTH_CONFIG_CACHE;
+    process.env.KYOLI_CLAUDE_OAUTH_CONFIG_CACHE = cachePath;
+    resetClaudeCodeOAuthConfigForTest();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const config = await detectClaudeCodeOAuthConfig();
+      // The fallback behavior is unchanged: the failed cache write must not
+      // fail detection and must not discard the scanned config.
+      expect(config.source).toBe("detected");
+      const logged = joinedErrors(errorSpy);
+      expect(logged).toContain(cachePath);
+      expect(logged).toMatch(/cache write failed/i);
+    } finally {
+      errorSpy.mockRestore();
+      restoreCachePathEnv(previousCachePath);
+    }
   });
 });
 
