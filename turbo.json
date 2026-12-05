@@ -8,6 +8,57 @@
     "typecheck": {
       "dependsOn": ["^typecheck"]
     },
+    "opencode-anthropic-multi-account#typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/multi-account-core/src/**/*",
+        "$TURBO_ROOT$/packages/providers/claude-code/src/**/*"
+      ]
+    },
+    "@kyoli-gam/cli#typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/multi-account-core/src/**/*",
+        "$TURBO_ROOT$/packages/core/src/**/*",
+        "$TURBO_ROOT$/packages/gateway/src/**/*",
+        "$TURBO_ROOT$/packages/providers/claude-code/src/**/*",
+        "$TURBO_ROOT$/packages/providers/codex-chatgpt/src/**/*"
+      ]
+    },
+    "opencode-codex-multi-account#typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/multi-account-core/src/**/*"
+      ]
+    },
+    "@kyoli-gam/core#typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/multi-account-core/src/**/*"
+      ]
+    },
+    "@kyoli-gam/gateway#typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/multi-account-core/src/**/*",
+        "$TURBO_ROOT$/packages/core/src/**/*",
+        "$TURBO_ROOT$/packages/providers/codex-chatgpt/src/**/*"
+      ]
+    },
+    "@kyoli-gam/provider-claude-code#typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/multi-account-core/src/**/*",
+        "$TURBO_ROOT$/packages/core/src/**/*"
+      ]
+    },
+    "@kyoli-gam/provider-codex-chatgpt#typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/multi-account-core/src/**/*",
+        "$TURBO_ROOT$/packages/core/src/**/*"
+      ]
+    },
     "test": {}
   }
 }
