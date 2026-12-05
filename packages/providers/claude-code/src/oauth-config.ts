@@ -208,7 +208,11 @@ export function findClaudeCodeBinary(): string | undefined {
     return candidates[0];
   }
 
-  return versioned.sort((left, right) => compareVersionStrings(right.version, left.version))[0].path;
+  // noUncheckedIndexedAccess: the length guard above makes [0] unreachable
+  // - the guard keeps the access type-safe without a non-null assertion.
+  const newest = versioned.sort((left, right) => compareVersionStrings(right.version, left.version))[0];
+  if (!newest) return undefined;
+  return newest.path;
 }
 
 export function probeClaudeVersion(path: string): string | undefined {
