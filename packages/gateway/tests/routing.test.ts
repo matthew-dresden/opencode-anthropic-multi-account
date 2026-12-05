@@ -1458,7 +1458,7 @@ describe("gateway routing", () => {
         }),
       );
 
-    for (const _ of upstreamBodies) {
+    for (const _ of [...upstreamBodies]) {
       const response = await request();
       const payload = (await response.json()) as Record<string, unknown>;
       expect(response.status).toBe(200);
