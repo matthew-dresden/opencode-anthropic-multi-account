@@ -514,4 +514,40 @@ describe("executeWithAccountFailover", () => {
       },
     });
   });
+
+  it("records a transport-classified failure for a non-ok response without a failure signal", async () => {
+    const store = new MemoryAccountStore();
+    const account = await store.create({
+      provider: "codex",
+      kind: "oauth",
+      credentials: { accessToken: "token" },
+    });
+
+    const response = await executeWithAccountFailover({
+      provider: "codex",
+      kind: "oauth",
+      accounts: new StickyAccountPool(store),
+      configuredCredential: {
+        value: "token",
+        accountId: account.id,
+      },
+      sessionKey: "transport-fallthrough",
+      maxAttempts: 1,
+      missingCredentialResponse: () => new Response("missing", { status: 401 }),
+      failureMessage: (status) => `failed ${status}`,
+      selectCredential: async () => undefined,
+      execute: async () => new Response("bad gateway", { status: 502 }),
+    });
+
+    expect(response.status).toBe(502);
+    expect(await response.text()).toBe("bad gateway");
+    await expect(store.get(account.id)).resolves.toMatchObject({
+      failureCount: 1,
+      lastFailureClass: "transient",
+      lastFailureMessage: expect.stringContaining("transport failure"),
+    });
+    const recorded = await store.get(account.id);
+    expect(recorded?.lastFailureMessage).toContain("502");
+    expect(recorded?.lastUsedAt).toBeUndefined();
+  });
 });

@@ -445,7 +445,13 @@ async function recordAccountResult(
       rateLimitResetAt: resetAt,
       rateLimitCooldownUntil: resetAt,
     });
+    return;
   }
+
+  await input.accounts.recordFailure(accountId, {
+    status: response.status,
+    message: `transport failure (status ${response.status})`,
+  });
 }
 
 function statusFromFailure(failure: AccountFailureSignal): number | undefined {
