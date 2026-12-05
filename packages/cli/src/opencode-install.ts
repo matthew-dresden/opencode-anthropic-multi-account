@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { CliConfig } from "./config";
+import { getJsonErrorPosition, type CliConfig } from "./config";
 
 export interface OpenCodeInstallOptions {
   configDir?: string;
@@ -393,6 +393,14 @@ async function readOpenCodeConfig(path: string): Promise<{
     return { existed: true, config: parsed };
   } catch (error) {
     if (isFileMissingError(error)) return { existed: false, config: {} };
+    if (error instanceof SyntaxError) {
+      // The raw parse error is never allowed to escape: V8's message embeds
+      // a window of the file's content around the failure. The surface
+      // names the path, the cause class, and the position figure only.
+      throw new Error(
+        `the OpenCode config ${path} is not valid JSON (parse failed at position ${getJsonErrorPosition(error)}); remediation=repair the file or remove it to accept the install defaults`,
+      );
+    }
     throw error;
   }
 }
@@ -452,6 +460,16 @@ async function readJsonRecordFile(path: string): Promise<{
     return { existed: true, record: parsed };
   } catch (error) {
     if (isFileMissingError(error)) return { existed: false, record: {} };
+    if (error instanceof SyntaxError) {
+      // The raw parse error is never allowed to escape: the auth file is
+      // credential-bearing, and V8's message embeds a window of the file's
+      // content around the failure - a credential fragment if the corruption
+      // sits inside a token value. The surface names the path, the cause
+      // class, and the position figure only.
+      throw new Error(
+        `the OpenCode auth file ${path} is not valid JSON (parse failed at position ${getJsonErrorPosition(error)}); remediation=repair the file or remove it to accept the install defaults`,
+      );
+    }
     throw error;
   }
 }

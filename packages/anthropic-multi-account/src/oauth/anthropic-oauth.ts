@@ -7,6 +7,7 @@ import { startCallbackServer } from "./callback-server";
 import { generatePKCE, generateState } from "./pkce";
 import { runNodeTokenRequest } from "./token-node-request";
 import { fetchProfile, fetchUsage } from "../usage";
+import { getJsonErrorPosition } from "../shared/error-utils";
 import {
   TokenResponseSchema,
   type CredentialRefreshPatch,
@@ -58,16 +59,21 @@ function buildTokenRequestError(url: string, details: string): Error {
   return new Error(`Anthropic token request failed. url=${url}; details=${details}`);
 }
 
-function buildTokenInvalidJsonError(url: string, body: string, details: string): Error {
-  return new Error(`Anthropic token request returned invalid JSON. url=${url}; body=${body}; details=${details}`);
+function buildTokenInvalidJsonError(url: string, position: string): Error {
+  // The raw parse error and the response body are never interpolated: V8's
+  // message embeds a window of the input verbatim, and the token endpoint's
+  // body can carry credential material. The surface names the url, the
+  // cause class, the parse position figure only, and the remediation.
+  return new Error(
+    `Anthropic token request returned invalid JSON. url=${url}; position=${position}; remediation=retry the token request (a persistently malformed response means the upstream auth endpoint is broken)`,
+  );
 }
 
 function parseNodeTokenEnvelope(output: string, endpoint: string): NodeTokenEnvelope {
   try {
     return JSON.parse(output) as NodeTokenEnvelope;
   } catch (error) {
-    const details = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    throw buildTokenInvalidJsonError(endpoint, output, details);
+    throw buildTokenInvalidJsonError(endpoint, getJsonErrorPosition(error));
   }
 }
 
@@ -77,8 +83,7 @@ function parseTokenResponseBody(body: string, endpoint: string): TokenResponse {
   try {
     parsed = JSON.parse(body);
   } catch (error) {
-    const details = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    throw buildTokenInvalidJsonError(endpoint, body, details);
+    throw buildTokenInvalidJsonError(endpoint, getJsonErrorPosition(error));
   }
 
   return v.parse(TokenResponseSchema, parsed);

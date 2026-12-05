@@ -801,8 +801,26 @@ describe("anthropic-oauth", () => {
       JSON.stringify({ grant_type: "refresh_token" }),
     );
 
-    await expect(request).rejects.toThrow("Anthropic token request returned invalid JSON.");
-    await expect(request).rejects.toThrow("body=not-json");
+    // The doctrine surface: url + cause class + position + remediation.
+    // The malformed body is NEVER echoed - V8's parse message embeds a
+    // window of the input verbatim, and the token body can carry
+    // credential material.
+    const error: unknown = await request.then(
+      () => {
+        throw new Error("the malformed token body must fail typed");
+      },
+      (rejected: unknown) => rejected,
+    );
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(/Anthropic token request returned invalid JSON\./);
+    expect(message).toMatch(/url=https:\/\/platform\.claude\.com\/v1\/oauth\/token/);
+    expect(message).toMatch(/position=/);
+    expect(message).toMatch(/remediation=/);
+    expect(message).not.toContain("body=");
+    expect(message).not.toContain("details=");
+    expect(message).not.toContain("not-json");
+    expect(message).not.toContain("Unexpected token");
   });
 
   describe("refreshWithOAuth", () => {
