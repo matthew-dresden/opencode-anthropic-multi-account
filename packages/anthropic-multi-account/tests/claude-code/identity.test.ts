@@ -144,7 +144,10 @@ describe("loadClaudeIdentityWithFailures (B-W7-55)", () => {
     readdirSyncMock.mockReturnValue([] as never);
     readFileSyncMock.mockImplementation(((path: Parameters<FsModule["readFileSync"]>[0]) => {
       if (path === join("/mock-home", ".claude.json")) {
-        return "not json" as never;
+        // Corruption beside a credential-shaped field: the raw V8 parse
+        // message embeds a content window, so the surfaced cause must never
+        // quote it (~/.claude.json carries apiKey material).
+        return `{"userID":"u1","apiKey": canary-1a2b3c4d-xyz,"n":1}` as never;
       }
 
       throw new Error("ENOENT");
@@ -154,7 +157,36 @@ describe("loadClaudeIdentityWithFailures (B-W7-55)", () => {
     expect(load.identity).toEqual({ deviceId: "", accountUuid: "" });
     expect(load.readFailures).toHaveLength(1);
     expect(load.readFailures[0]?.path).toBe(join("/mock-home", ".claude.json"));
-    expect(load.readFailures[0]?.cause).toBeTruthy();
+    const cause = load.readFailures[0]?.cause ?? "";
+    expect(cause).toBeTruthy();
+    expect(cause).not.toContain("canary-1a2b3c4d");
+    expect(cause).not.toContain("apiKey");
+    expect(cause).not.toContain("userID");
+    expect(cause).not.toContain("Unexpected token");
+    expect(cause).not.toContain("is not valid JSON");
+    expect(cause).toMatch(/^JSON parse failed/);
+  });
+
+  test("carries the parse-failure position when the parser message exposes one", () => {
+    readdirSyncMock.mockReturnValue([] as never);
+    readFileSyncMock.mockImplementation(((path: Parameters<FsModule["readFileSync"]>[0]) => {
+      if (path === join("/mock-home", ".claude.json")) {
+        // A truncated tail: V8's message for this class carries the offset,
+        // so the surfaced cause keeps the position figure only.
+        return `{"userID":"u1","apiKey":"k","n":1` as never;
+      }
+
+      throw new Error("ENOENT");
+    }) as never);
+
+    const load = loadClaudeIdentityWithFailures();
+    expect(load.identity).toEqual({ deviceId: "", accountUuid: "" });
+    expect(load.readFailures).toHaveLength(1);
+    expect(load.readFailures[0]?.path).toBe(join("/mock-home", ".claude.json"));
+    const cause = load.readFailures[0]?.cause ?? "";
+    expect(cause).toMatch(/^JSON parse failed at position \d+$/);
+    expect(cause).not.toContain("apiKey");
+    expect(cause).not.toContain("userID");
   });
 
   test("keeps candidates that are simply absent silent (absence is legitimate, not a degradation)", () => {

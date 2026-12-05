@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getJsonErrorPosition } from "../shared/error-utils";
 
 export interface ClaudeIdentity {
   deviceId: string;
@@ -43,6 +44,17 @@ function isErrnoAbsent(error: unknown): boolean {
 }
 
 function describeCause(error: unknown): string {
+  // The raw parse error is never interpolated: V8's message embeds a window
+  // of the file content verbatim, and ~/.claude.json carries credential
+  // material (the sibling anthropic-oauth.ts rationale). The surface keeps
+  // the parse class and the tail-anchored position figure only; the errno
+  // branches keep their typed messages (path + errno class, no content).
+  if (error instanceof SyntaxError) {
+    const position = getJsonErrorPosition(error);
+    return position === "unknown"
+      ? "JSON parse failed (invalid JSON)"
+      : `JSON parse failed at position ${position}`;
+  }
   return error instanceof Error ? error.message : String(error);
 }
 
