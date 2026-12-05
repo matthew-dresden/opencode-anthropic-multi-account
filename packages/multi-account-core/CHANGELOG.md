@@ -1,5 +1,11 @@
 # opencode-multi-account-core
 
+## 0.3.65
+
+### Patch Changes
+
+- [`9abae82`](https://github.com/other-yuka/kyoli-gam/commit/9abae829a2b27eafea7f6692073b2514d541f67f) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Test plane: the type-invalid account-status fixture is corrected (B-W7-114) and the model-catalog 5xx-to-fallback path is pinned by test (B-W7-117 residual).
+
 ## 0.3.64
 
 ### Patch Changes
