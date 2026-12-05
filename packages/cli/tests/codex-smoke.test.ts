@@ -13,6 +13,13 @@ import {
 
 const originalDisableModelsFetch = process.env.KYOLI_DISABLE_MODELS_FETCH;
 
+function codexModelCatalogResponse(): Response {
+  return new Response(JSON.stringify({ models: [] }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 afterEach(() => {
   if (originalDisableModelsFetch === undefined) {
     delete process.env.KYOLI_DISABLE_MODELS_FETCH;
@@ -162,7 +169,10 @@ describe("runCodexSmokeDoctor", () => {
         softQuotaThresholdPercent: 100,
       },
       {
-        fetch: async (_input, init) => {
+        fetch: async (input, init) => {
+          if (String(input).startsWith("https://chatgpt.com/backend-api/codex/models")) {
+            return codexModelCatalogResponse();
+          }
           upstreamBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
           const headers = new Headers(init?.headers);
           upstreamAuthorization = headers.get("authorization") ?? "";
@@ -217,7 +227,10 @@ describe("runCodexSmokeDoctor", () => {
       {
         route: "/v1/responses",
         model: "gpt-5.3-codex",
-        fetch: async (_input, init) => {
+        fetch: async (input, init) => {
+          if (String(input).startsWith("https://chatgpt.com/backend-api/codex/models")) {
+            return codexModelCatalogResponse();
+          }
           upstreamBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
           return new Response('data: {"delta":"smoke-ok"}\n\n', {
             status: 200,
@@ -257,7 +270,10 @@ describe("runCodexSmokeDoctor", () => {
       {
         route: "/v1/chat/completions",
         model: "gpt-5.3-codex",
-        fetch: async (_input, init) => {
+        fetch: async (input, init) => {
+          if (String(input).startsWith("https://chatgpt.com/backend-api/codex/models")) {
+            return codexModelCatalogResponse();
+          }
           upstreamBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
           return new Response(
             [
@@ -344,7 +360,10 @@ describe("runCodexSmokeDoctor", () => {
         port: 2021,
       },
       {
-        fetch: async (_input, init) => {
+        fetch: async (input, init) => {
+          if (String(input).startsWith("https://chatgpt.com/backend-api/codex/models")) {
+            return codexModelCatalogResponse();
+          }
           const authorization = new Headers(init?.headers).get("authorization");
           if (authorization === "Bearer first-access") {
             return new Response(JSON.stringify({ error: { message: "rate limited" } }), {
@@ -475,7 +494,10 @@ describe("runCodexSmokeDoctor", () => {
       },
       {
         expectedText: "smoke-ok",
-        fetch: async (_input, init) => {
+        fetch: async (input, init) => {
+          if (String(input).startsWith("https://chatgpt.com/backend-api/codex/models")) {
+            return codexModelCatalogResponse();
+          }
           const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
           upstreamBodies.push(body);
           return new Response(`data: {"delta":"smoke-ok"}\n\n`, {
@@ -534,7 +556,10 @@ describe("runCodexSmokeDoctor", () => {
         concurrency: 2,
         sessionMode: "unique",
         selectionStrategy: "round-robin",
-        fetch: async (_input, init) => {
+        fetch: async (input, init) => {
+          if (String(input).startsWith("https://chatgpt.com/backend-api/codex/models")) {
+            return codexModelCatalogResponse();
+          }
           const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
           const instructions = String(body.instructions ?? "");
           const expected = instructions.match(/request-ok-\d+/)?.[0] ?? "request-ok-missing";
