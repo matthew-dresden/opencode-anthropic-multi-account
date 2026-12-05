@@ -1,5 +1,17 @@
 # opencode-multi-account-core
 
+## 0.3.49
+
+### Patch Changes
+
+- [`bc1b54a`](https://github.com/other-yuka/kyoli-gam/commit/bc1b54ad09ed244140d27210bab98e19a2df3bf3) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: an Anthropic account without a uuid can no longer claim a successful re-auth (B-W7-150 closed)
+  
+  The Anthropic re-auth flow skipped `replaceAccountCredentials` when the account record carried no uuid, yet still printed "re-authenticated successfully" - the freshly minted refresh token was silently dropped while the operator was told it was saved. The flow now fails typed: `ReauthIdentityMissingError` names the account and the missing identity, carries the remediation (delete the account, re-add it to mint a fresh identity, re-run), and the success print fires only after the credential replacement actually happened. A failing replacement still propagates and never reports success.
+
+- [`ed6644b`](https://github.com/other-yuka/kyoli-gam/commit/ed6644bd3b9586ce9a3e29f8cef37263d5b3af53) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: Codex model-catalog failures surface typed, never masked as an empty success (the outage masking closed)
+  
+  The Codex provider's model-catalog fetch collapsed every failure mode into a successful empty list: a network-level request failure was swallowed and returned ok with zero models, any non-401/403 HTTP failure (a 5xx outage, a gateway error page) was swallowed the same way, and an unparseable JSON body was swallowed into an empty catalog. All three reached the model list as if the upstream had deliberately reported no models, so a real outage was served as the silent verified-fallback catalog with no failure signal (B-W7-41). All three now surface typed instead: a request that cannot complete throws the typed codex_model_catalog_network_error with the underlying failure as its cause, a non-401/403 HTTP failure throws the typed codex_model_catalog_error carrying the upstream status and its error message (the same reading the 401/403 arm already performs), and an unparseable body throws codex_model_catalog_unparseable with the parse error as its cause. The 401/403 arm keeps its exact prior semantics (typed access error feeding the next-account retry), and a 200 that parses cleanly but lists no models remains a legitimate empty catalog served through the verified-fallback posture, since a parseable response is upstream deliberately closing the catalog.
+
 ## 0.3.48
 
 ### Patch Changes
