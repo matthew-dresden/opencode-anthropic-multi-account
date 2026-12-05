@@ -988,9 +988,13 @@ describe("fingerprint-capture", () => {
         },
       });
 
-      const refreshed = await refreshLiveFingerprintAsync({ force: true });
-
-      expect(refreshed).toBeNull();
+      // B-W7-47 migration: the drifted capture used to resolve null (the
+      // silent posture); it now fails typed naming the drift. The intent is
+      // unchanged: the Agent SDK capture never serves as the fingerprint,
+      // the bundled template stays in force, and no cache is written.
+      await expect(refreshLiveFingerprintAsync({ force: true })).rejects.toThrow(
+        /drifted from the bundled fingerprint identity/,
+      );
       expect(loadTemplate()._source).toBe("bundled");
       expect(await fs.access(join(dir, CACHE_FILE_NAME)).then(() => true).catch(() => false)).toBe(false);
     } finally {

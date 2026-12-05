@@ -44,16 +44,27 @@ const fallbackConfig: ClaudeCodeOAuthConfig = {
 
 let memoizedConfig: ClaudeCodeOAuthConfig | null = null;
 
+export class ClaudeCodeOAuthConfigReadError extends Error {
+  readonly path: string | undefined;
+
+  constructor(message: string, options: { path?: string; cause?: unknown } = {}) {
+    super(message);
+    this.name = "ClaudeCodeOAuthConfigReadError";
+    this.path = options.path;
+    if (options.cause !== undefined) this.cause = options.cause;
+  }
+}
+
 export async function detectClaudeCodeOAuthConfig(): Promise<ClaudeCodeOAuthConfig> {
   if (memoizedConfig) return memoizedConfig;
 
-  try {
-    const ccPath = findClaudeCodeBinary();
-    if (!ccPath) {
-      memoizedConfig = applyEnvOverride(fallbackConfig);
-      return memoizedConfig;
-    }
+  const ccPath = findClaudeCodeBinary();
+  if (!ccPath) {
+    memoizedConfig = applyEnvOverride(fallbackConfig);
+    return memoizedConfig;
+  }
 
+  try {
     const ccHash = await fingerprintFile(ccPath);
     const cachedConfig = await loadCachedConfig(ccHash);
     if (cachedConfig) {
@@ -86,9 +97,17 @@ export async function detectClaudeCodeOAuthConfig(): Promise<ClaudeCodeOAuthConf
       ccHash,
     });
     return memoizedConfig;
-  } catch {
-    memoizedConfig = applyEnvOverride(fallbackConfig);
-    return memoizedConfig;
+  } catch (cause) {
+    // B-W7-45: a read/hash failure on the claude binary must not silently
+    // swap the required OAuth config for the bundled constants - fail typed
+    // with the path, the cause class, and the remediation instead.
+    const causeClass = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
+      ? ` (${(cause as NodeJS.ErrnoException).code})`
+      : "";
+    throw new ClaudeCodeOAuthConfigReadError(
+      `the claude code oauth config detection failed: unable to read or hash the claude binary at ${ccPath}${causeClass} - fix the binary's permissions or point KYOLI_CLAUDE_CODE_PATH at a readable claude; the bundled fallback config was not substituted`,
+      { path: ccPath, cause },
+    );
   }
 }
 

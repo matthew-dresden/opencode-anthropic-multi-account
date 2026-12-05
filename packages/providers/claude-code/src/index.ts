@@ -138,6 +138,7 @@ export {
   findClaudeCodeBinary,
   probeClaudeVersion,
   resetClaudeCodeOAuthConfigForTest,
+  ClaudeCodeOAuthConfigReadError,
   type ClaudeCodeOAuthConfig,
 } from "./oauth-config";
 export {
@@ -182,6 +183,7 @@ export {
   refreshClaudeCodeAccountMetadata,
   refreshClaudeCodeOAuthToken,
   startClaudeCodeOAuthLogin,
+  type ClaudeCodeAccountMetadataFetchError,
   type ClaudeCodeAccountMetadataRefresh,
   type ClaudeCodeOAuthTokens,
   type ClaudeCodeTokenRefreshResult,
