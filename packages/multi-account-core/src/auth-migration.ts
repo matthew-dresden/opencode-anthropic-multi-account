@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import { getConfigDir } from "./utils";
+import { getErrorCode, getConfigDir } from "./utils";
+import { getJsonErrorPosition } from "./parse-error";
 import type { AccountStore } from "./account-store";
 
 const AUTH_JSON_FILENAME = "auth.json";
@@ -10,6 +11,57 @@ interface AuthJsonCredential {
   refresh: string;
   access?: string;
   expires?: number;
+}
+
+export type AuthMigrationReadErrorReason = "unreadable" | "corrupt";
+
+/**
+ * Typed failure (B-W7-70): the auth.json credential source could not be
+ * loaded for first-use migration.
+ *
+ * A corrupt or unreadable auth.json used to read as "nothing to migrate" -
+ * the caller saw `false` and the user's real credential stayed stranded in
+ * the file with zero signal. Only a MISSING auth.json (ENOENT) reads as
+ * "nothing to migrate"; every other read failure and every corrupt shape
+ * rejects with this error.
+ */
+export class AuthMigrationReadError extends Error {
+  readonly path: string;
+  readonly reason: AuthMigrationReadErrorReason;
+  readonly code?: string;
+
+  constructor(
+    path: string,
+    reason: AuthMigrationReadErrorReason,
+    options?: { cause?: unknown; code?: string },
+  ) {
+    const detail = reason === "unreadable"
+      ? `the file could not be read (${options?.code ?? "unknown fs error"})`
+      : "the file is not a valid auth.json object";
+    super(
+      `The OpenCode auth.json could not be loaded for migration (${detail}): ${path}. `
+        + "Migration reads the file as \"nothing to migrate\" ONLY when it does not exist; an unreadable or "
+        + "corrupt auth.json fails typed because reporting \"nothing to migrate\" strands the real credential "
+        + "the file holds. Remediation: repair the file's JSON or its permissions; do not delete it - it is "
+        + "the credential source this migration imports from.",
+      options,
+    );
+    this.name = "AuthMigrationReadError";
+    this.path = path;
+    this.reason = reason;
+    this.code = options?.code;
+    Object.setPrototypeOf(this, AuthMigrationReadError.prototype);
+  }
+}
+
+export function isAuthMigrationReadError(error: unknown): error is AuthMigrationReadError {
+  if (error instanceof AuthMigrationReadError) return true;
+  if (!(error instanceof Error)) return false;
+
+  const candidate = error as Error & Partial<AuthMigrationReadError>;
+  return candidate.name === "AuthMigrationReadError"
+    && typeof candidate.path === "string"
+    && (candidate.reason === "unreadable" || candidate.reason === "corrupt");
 }
 
 function isValidOAuthCredential(value: unknown): value is AuthJsonCredential {
@@ -33,19 +85,31 @@ async function readAuthJson(): Promise<Record<string, unknown> | null> {
   let content: string;
   try {
     content = await fs.readFile(authPath, "utf-8");
-  } catch {
-    return null;
+  } catch (error) {
+    // Fail typed (B-W7-70): only a MISSING auth.json reads as "nothing
+    // to migrate"; every other read failure (EACCES, EISDIR, ...) rejects -
+    // treating it as nothing-to-migrate strands the credentials the file
+    // holds, with no signal anywhere.
+    const code = getErrorCode(error);
+    if (code === "ENOENT") return null;
+    throw new AuthMigrationReadError(authPath, "unreadable", { cause: error, code });
   }
 
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(content);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return null;
-    }
-    return parsed as Record<string, unknown>;
-  } catch {
-    return null;
+    parsed = JSON.parse(content);
+  } catch (error) {
+    // Fragment-free doctrine: the position figure only - the raw parser
+    // message embeds a content snippet, never surfaced.
+    throw new AuthMigrationReadError(authPath, "corrupt", {
+      cause: new Error(`JSON parse failed at position ${getJsonErrorPosition(error)}`),
+    });
   }
+
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AuthMigrationReadError(authPath, "corrupt");
+  }
+  return parsed as Record<string, unknown>;
 }
 
 /**
