@@ -445,7 +445,18 @@ async function recordAccountResult(
       rateLimitResetAt: resetAt,
       rateLimitCooldownUntil: resetAt,
     });
+    return;
   }
+
+  // B-W7-81: a signal-less non-ok response lands in the failure ledger as a transport
+  // failure only when the status is outside {401,403,429} and is transport class (>= 500) -
+  // failureClassFromStatus itself returns nothing below 500, and a neutral signal means
+  // the layer below explicitly classified the result benign, which the ledger respects
+  if (failure || response.status < 500) return;
+  await input.accounts.recordFailure(accountId, {
+    status: response.status,
+    message: `transport failure (status ${response.status})`,
+  });
 }
 
 function statusFromFailure(failure: AccountFailureSignal): number | undefined {

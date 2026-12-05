@@ -947,6 +947,7 @@ async function handleAdmittedCompactRequest(input: {
       const complete = (result: Response | AccountExecutionResult) =>
         withEffectiveCredential(result, currentCredential);
       let response = await postCompact(currentCredential);
+      if (!(response instanceof Response)) return complete(response);
       if (await isCompactBudgetExhaustedResponse(response)) {
         return complete(compactBudgetExhaustedResult(response));
       }
@@ -959,6 +960,7 @@ async function handleAdmittedCompactRequest(input: {
         if (refreshed) {
           currentCredential = refreshed;
           response = await postCompact(currentCredential);
+          if (!(response instanceof Response)) return complete(response);
           if (await isCompactBudgetExhaustedResponse(response)) {
             return complete(compactBudgetExhaustedResult(response));
           }
@@ -967,6 +969,7 @@ async function handleAdmittedCompactRequest(input: {
       if (!isRetryableCompactStatus(response.status)) return complete(response);
       await sleep(input.options.compactRetryDelayMs ?? 250);
       response = await postCompact(currentCredential);
+      if (!(response instanceof Response)) return complete(response);
       if (await isCompactBudgetExhaustedResponse(response)) {
         return complete(compactBudgetExhaustedResult(response));
       }
@@ -994,10 +997,10 @@ async function postCompactRequest(input: {
   bodyText: string;
   deadline: number;
   upstreamTimeoutMs?: number;
-}): Promise<Response> {
+}): Promise<Response | AccountExecutionResult> {
   const remainingMs = input.deadline - Date.now();
   if (remainingMs <= 0) {
-    return compactBudgetExhaustedResponse();
+    return compactBudgetExhaustedResult(compactBudgetExhaustedResponse());
   }
 
   try {
@@ -1026,9 +1029,9 @@ async function normalizeCompactUpstreamResponse(
   response: Response,
   deadline: number,
   upstreamTimeoutMs: number | undefined,
-): Promise<Response> {
+): Promise<Response | AccountExecutionResult> {
   const remainingMs = deadline - Date.now();
-  if (remainingMs <= 0) return compactBudgetExhaustedResponse();
+  if (remainingMs <= 0) return compactBudgetExhaustedResult(compactBudgetExhaustedResponse());
 
   let bodyText: string;
   try {
@@ -1048,7 +1051,7 @@ async function normalizeCompactUpstreamResponse(
 
   const payload = readJsonRecordValue(bodyText);
   if (isCompactPreviousResponseNotFound(payload)) {
-    return jsonResponse(
+    return compactPreviousResponseNotFoundResult(jsonResponse(
       {
         error: {
           type: "invalid_request_error",
@@ -1059,7 +1062,7 @@ async function normalizeCompactUpstreamResponse(
         },
       },
       { status: 400 },
-    );
+    ));
   }
 
   return new Response(bodyText, {
@@ -1095,6 +1098,22 @@ function compactBudgetExhaustedResult(response: Response): AccountExecutionResul
       httpStatus: response.status,
       retryScope: "none",
       metadata: { compactBudgetExhausted: true },
+    },
+  };
+}
+
+function compactPreviousResponseNotFoundResult(response: Response): AccountExecutionResult {
+  return {
+    response,
+    downstreamVisible: true,
+    failure: {
+      class: "neutral",
+      phase: "terminal",
+      code: "previous_response_not_found",
+      message: "previous_response_not_found masked for compact - benign verdict, not an account failure",
+      httpStatus: response.status,
+      retryScope: "none",
+      metadata: { compactPreviousResponseNotFoundMasked: true },
     },
   };
 }
