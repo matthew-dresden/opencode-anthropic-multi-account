@@ -976,8 +976,8 @@ function rowToAccount(row: AccountRow): AccountRecord {
     kind: row.kind,
     name: row.name,
     enabled: row.enabled === 1,
-    credentials: parseJsonRecord(row.credentials_json),
-    metadata: normalizeAccountMetadata(row.provider, parseJsonRecord(row.metadata_json)),
+    credentials: parseJsonRecordField("credentials_json", row),
+    metadata: normalizeAccountMetadata(row.provider, parseJsonRecordField("metadata_json", row)),
     failureCount: row.failure_count ?? 0,
     lastUsedAt: row.last_used_at ?? undefined,
       lastErrorAt: row.last_error_at ?? undefined,
@@ -1024,15 +1024,80 @@ function normalizeAccountMetadata(
   return normalized;
 }
 
-function parseJsonRecord(value: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(value);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
+export type AccountJsonField = "credentials_json" | "metadata_json";
+
+/**
+ * A stored account row could not be read back: its credentials_json or
+ * metadata_json column does not hold a JSON object. Surfacing this as a
+ * typed failure naming the row is deliberate - the previous behavior
+ * silently coerced corrupt values to {}, leaving the account loaded with
+ * empty credentials that only failed much later as unexplained 401s.
+ */
+export class CorruptAccountRowError extends Error {
+  constructor(
+    message: string,
+    readonly accountId: string,
+    readonly provider: ProviderId,
+    readonly kind: AccountKind,
+    readonly field: AccountJsonField,
+    cause?: unknown,
+  ) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "CorruptAccountRowError";
   }
+}
+
+/**
+ * V8's JSON.parse SyntaxError messages embed a window of the raw payload
+ * around the failure point, so a parser message must never be surfaced:
+ * only the failure class and the parse position survive redaction. The
+ * redacted cause stays a SyntaxError to preserve the JSON.parse
+ * failure-class contract; its message is a fixed fact, never parser
+ * output.
+ */
+function redactJsonParseError(error: unknown): Error {
+  if (error instanceof SyntaxError) {
+    // Anchor to V8's structured tail: an unanchored /position (\d+)/ can
+    // match payload text the parser echoes verbatim (a corrupt cell reading
+    // "position 4242" would surface 4242 as a fake parser position). Only a
+    // message-final "at position N" (optionally with V8's line/column
+    // suffix) is a position the parser itself reported.
+    const position = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(error.message)?.[1];
+    return new SyntaxError(
+      position ? `JSON parse failed at position ${position}` : "JSON parse failed (invalid JSON)",
+    );
+  }
+  return new Error("JSON parse failed (invalid JSON)");
+}
+
+function parseJsonRecordField(field: AccountJsonField, row: AccountRow): Record<string, unknown> {
+  const raw = field === "credentials_json" ? row.credentials_json : row.metadata_json;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    const redacted = redactJsonParseError(error);
+    throw new CorruptAccountRowError(
+      `corrupt account row: account ${row.id} (${row.provider}/${row.kind}) has unreadable ${field}: ${redacted.message}`,
+      row.id,
+      row.provider,
+      row.kind,
+      field,
+      redacted,
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new CorruptAccountRowError(
+      `corrupt account row: account ${row.id} (${row.provider}/${row.kind}) has a non-object ${field} (${
+        parsed === null ? "json null" : Array.isArray(parsed) ? "json array" : `json ${typeof parsed}`
+      })`,
+      row.id,
+      row.provider,
+      row.kind,
+      field,
+    );
+  }
+  return parsed as Record<string, unknown>;
 }
 
 function calculateAuthCooldownUntil(consecutiveAuthFailures: number): string {
@@ -1072,9 +1137,11 @@ function readFailurePhase(value: unknown): AccountFailurePhase | undefined {
 }
 
 function addColumnIfMissing(db: Database, column: string, definition: string): void {
-  try {
-    db.exec(`alter table accounts add column ${column} ${definition}`);
-  } catch {
-    // SQLite throws when the column already exists. That is the desired steady state.
-  }
+  // Column absence is detected by inspection (the same pragma-first pattern
+  // request-logs.ts uses), never by catching: an ALTER TABLE failure such as
+  // a locked database or an IO error must propagate loud instead of silently
+  // skipping the schema migration.
+  const columns = db.query("pragma table_info(accounts)").all() as Array<{ name: string }>;
+  if (columns.some((existing) => existing.name === column)) return;
+  db.exec(`alter table accounts add column ${column} ${definition}`);
 }
