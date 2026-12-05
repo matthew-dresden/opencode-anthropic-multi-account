@@ -1,5 +1,9 @@
+import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import {
+  addPackageNames,
   classifyClaudeCodeReleasePullRequest,
 } from "../../scripts/classify-claude-code-release-pr.mjs";
 
@@ -236,5 +240,74 @@ describe("Claude Code release PR classifier", () => {
     },
   ])("rejects $name", ({ overrides }) => {
     expect(classify(overrides).autoMerge).toBe(false);
+  });
+});
+
+describe("addPackageNames (B-W7-58)", () => {
+  async function makeRepoRoot(): Promise<{ root: string; cleanup: () => Promise<void> }> {
+    const root = await mkdtemp(join(tmpdir(), "canary-classify-repo-"));
+    return {
+      root,
+      cleanup: async () => {
+        await rm(root, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("annotates packageName from the sibling package.json for manifests and changelogs", async () => {
+    const repo = await makeRepoRoot();
+    try {
+      await mkdir(join(repo.root, "packages", "anthropic-multi-account"), { recursive: true });
+      await writeFile(
+        join(repo.root, "packages", "anthropic-multi-account", "package.json"),
+        JSON.stringify({ name: "canary-pkg-a" }),
+      );
+
+      const annotated = addPackageNames([
+        { filename: "packages/anthropic-multi-account/package.json" },
+        { filename: "packages/anthropic-multi-account/CHANGELOG.md" },
+      ], repo.root);
+
+      expect(annotated).toMatchObject([
+        { filename: "packages/anthropic-multi-account/package.json", packageName: "canary-pkg-a" },
+        { filename: "packages/anthropic-multi-account/CHANGELOG.md", packageName: "canary-pkg-a" },
+      ]);
+    } finally {
+      await repo.cleanup();
+    }
+  });
+
+  test("passes non-generated files through without reading anything", async () => {
+    const file = { filename: ".changeset/claude-code-auto-a-1-2-3.md" };
+    expect(addPackageNames([file], join(tmpdir(), "canary-classify-nonrepo"))).toEqual([file]);
+  });
+
+  test("fails loud when a manifest cannot be read instead of silently resurfacing as a manifest-differs verdict", async () => {
+    const repo = await makeRepoRoot();
+    try {
+      await mkdir(join(repo.root, "packages", "drifted-pkg"), { recursive: true });
+      await writeFile(join(repo.root, "packages", "drifted-pkg", "package.json"), "not json at all {");
+
+      const unreadableManifest = (): unknown => addPackageNames([
+        { filename: "packages/drifted-pkg/package.json" },
+      ], repo.root);
+
+      expect(unreadableManifest).toThrow(/drifted-pkg\/package\.json/);
+    } finally {
+      await repo.cleanup();
+    }
+  });
+
+  test("fails loud when the manifest file is missing from the repo instead of returning a nameless file", async () => {
+    const repo = await makeRepoRoot();
+    try {
+      const missingManifest = (): unknown => addPackageNames([
+        { filename: "packages/vanished-pkg/package.json" },
+      ], repo.root);
+
+      expect(missingManifest).toThrow(/vanished-pkg\/package\.json/);
+    } finally {
+      await repo.cleanup();
+    }
   });
 });

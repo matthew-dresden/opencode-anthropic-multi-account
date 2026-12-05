@@ -7,6 +7,20 @@ export interface ClaudeIdentity {
   accountUuid: string;
 }
 
+/** B-W7-55: a candidate that exists but cannot be read or parsed. Absent
+ * candidates (ENOENT) are legitimate silence - a fresh machine has no
+ * ~/.claude.json yet - but a present-and-unreadable one silently degraded to
+ * the empty identity and disabled the heartbeat with no signal anywhere. */
+export interface ClaudeIdentityReadFailure {
+  path: string;
+  cause: string;
+}
+
+export interface ClaudeIdentityLoad {
+  identity: ClaudeIdentity;
+  readFailures: ClaudeIdentityReadFailure[];
+}
+
 interface ClaudeIdentityFile {
   userID?: string;
   accountUuid?: string;
@@ -22,13 +36,27 @@ const EMPTY_IDENTITY: ClaudeIdentity = {
 
 let testOverrideIdentity: ClaudeIdentity | null = null;
 
-function getCandidatePaths(): string[] {
+function isErrnoAbsent(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === "ENOENT") return true;
+  return error instanceof Error && error.message === "ENOENT";
+}
+
+function describeCause(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function getCandidatePathsWithFailures(): {
+  paths: string[];
+  readFailures: ClaudeIdentityReadFailure[];
+} {
   const home = homedir();
   const paths = [
     join(home, ".claude.json"),
     join(home, ".claude", ".claude.json"),
     join(home, ".claude", "claude.json"),
   ];
+  const readFailures: ClaudeIdentityReadFailure[] = [];
 
   try {
     const backupDir = join(home, ".claude", "backups");
@@ -40,42 +68,67 @@ function getCandidatePaths(): string[] {
     for (const backup of backups) {
       paths.push(join(backupDir, backup));
     }
-  } catch {
+  } catch (error) {
+    if (!isErrnoAbsent(error)) {
+      readFailures.push({ path: join(home, ".claude", "backups"), cause: describeCause(error) });
+    }
   }
 
-  return paths;
+  return { paths, readFailures };
 }
 
-function parseIdentityFile(path: string): ClaudeIdentity | null {
+type IdentityFileOutcome =
+  | { kind: "identity"; identity: ClaudeIdentity }
+  | { kind: "no-identity" }
+  | { kind: "absent" }
+  | { kind: "unreadable"; cause: string };
+
+function parseIdentityFile(path: string): IdentityFileOutcome {
   try {
     const data = JSON.parse(readFileSync(path, "utf-8")) as ClaudeIdentityFile;
 
     if (!data.userID) {
-      return null;
+      return { kind: "no-identity" };
     }
 
     return {
-      deviceId: data.userID,
-      accountUuid: data.oauthAccount?.accountUuid ?? data.accountUuid ?? "",
+      kind: "identity",
+      identity: {
+        deviceId: data.userID,
+        accountUuid: data.oauthAccount?.accountUuid ?? data.accountUuid ?? "",
+      },
     };
-  } catch {
-    return null;
+  } catch (error) {
+    if (isErrnoAbsent(error)) {
+      return { kind: "absent" };
+    }
+
+    return { kind: "unreadable", cause: describeCause(error) };
   }
 }
 
-export function loadClaudeIdentity(): ClaudeIdentity {
+export function loadClaudeIdentityWithFailures(): ClaudeIdentityLoad {
   if (testOverrideIdentity) {
-    return testOverrideIdentity;
+    return { identity: testOverrideIdentity, readFailures: [] };
   }
 
-  for (const path of getCandidatePaths()) {
-    const identity = parseIdentityFile(path);
-    if (identity) {
-      return identity;
+  const { paths, readFailures } = getCandidatePathsWithFailures();
+
+  for (const path of paths) {
+    const outcome = parseIdentityFile(path);
+    if (outcome.kind === "identity") {
+      return { identity: outcome.identity, readFailures };
+    }
+    if (outcome.kind === "unreadable") {
+      readFailures.push({ path, cause: outcome.cause });
     }
   }
 
-  return EMPTY_IDENTITY;
+  return { identity: EMPTY_IDENTITY, readFailures };
+}
+
+export function loadClaudeIdentity(): ClaudeIdentity {
+  return loadClaudeIdentityWithFailures().identity;
 }
 
 export function setClaudeIdentityForTest(identity: ClaudeIdentity | null): void {

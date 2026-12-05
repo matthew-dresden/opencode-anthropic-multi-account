@@ -179,7 +179,7 @@ export function classifyClaudeCodeReleasePullRequest({
   };
 }
 
-function addPackageNames(files, repoRoot) {
+export function addPackageNames(files, repoRoot) {
   return files.map((file) => {
     const match = file?.filename?.match(GENERATED_PACKAGE_FILE_PATTERN);
     if (!match) return file;
@@ -191,8 +191,19 @@ function addPackageNames(files, repoRoot) {
         ...file,
         packageName: JSON.parse(readFileSync(join(repoRoot, manifestPath), "utf8")).name,
       };
-    } catch {
-      return file;
+    } catch (error) {
+      // Fail loud (B-W7-58): a manifest I/O or parse error used to be
+      // swallowed, leaving the file without a packageName - which the
+      // classifier then misread as "package manifest differs from the
+      // release plan". An unreadable manifest is broken classification
+      // infrastructure, not a classification outcome, so it fails typed
+      // naming the manifest path and the underlying cause.
+      const cause = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `release classification could not read the package manifest at ${manifestPath} (${cause});`
+        + " the missing packageName would resurface as a false \u0022package manifest differs from the release plan\u0022 verdict,"
+        + " so the classification aborts instead of emitting a wrong reason.",
+      );
     }
   });
 }
