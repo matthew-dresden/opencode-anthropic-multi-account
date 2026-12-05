@@ -136,8 +136,8 @@ kyoli doctor opencode --run
 ```
 
 `doctor codex --sdk` runs OpenAI SDK smoke checks when the `openai` npm package is
-installed in the current environment. Without that package it reports a warning instead
-of failing the whole doctor run.
+installed in the current environment. Without that package the doctor reports a
+failure and exits non-zero instead of passing the run silently.
 
 Recommended Claude order:
 

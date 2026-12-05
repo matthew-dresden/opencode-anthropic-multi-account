@@ -110,13 +110,56 @@ export async function initCliConfig(
   return existed ? "overwritten" : "created";
 }
 
-async function readConfigFile(path: string): Promise<CliConfig> {
-  try {
-    const parsed = JSON.parse(await readFile(expandPath(path)!, "utf-8")) as unknown;
-    return normalizeConfig(parsed);
-  } catch {
-    return {};
+export class CliConfigError extends Error {
+  readonly path: string;
+
+  constructor(path: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(
+      `Config file could not be loaded: ${path} (${reason}).` +
+        ` Fix the config file or recreate it with 'kyoli config init --force'.`,
+    );
+    this.name = "CliConfigError";
+    this.path = path;
   }
+}
+
+/** The sanitized parse position (the V8 message's offset figure only —
+ * never the message itself, which embeds a content snippet). */
+function getJsonErrorPosition(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const match = /position (\d+)/.exec(message);
+  return match === null ? "unknown" : match[1] ?? "unknown";
+}
+
+async function readConfigFile(path: string): Promise<CliConfig> {
+  const resolvedPath = expandPath(path)!;
+  let raw: string;
+  try {
+    raw = await readFile(resolvedPath, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return {};
+    throw new CliConfigError(path, error);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    // The raw parse error is NOT handed to CliConfigError as the reason:
+    // V8's message embeds a window of file content at the failure position
+    // - a credential fragment if the corruption sits inside adminToken.
+    // The sanitized position (the message's position figure only), the
+    // convention the accounts storage reader landed for the same class
+    // (multi-account-core storage.ts CorruptStorageError's parse arm).
+    throw new CliConfigError(path, new Error(`JSON parse failed at position ${getJsonErrorPosition(error)}`));
+  }
+
+  if (!readRecord(parsed)) {
+    throw new CliConfigError(path, new Error("the top-level value must be a JSON object"));
+  }
+
+  return normalizeConfig(parsed);
 }
 
 function normalizeConfig(value: unknown): CliConfig {

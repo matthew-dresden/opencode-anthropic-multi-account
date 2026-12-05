@@ -572,7 +572,7 @@ export async function runCodexSdkDoctor(
 
   const OpenAI = await loadOpenAIConstructor();
   if (!OpenAI) {
-    checks.push(warnCheck("openai sdk installed", false, "Install the openai npm package to run SDK smoke checks."));
+    checks.push(check("openai sdk installed", false, "Install the openai npm package to run SDK smoke checks."));
     return report("codex-sdk", checks);
   }
 

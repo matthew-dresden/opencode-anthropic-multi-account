@@ -108,6 +108,7 @@ import {
   requiresCodexResetConsumeConfirmation,
   shouldEmitJsonConfirmationRequired,
 } from "./codex-reset-command";
+import { updateAccountEnabledState } from "./account-state";
 
 const CLAUDE_CODE_INTERACTIVE_ONLY_TOOL_NAMES = new Set([
   "AskUserQuestion",
@@ -117,7 +118,11 @@ const CLAUDE_CODE_INTERACTIVE_ONLY_TOOL_NAMES = new Set([
 const MIN_VERIFIED_BUN_TLS_VERSION = "1.3.14";
 
 const command = process.argv[2] ?? "help";
-const cliConfig = await loadCliConfig(process.argv, process.env);
+// `config init` is the repair path for a broken config file: it must run on the
+// broken state it repairs, so the config load is skipped for it.
+const cliConfig = command === "config" && process.argv[3] === "init"
+  ? createDefaultCliConfig()
+  : await loadCliConfig(process.argv, process.env);
 
 if (command === "serve") {
   warnIfAdminTokenMissingForPublicHost(cliConfig);
@@ -684,9 +689,9 @@ async function handleAccountsCommand(
     }
 
     const enable = subcommand === "enable";
-    const updated = await store.update(account.id, { enabled: enable });
+    const updated = await updateAccountEnabledState(store, account, enable);
     const action = enable ? "Enabled" : subcommand === "pause" ? "Paused" : "Disabled";
-    console.log(`${action} account: ${updated?.name ?? account.name} (${account.id})`);
+    console.log(`${action} account: ${updated.name} (${account.id})`);
     return;
   }
 
@@ -1569,8 +1574,8 @@ async function runPoolDoctor(
   });
 
   const checks: DoctorCheck[] = [
-    warnCheck("account inventory", status.total > 0, formatPoolDoctorDetail(status)),
-    warnCheck(
+    check("account inventory", status.total > 0, formatPoolDoctorDetail(status)),
+    check(
       "ready accounts",
       status.ready > 0,
       status.total === 0

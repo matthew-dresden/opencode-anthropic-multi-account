@@ -103,6 +103,19 @@ describe("runClaudeBillingClaimDoctor", () => {
     expect(billingClaim?.detail).not.toContain("claim=five_hour");
   });
 
+  it("fails loud when the response body is unreadable and the downgrade check cannot run", async () => {
+    const store = await createClaudeStore();
+    const fetchImpl = createClaudeFetch("five_hour", { responseBody: "not-json" });
+
+    const report = await runClaudeBillingClaimDoctor(store, config, { fetch: fetchImpl });
+
+    const servedModel = report.checks.find((check) => check.name === "served model");
+    expect(servedModel).toMatchObject({ status: "fail" });
+    expect(servedModel?.detail).toContain("served=unknown");
+    expect(servedModel?.detail).toContain("not readable");
+    expect(getClaudeBillingClaimDoctorExitCode(report)).toBe(1);
+  });
+
   it("fails when the served model is downgraded", async () => {
     const store = await createClaudeStore();
     const fetchImpl = createClaudeFetch("five_hour", { servedModel: "claude-haiku-4-5" });
@@ -117,7 +130,7 @@ describe("runClaudeBillingClaimDoctor", () => {
     expect(getClaudeBillingClaimDoctorExitCode(report)).toBe(1);
   });
 
-  it("does not escalate a subscription claim when the served model is unreadable", async () => {
+  it("fails loud when the served model is unreadable even though the subscription claim passed", async () => {
     const store = await createClaudeStore();
     const fetchImpl = createClaudeFetch("five_hour", { responseBody: "not-json" });
 
@@ -125,11 +138,11 @@ describe("runClaudeBillingClaimDoctor", () => {
 
     expect(report.checks.find((check) => check.name === "billing claim"))
       .toMatchObject({ status: "pass" });
-    expect(report.checks.find((check) => check.name === "served model")).toMatchObject({
-      status: "pass",
-      detail: "requested=claude-opus-5 served=unknown",
-    });
-    expect(getClaudeBillingClaimDoctorExitCode(report)).toBe(0);
+    const servedModel = report.checks.find((check) => check.name === "served model");
+    expect(servedModel).toMatchObject({ status: "fail" });
+    expect(servedModel?.detail).toContain("requested=claude-opus-5 served=unknown");
+    expect(servedModel?.detail).toContain("not readable");
+    expect(getClaudeBillingClaimDoctorExitCode(report)).toBe(1);
   });
 });
 
