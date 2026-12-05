@@ -448,6 +448,8 @@ async function recordAccountResult(
     return;
   }
 
+  // B-W7-81: a non-ok response with no failure signal used to fall through every
+  // ledger branch unrecorded - the transport class now lands in the failure ledger
   await input.accounts.recordFailure(accountId, {
     status: response.status,
     message: `transport failure (status ${response.status})`,
