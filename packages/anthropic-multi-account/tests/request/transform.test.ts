@@ -270,6 +270,32 @@ describe("extractToolNamesFromRequestBody", () => {
       warnSpy.mockRestore();
     }
   });
+
+  // Security redaction pin: V8 SyntaxError messages embed a content snippet
+  // of the parsed input verbatim (the live proxy request body - user
+  // prompts, potentially keys preceding valid JSON) and span newlines (a
+  // log-injection vector too). The warns name the parse position or a fixed
+  // cause class, never error.message (shared/error-utils.ts doctrine).
+  test("parse-failure warns never echo request-body content", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      extractModelIdFromBody("not-json-SECRETMARKER-here");
+      extractToolNamesFromRequestBody("not-json-SECRETMARKER-here");
+      extractModelIdFromBody('{"model":"claude-sonnet-4-6"} trailing-SECRETMARKER');
+      // Unterminated string: V8 reports a tail-anchored "at position N"
+      // (no content snippet) - pins the position branch of the shape.
+      extractModelIdFromBody('{"model":"x');
+
+      expect(warnSpy).toHaveBeenCalledTimes(4);
+      for (const call of warnSpy.mock.calls) {
+        const text = call.map(String).join(" ");
+        expect(text).not.toContain("SECRETMARKER");
+        expect(text).toMatch(/not valid JSON \((?:at position \d+|parse position unavailable)\)/);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
 
 

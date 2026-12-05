@@ -1,4 +1,6 @@
 ---
+"opencode-multi-account-core": patch
+"opencode-codex-multi-account": patch
 "opencode-anthropic-multi-account": patch
 ---
 

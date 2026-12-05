@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveClaudeCodeModelAlias } from "@kyoli-gam/provider-claude-code/opencode";
+import { getJsonErrorPosition } from "../shared/error-utils";
 import { ensureOauthBeta, filterModelBetas, getModelBetas } from "./betas";
 import { claudeCodeIntegration } from "../claude-code";
 import { ANTHROPIC_OAUTH_ADAPTER } from "../shared/constants";
@@ -41,8 +42,16 @@ function warnModelAttributionDegraded(cause: string): void {
   console.warn(`[anthropic-multi-account] model attribution degraded to "unknown": ${cause}`);
 }
 
-function errorCause(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+// Security redaction (shared/error-utils.ts doctrine): the V8 SyntaxError
+// message embeds a content snippet of the parsed input verbatim - the live
+// proxy request body (user prompts, potentially keys preceding valid JSON) -
+// and spans newlines (a log-injection vector). The cause carries the
+// tail-anchored parse position or a fixed class, never error.message.
+function jsonParseCause(error: unknown): string {
+  const position = getJsonErrorPosition(error);
+  return position === "unknown"
+    ? "not valid JSON (parse position unavailable)"
+    : `not valid JSON (at position ${position})`;
 }
 
 function mergeHeaders(target: Record<string, string>, headers: HeadersInit | undefined): void {
@@ -177,8 +186,9 @@ export function extractModelIdFromBody(body: BodyInit | null | undefined): strin
     }
     return resolveClaudeCodeModelAlias(parsed.model);
   } catch (error) {
-    // B-W7-127: the "unknown" contract stays; the parse failure is loud.
-    warnModelAttributionDegraded(`request body is not valid JSON (${errorCause(error)})`);
+    // B-W7-127: the "unknown" contract stays; the parse failure is loud but
+    // never echoes body content (see jsonParseCause).
+    warnModelAttributionDegraded(`request body is ${jsonParseCause(error)}`);
     return "unknown";
   }
 }
@@ -225,8 +235,9 @@ export function extractToolNamesFromRequestBody(body: string | undefined): strin
   } catch (error) {
     // Fail typed (B-W7-125): the [] contract stays - the observation
     // degrades, never throws - but a lost parse is never silent: the warn
-    // names the lost tool-name observation and its cause.
-    console.warn(`[anthropic-multi-account] tool-name observation lost: request body is not valid JSON (${errorCause(error)})`);
+    // names the lost tool-name observation with a redacted cause (never
+    // error.message; see jsonParseCause).
+    console.warn(`[anthropic-multi-account] tool-name observation lost: request body is ${jsonParseCause(error)}`);
     return [];
   }
 }
