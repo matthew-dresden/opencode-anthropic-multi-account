@@ -1,5 +1,13 @@
 # opencode-multi-account-core
 
+## 0.3.47
+
+### Patch Changes
+
+- [`2c57d58`](https://github.com/other-yuka/kyoli-gam/commit/2c57d582b76e6b4aa31ef10d97371310fe6e6a39) Thanks [@matthewdresden-opencode-mcp[bot]](https://github.com/matthewdresden-opencode-mcp%5Bbot%5D)! - Fix: a Codex account without a uuid can no longer claim a successful re-auth (B-W7-31 closed)
+  
+  The Codex re-auth flow skipped `replaceAccountCredentials` when the account record carried no uuid, yet still printed "re-authenticated successfully" - the freshly minted refresh token was silently dropped while the operator was told it was saved. The flow now fails typed: `ReauthIdentityMissingError` names the account and the missing identity, carries the remediation (delete the account, re-add it to mint a fresh identity, re-run), and the success print fires only after the credential replacement actually happened. A failing replacement still propagates and never reports success.
+
 ## 0.3.46
 
 ### Patch Changes
