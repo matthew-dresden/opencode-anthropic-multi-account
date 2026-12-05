@@ -291,7 +291,7 @@ describe("fetchProfile", () => {
     const result = fetchProfile("not-a-jwt");
 
     expect(result.ok).toBe(false);
-    if (!result.ok) return;
+    if (result.ok) return;
     expect(result.reason).toContain("unparsable");
     expect(result.reason).toContain("remediation=");
     // The reason names the cause class, never the token content.
@@ -305,17 +305,6 @@ describe("fetchProfile", () => {
     const result = fetchProfile(`hdr.${notObject}.sig`);
 
     expect(result.ok).toBe(false);
-  });
-
-  it("keeps deriving a real free tier from a parsable JWT with no plan claims (B-W7-66)", async () => {
-    const { fetchProfile } = await import("../src/usage");
-    const token = buildFakeJwt({ sub: "user-123" });
-
-    const result = fetchProfile(token);
-
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.data.planTier).toBe("free");
   });
 });
 

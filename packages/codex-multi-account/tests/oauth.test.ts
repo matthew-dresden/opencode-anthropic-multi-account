@@ -293,7 +293,10 @@ describe("refreshAccessToken", () => {
 
     expect(error.name).toBe("CodexTokenResponseError");
     expect(error.message).toContain("expires_in");
-    expect(error.message).not.toBe("");
+    // Bind the typed construction: a generic-Error regression (a raw
+    // ValiError) carries neither the typed surface nor the remediation.
+    expect(error.message).toContain("failed schema validation");
+    expect(error.message).toContain("remediation=");
   });
 
   test("sends Content-Type application/x-www-form-urlencoded", async () => {
