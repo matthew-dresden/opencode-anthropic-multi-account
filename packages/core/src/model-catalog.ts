@@ -21,7 +21,14 @@ export function createCachedModelList(options: CachedModelListOptions): CachedMo
       if (cache && cache.expiresAt > now()) return cache.models;
 
       const liveModels = [...await options.fetchLive()];
-      if (liveModels.length === 0) return [...options.fallback()];
+      if (liveModels.length === 0) {
+        // B-W7-82: the fallback swap must never be silent - the operator
+        // has to know the catalog is serving stale/fallback data.
+        console.error(
+          "[multi-account-core] the model catalog upstream returned zero models; serving the fallback catalog - the swap is NOT silent",
+        );
+        return [...options.fallback()];
+      }
 
       cache = {
         expiresAt: now() + options.ttlMs,

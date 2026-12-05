@@ -285,10 +285,19 @@ export async function startOAuthServer(): Promise<{ port: number; redirectUri: s
   }
 
   const server = createServer(async (request, response) => {
-    const result = handleOAuthRequest(`http://localhost:${OAUTH_PORT}${request.url ?? "/"}`);
-    response.statusCode = result.status;
-    for (const [key, value] of result.headers) response.setHeader(key, value);
-    response.end(await result.text());
+    // B-W7-106: a malformed request URL throws inside new URL - an unhandled
+    // rejection here hung the callback server and the browser with it. The
+    // callback answers typed instead.
+    try {
+      const result = handleOAuthRequest(`http://localhost:${OAUTH_PORT}${request.url ?? "/"}`);
+      response.statusCode = result.status;
+      for (const [key, value] of result.headers) response.setHeader(key, value);
+      response.end(await result.text());
+    } catch (error) {
+      response.statusCode = 400;
+      response.setHeader("content-type", "text/plain");
+      response.end(`bad oauth callback request: ${error instanceof Error ? error.message : String(error)}`);
+    }
   });
   await listen(server, OAUTH_PORT);
   oauthServer = {

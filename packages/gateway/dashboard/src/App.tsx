@@ -343,6 +343,19 @@ export function App() {
         requestJson<StickySessionsResponse>("/admin/sticky-sessions"),
       ]);
 
+      // B-W7-105: a 200 response missing its expected data payloads is a
+      // malformed success - rendering it as an empty dashboard is
+      // indistinguishable from "no accounts". Surface it in the banner.
+      const missingPayloads = [
+        ...(status.data === undefined ? ["account status"] : []),
+        ...(accounts.data === undefined ? ["accounts"] : []),
+        ...(logs.data === undefined ? ["request logs"] : []),
+        ...(sessions.data === undefined ? ["sticky sessions"] : []),
+      ];
+      if (missingPayloads.length > 0) {
+        setError(`the admin API returned success without data (${missingPayloads.join(", ")}); the response is malformed`);
+        return;
+      }
       setData({
         health,
         status: status.data ?? [],

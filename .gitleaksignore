@@ -7,3 +7,13 @@
 5b9645607f77b222b2c2b5ec7b1d0f05b552173d:packages/anthropic-multi-account/tests/auth-ux/handler.test.ts:generic-api-key:402
 5b9645607f77b222b2c2b5ec7b1d0f05b552173d:packages/anthropic-multi-account/tests/auth-ux/handler.test.ts:generic-api-key:436
 5b9645607f77b222b2c2b5ec7b1d0f05b552173d:packages/anthropic-multi-account/tests/auth-ux/handler.test.ts:generic-api-key:451
+
+# The PR-61 leak-test fixtures' post-squash fingerprints (the same synthetic
+# canaries as the 5b964560 entries - the squash merge moved the identical
+# fixture content to commit 2455330, producing new fingerprints; verified
+# synthetic by the security judge, asserting credential-fragment ABSENCE in
+# the redacted-surface leak tests).
+2455330fdb4fd1e438ad0c7c7b066772cefcdefc:packages/codex-multi-account/tests/auth-handler.test.ts:generic-api-key:185
+2455330fdb4fd1e438ad0c7c7b066772cefcdefc:packages/codex-multi-account/tests/auth-handler.test.ts:generic-api-key:264
+2455330fdb4fd1e438ad0c7c7b066772cefcdefc:packages/anthropic-multi-account/tests/auth-ux/handler.test.ts:generic-api-key:352
+2455330fdb4fd1e438ad0c7c7b066772cefcdefc:packages/anthropic-multi-account/tests/auth-ux/handler.test.ts:generic-api-key:402
