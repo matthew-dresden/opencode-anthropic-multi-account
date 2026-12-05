@@ -196,6 +196,62 @@ describe("token", () => {
       expect(client.logs[0]?.message).toContain("network error");
     });
 
+    test("falls back to stderr when the app log rejects on an HTTP refresh failure", async () => {
+      const client = createMockClient();
+      client.app.log = async () => {
+        throw new Error("app log transport unavailable");
+      };
+      const mockFetch = vi.fn(() => Promise.resolve(new Response("", { status: 401 })));
+      globalThis.fetch = mockFetch;
+
+      const stderrWrites: string[] = [];
+      const stderrSpy = vi
+        .spyOn(process.stderr, "write")
+        .mockImplementation((chunk: Uint8Array | string) => {
+          stderrWrites.push(String(chunk));
+          return true;
+        });
+      try {
+        const result = await refreshToken("old-refresh", "account-log-down-401", client);
+
+        expect(result).toEqual({ ok: false, permanent: true, status: 401 });
+        expect(client.logs.length).toBe(0);
+        expect(stderrWrites.length).toBe(1);
+        expect(stderrWrites[0]).toContain("Token refresh failed: 401");
+        expect(stderrWrites[0]).toContain("account-log-down-401");
+      } finally {
+        stderrSpy.mockRestore();
+      }
+    });
+
+    test("falls back to stderr when the app log rejects on a network refresh failure", async () => {
+      const client = createMockClient();
+      client.app.log = async () => {
+        throw new Error("app log transport unavailable");
+      };
+      const mockFetch = vi.fn(() => Promise.reject(new Error("network error")));
+      globalThis.fetch = mockFetch;
+
+      const stderrWrites: string[] = [];
+      const stderrSpy = vi
+        .spyOn(process.stderr, "write")
+        .mockImplementation((chunk: Uint8Array | string) => {
+          stderrWrites.push(String(chunk));
+          return true;
+        });
+      try {
+        const result = await refreshToken("old-refresh", "account-log-down-net", client);
+
+        expect(result).toEqual({ ok: false, permanent: false });
+        expect(client.logs.length).toBe(0);
+        expect(stderrWrites.length).toBe(1);
+        expect(stderrWrites[0]).toContain("Token refresh network error");
+        expect(stderrWrites[0]).toContain("account-log-down-net");
+      } finally {
+        stderrSpy.mockRestore();
+      }
+    });
+
     test("returns ok:false permanent:true when empty refresh token is passed", async () => {
       const client = createMockClient();
       const mockFetch = vi.fn(() => Promise.resolve(new Response("")));

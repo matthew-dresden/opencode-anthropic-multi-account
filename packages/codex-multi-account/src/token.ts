@@ -18,6 +18,31 @@ import {
 const PERMANENT_FAILURE_STATUSES = new Set([400, 401, 403]);
 const refreshMutexByAccountId = new Map<string, Promise<TokenRefreshResult>>();
 
+// B-W7-146: the refresh-failure log must not vanish. PluginClient exposes a
+// single log sink (client.app.log); if that sink itself rejects, the same line
+// is re-emitted to process.stderr - a channel that cannot be the failing sink.
+function logRefreshFailure(
+  client: PluginClient,
+  level: "error" | "warn",
+  message: string,
+  accountId: string,
+): Promise<void> {
+  return client.app
+    .log({
+      body: {
+        service: OPENAI_OAUTH_ADAPTER.serviceLogName,
+        level,
+        message,
+        extra: { accountId },
+      },
+    })
+    .catch(() => {
+      process.stderr.write(
+        `[codex-multi-account] ${level}: ${message} (accountId: ${accountId})\n`,
+      );
+    });
+}
+
 export function isTokenExpired(account: Pick<ManagedAccount, "accessToken" | "expiresAt">): boolean {
   if (!account.accessToken || !account.expiresAt) return true;
   return account.expiresAt <= Date.now() + TOKEN_EXPIRY_BUFFER_MS;
@@ -52,16 +77,12 @@ export async function refreshToken(
 
       if (!response.ok) {
         const isPermanent = PERMANENT_FAILURE_STATUSES.has(response.status);
-        await client.app
-          .log({
-            body: {
-              service: OPENAI_OAUTH_ADAPTER.serviceLogName,
-              level: isPermanent ? "error" : "warn",
-              message: `Token refresh failed: ${response.status}${isPermanent ? " (permanent)" : ""}`,
-              extra: { accountId },
-            },
-          })
-          .catch(() => {});
+        await logRefreshFailure(
+          client,
+          isPermanent ? "error" : "warn",
+          `Token refresh failed: ${response.status}${isPermanent ? " (permanent)" : ""}`,
+          accountId,
+        );
 
         return { ok: false, permanent: isPermanent, status: response.status };
       }
@@ -77,16 +98,12 @@ export async function refreshToken(
 
       return { ok: true, patch };
     } catch (error) {
-      await client.app
-        .log({
-          body: {
-            service: OPENAI_OAUTH_ADAPTER.serviceLogName,
-            level: "warn",
-            message: `Token refresh network error: ${error instanceof Error ? error.message : String(error)}`,
-            extra: { accountId },
-          },
-        })
-        .catch(() => {});
+      await logRefreshFailure(
+        client,
+        "warn",
+        `Token refresh network error: ${error instanceof Error ? error.message : String(error)}`,
+        accountId,
+      );
       return { ok: false, permanent: false };
     } finally {
       clearTimeout(timeout);

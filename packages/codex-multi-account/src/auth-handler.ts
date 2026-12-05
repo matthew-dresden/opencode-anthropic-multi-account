@@ -375,13 +375,11 @@ async function addMoreAccountsLoop(
     const methodResult = await selectMethodAndStartFlow();
     if (!methodResult) break;
 
-    let flow: OAuthFlowResult;
-    try {
-      flow = methodResult.flow;
-    } catch {
-      console.log("\n❌ Failed to start OAuth flow.\n");
-      break;
-    }
+    // B-W7-145: the former try/catch here wrapped the plain property read
+    // `methodResult.flow`, which cannot throw - `methodResult` is guaranteed
+    // non-null by the guard above, so the handler was dead code. The real
+    // throwing await (`flow.callback()`) keeps its own live handler below.
+    const flow = methodResult.flow;
 
     if (flow.url) {
       openBrowser(flow.url);
