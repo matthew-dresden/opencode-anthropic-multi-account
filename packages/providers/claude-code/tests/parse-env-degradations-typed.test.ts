@@ -1,5 +1,5 @@
-import { describe, expect, it, vi, afterEach } from "vitest";
-import { MemoryAccountStore, StickyAccountPool } from "@kyoli-gam/core";
+import { describe, expect, it, vi, afterEach, type MockInstance } from "vitest";
+import { MemoryAccountStore, StickyAccountPool, type GatewayRequestContext } from "@kyoli-gam/core";
 import {
   clampEffortAfterRejection,
   clampUnsupportedEffortInBody,
@@ -33,7 +33,7 @@ async function createOAuthStore(): Promise<MemoryAccountStore> {
   return store;
 }
 
-function messagesContext(sessionKey: string, extraBody: Record<string, unknown> = {}) {
+function messagesContext(sessionKey: string, extraBody: Record<string, unknown> = {}): GatewayRequestContext {
   const body = {
     model: "claude-code/claude-sonnet-4-5",
     max_tokens: 64,
@@ -53,7 +53,7 @@ function messagesContext(sessionKey: string, extraBody: Record<string, unknown> 
   };
 }
 
-function loggedErrorLines(spy: ReturnType<typeof vi.spyOn>): string {
+function loggedErrorLines(spy: MockInstance<typeof console.error>): string {
   return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
 }
 

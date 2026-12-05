@@ -99,7 +99,7 @@ describe("B-W7-119: the derived-profile fallback chains name their source", () =
   const fixturePath = "../../src/fixtures/defaults/cc-derived-defaults.json";
 
   function loggedLines(spy: ReturnType<typeof vi.spyOn>): string {
-    return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
+    return spy.mock.calls.map((call: unknown[]) => call.map((part: unknown) => String(part)).join(" ")).join("\n");
   }
 
   test("no configured source lands on the hardcoded literal, loudly", async () => {

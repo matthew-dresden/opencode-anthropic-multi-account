@@ -378,7 +378,7 @@ describe("B-W7-36: a blocked schema migration propagates loud - no bare catch ov
       expect(thrown, "a locked database must fail the migration loud, never be swallowed").toBeInstanceOf(
         SqliteError,
       );
-      expect((thrown as SqliteError).code).toBe("SQLITE_BUSY");
+      expect((thrown as InstanceType<typeof SqliteError>).code).toBe("SQLITE_BUSY");
 
       seed.exec("rollback");
       seed.close();

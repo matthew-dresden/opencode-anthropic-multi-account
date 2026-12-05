@@ -106,7 +106,7 @@ describe("oauth cache migration", () => {
 
 describe("B-W7-118: the oauth config cache fails loud instead of silently wiping or vanishing", () => {
   function loggedLines(spy: ReturnType<typeof vi.spyOn>): string {
-    return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
+    return spy.mock.calls.map((call: unknown[]) => call.map((part: unknown) => String(part)).join(" ")).join("\n");
   }
 
   function canonicalPayload(): {

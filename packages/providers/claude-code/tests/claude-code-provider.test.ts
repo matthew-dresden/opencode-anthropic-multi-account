@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { MemoryAccountStore, ModelRegistry, StickyAccountPool } from "@kyoli-gam/core";
+import {
+  MemoryAccountStore,
+  ModelRegistry,
+  StickyAccountPool,
+  type ProviderUsageRefreshResult,
+} from "@kyoli-gam/core";
 import {
   applyClaudeCodeUpstreamBodyFields,
   checkClaudeCodeTemplateDrift,
@@ -1293,7 +1298,11 @@ describe("createClaudeCodeProvider", () => {
       },
     });
 
-    const refreshed = await provider.refreshUsage?.({ account });
+    // Runtime-honest: ok:true is asserted immediately below; the core union type only
+    // carries `metadata` on the ok:true variant.
+    const refreshed = (await provider.refreshUsage?.({ account })) as
+      | Extract<ProviderUsageRefreshResult, { ok: true }>
+      | undefined;
 
     expect(refreshed?.ok).toBe(true);
     expect(refreshed?.metadata?.planTier).toBe("max");
@@ -1373,7 +1382,11 @@ describe("createClaudeCodeProvider", () => {
       }),
     });
 
-    const refreshed = await provider.refreshUsage?.({ account });
+    // Runtime-honest: ok:true is asserted immediately below; the core union type only
+    // carries `metadata` on the ok:true variant.
+    const refreshed = (await provider.refreshUsage?.({ account })) as
+      | Extract<ProviderUsageRefreshResult, { ok: true }>
+      | undefined;
 
     expect(refreshed?.ok).toBe(true);
     expect(refreshed?.metadata?.cachedUsageAt).toBe(oldUsageAt);

@@ -97,7 +97,7 @@ describe("core/account-manager", () => {
       observedAt: now,
       expectedRateLimitObservedAt: null,
     });
-    await manager.markSuccessAtRevision(activeUuid, captureRateLimitRevision(manager.getActiveAccount()!));
+    await manager.markSuccessAtRevision!(activeUuid, captureRateLimitRevision(manager.getActiveAccount()!));
     await manager.refresh();
 
     expect(manager.getActiveAccount()).toMatchObject({
@@ -193,7 +193,7 @@ describe("core/account-manager", () => {
     const otherSession = await manager.selectAccount("session-b");
     const otherSessionUuid = getUuid(otherSession?.uuid);
 
-    await manager.markSuccessAtRevision(reboundUuid, reboundRevision ?? null);
+    await manager.markSuccessAtRevision!(reboundUuid, reboundRevision ?? null);
     const stickyAgain = await manager.selectAccount("session-a");
 
     expect(reboundUuid).not.toBe(firstUuid);
@@ -220,12 +220,12 @@ describe("core/account-manager", () => {
         throw new Error("Expected two accounts");
       }
 
-      await manager.applyUsageCacheAtRevision(overPace.uuid, {
+      await manager.applyUsageCacheAtRevision!(overPace.uuid, {
         five_hour: null,
         seven_day: { utilization: 80, resets_at: new Date(Date.now() + 6 * 24 * 60 * 60 * 1000).toISOString() },
         seven_day_sonnet: null,
       }, { expectedRateLimitRevision: captureRateLimitRevision(overPace) });
-      await manager.applyUsageCacheAtRevision(underPace.uuid, {
+      await manager.applyUsageCacheAtRevision!(underPace.uuid, {
         five_hour: null,
         seven_day: { utilization: 60, resets_at: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString() },
         seven_day_sonnet: null,
@@ -358,7 +358,7 @@ describe("core/account-manager", () => {
     const activeUuid = getUuid(manager.getActiveAccount()?.uuid);
     const firstObservedAt = Date.now();
 
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 100, resets_at: new Date(Date.now() + 60_000).toISOString() },
       seven_day: null,
       seven_day_sonnet: null,
@@ -367,7 +367,7 @@ describe("core/account-manager", () => {
       expectedRateLimitRevision: captureRateLimitRevision(manager.getActiveAccount()!),
     });
     await manager.refresh();
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 0, resets_at: new Date(Date.now() + 3_600_000).toISOString() },
       seven_day: { utilization: 40, resets_at: new Date(Date.now() + 86_400_000).toISOString() },
       seven_day_sonnet: null,
@@ -394,7 +394,7 @@ describe("core/account-manager", () => {
     await manager.markRateLimited(activeUuid, 60_000);
     const rateLimitRevision = await manager.markRateLimitedAtRevision!(activeUuid, 60_000);
 
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 20, resets_at: null },
       seven_day: null,
       seven_day_sonnet: null,
@@ -430,7 +430,7 @@ describe("core/account-manager", () => {
       account.cachedUsageAt = now - 1_000;
     });
 
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 30, resets_at: null },
       seven_day: null,
       seven_day_sonnet: null,
@@ -475,7 +475,7 @@ describe("core/account-manager", () => {
     });
 
     now += 60 * 60 * 1000;
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 20, resets_at: null },
       seven_day: { utilization: 30, resets_at: null },
       seven_day_sonnet: null,
@@ -498,7 +498,7 @@ describe("core/account-manager", () => {
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
     const manager = await AccountManager.create(new AccountStore(), createAuth("seed"));
     const activeUuid = getUuid(manager.getActiveAccount()?.uuid);
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 100, resets_at: new Date(now + 12 * 60 * 60 * 1000).toISOString() },
       seven_day: null,
       seven_day_sonnet: null,
@@ -577,7 +577,7 @@ describe("core/account-manager", () => {
     );
 
     now += 60_001;
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 25, resets_at: null },
       seven_day: null,
       seven_day_sonnet: null,
@@ -617,7 +617,7 @@ describe("core/account-manager", () => {
     });
 
     now += 60_001;
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 25, resets_at: null },
       seven_day: null,
       seven_day_sonnet: null,
@@ -643,7 +643,7 @@ describe("core/account-manager", () => {
     const activeUuid = getUuid(manager.getActiveAccount()?.uuid);
     const staleFetchObservedAt = now;
     const staleRateLimitRevision = captureRateLimitRevision(manager.getActiveAccount()!);
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 20, resets_at: null },
       seven_day: null,
       seven_day_sonnet: null,
@@ -655,7 +655,7 @@ describe("core/account-manager", () => {
     now += 100;
     await manager.markRateLimited(activeUuid, 60_000);
     now += 100;
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 100, resets_at: new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString() },
       seven_day: null,
       seven_day_sonnet: null,
@@ -700,7 +700,7 @@ describe("core/account-manager", () => {
     const observedToken = await manager.markRateLimitedAtRevision!(activeUuid, 60_000, {
       usage: rateLimitUsage,
     });
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 10, resets_at: null },
       seven_day: null,
       seven_day_sonnet: null,
@@ -732,7 +732,7 @@ describe("core/account-manager", () => {
 
     const firstToken = await manager.markRateLimitedAtRevision!(activeUuid, 60_000);
     const secondToken = await manager.markRateLimitedAtRevision!(activeUuid, 60_000);
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 25, resets_at: null },
       seven_day: null,
       seven_day_sonnet: null,
@@ -769,8 +769,8 @@ describe("core/account-manager", () => {
     const staleRateLimitRevision = captureRateLimitRevision(manager.getActiveAccount()!);
 
     const rateLimitRevision = await manager.markRateLimitedAtRevision!(activeUuid, 60_000);
-    await manager.markSuccessAtRevision(activeUuid, rateLimitRevision ?? null);
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.markSuccessAtRevision!(activeUuid, rateLimitRevision ?? null);
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: {
         utilization: 100,
         resets_at: new Date(now + 60 * 60 * 1000).toISOString(),
@@ -802,8 +802,8 @@ describe("core/account-manager", () => {
     const activeUuid = getUuid(manager.getActiveAccount()?.uuid);
     const rateLimitRevision = await manager.markRateLimitedAtRevision!(activeUuid, 60_000);
 
-    await manager.markSuccessAtRevision(activeUuid, rateLimitRevision ?? null);
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.markSuccessAtRevision!(activeUuid, rateLimitRevision ?? null);
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: {
         utilization: 100,
         resets_at: new Date(now + 60 * 60 * 1000).toISOString(),
@@ -840,11 +840,11 @@ describe("core/account-manager", () => {
       seven_day: null,
       seven_day_sonnet: null,
     };
-    await manager.applyUsageCacheAtRevision(activeUuid, availableUsage, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, availableUsage, {
       observedAt: now,
       expectedRateLimitRevision: rateLimitRevision,
     });
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: {
         utilization: 100,
         resets_at: new Date(now + 60 * 60 * 1000).toISOString(),
@@ -884,11 +884,11 @@ describe("core/account-manager", () => {
       seven_day_sonnet: null,
     };
 
-    await manager.applyUsageCacheAtRevision(activeUuid, availableUsage, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, availableUsage, {
       observedAt: now,
       expectedRateLimitRevision,
     });
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: {
         utilization: 100,
         resets_at: new Date(now + 60 * 60 * 1000).toISOString(),
@@ -938,7 +938,7 @@ describe("core/account-manager", () => {
       access: "replacement-access",
       expires: now + 60_000,
     }, { email: "replacement@example.test" });
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: {
         utilization: 100,
         resets_at: new Date(now + 2 * 60 * 60 * 1000).toISOString(),
@@ -979,7 +979,7 @@ describe("core/account-manager", () => {
     now += 100;
     await manager.markRateLimited(activeUuid, 60_000);
     now += 100;
-    await manager.markSuccessAtRevision(activeUuid, requestRateLimitRevision);
+    await manager.markSuccessAtRevision!(activeUuid, requestRateLimitRevision);
     await manager.refresh();
 
     expect(manager.getActiveAccount()).toMatchObject({
@@ -1002,7 +1002,7 @@ describe("core/account-manager", () => {
     const manager = await AccountManager.create(new AccountStore(), createAuth("seed"));
     const activeUuid = getUuid(manager.getActiveAccount()?.uuid);
 
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 100, resets_at: new Date(now + 10_000).toISOString() },
       seven_day: { utilization: 100, resets_at: new Date(now + 25_000).toISOString() },
       seven_day_sonnet: null,
@@ -1055,7 +1055,7 @@ describe("core/account-manager", () => {
     const manager = await AccountManager.create(new AccountStore(), createAuth("seed"));
     const activeUuid = getUuid(manager.getActiveAccount()?.uuid);
 
-    await manager.applyUsageCacheAtRevision(activeUuid, {
+    await manager.applyUsageCacheAtRevision!(activeUuid, {
       five_hour: { utilization: 20, resets_at: null },
       seven_day: { utilization: 30, resets_at: null },
       seven_day_sonnet: {
@@ -1093,12 +1093,12 @@ describe("core/account-manager", () => {
       throw new Error("Expected two accounts");
     }
 
-    await manager.applyUsageCacheAtRevision(overThreshold.uuid, {
+    await manager.applyUsageCacheAtRevision!(overThreshold.uuid, {
       five_hour: { utilization: 2, resets_at: null },
       seven_day: null,
       seven_day_sonnet: null,
     }, { expectedRateLimitRevision: captureRateLimitRevision(overThreshold) });
-    await manager.applyUsageCacheAtRevision(fractionalPercent.uuid, {
+    await manager.applyUsageCacheAtRevision!(fractionalPercent.uuid, {
       five_hour: { utilization: 0.96, resets_at: null },
       seven_day: null,
       seven_day_sonnet: null,
@@ -1121,7 +1121,7 @@ describe("core/account-manager", () => {
     const [first, second] = manager.getAccounts();
     if (!first?.uuid || !second?.uuid) throw new Error("Expected two accounts");
 
-    await manager.applyUsageCacheAtRevision(first.uuid, {
+    await manager.applyUsageCacheAtRevision!(first.uuid, {
       five_hour: { utilization: 100, resets_at: new Date(now + 60 * 60 * 1000).toISOString() },
       seven_day: null,
       seven_day_sonnet: null,

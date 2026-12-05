@@ -166,7 +166,7 @@ describe("Claude Code release PR classifier", () => {
             status: "removed",
             additions: 0,
             deletions: 5,
-            patch: generatedReleaseFiles[0].patch,
+            patch: generatedReleaseFiles[0]!.patch,
           },
         ],
       },

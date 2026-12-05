@@ -825,7 +825,7 @@ describe("createCodexChatGPTProvider", () => {
       upstreamUrl: "https://chatgpt.com/backend-api/codex/memories/trace_summarize?source=memory",
       requestBody: '{ "model": "gpt-5.6", "traces": [] }',
       responseBody: '{"output":[]}',
-      responseHeaders: { "content-type": "application/json" },
+      responseHeaders: { "content-type": "application/json" } as Record<string, string>,
     },
     {
       route: "/backend-api/codex/realtime/calls",
@@ -836,7 +836,7 @@ describe("createCodexChatGPTProvider", () => {
       responseHeaders: {
         "content-type": "application/sdp",
         location: "/v1/realtime/calls/calls/rtc_test",
-      },
+      } as Record<string, string>,
     },
   ] as const)("forwards $route as a raw Codex control request", async ({
     route,

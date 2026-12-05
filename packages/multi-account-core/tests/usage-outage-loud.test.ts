@@ -1,6 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from "vitest";
 import { createRateLimitHandlers } from "../src/rate-limit";
+import type { RateLimitRevision } from "../src/account-manager";
 import type { ManagedAccount, PluginClient, UsageLimits } from "../src/types";
+
+// RateLimitRevision is a compile-time brand over a plain epoch-ms number; the cast is runtime-honest.
+function asRevision(ms: number): RateLimitRevision {
+  return ms as RateLimitRevision;
+}
 
 function createAccount(overrides: Partial<ManagedAccount> = {}): ManagedAccount {
   return {
@@ -29,7 +35,7 @@ function createClient(): PluginClient {
 function createManager() {
   return {
     markRateLimited: vi.fn(async () => {}),
-    markRateLimitedAtRevision: vi.fn(async () => Date.now()),
+    markRateLimitedAtRevision: vi.fn(async () => asRevision(Date.now())),
     applyUsageCache: vi.fn(async () => {}),
     applyUsageCacheAtRevision: vi.fn(async () => {}),
     getAccountCount: vi.fn(() => 2),
@@ -47,7 +53,7 @@ describe("B-W7-32: a usage-API outage degrades loudly, its reason never discarde
     showToast: vi.fn(async () => {}),
   });
 
-  let errorSpy: ReturnType<typeof vi.spyOn>;
+  let errorSpy: MockInstance<typeof console.error>;
 
   beforeEach(() => {
     fetchUsage.mockReset();

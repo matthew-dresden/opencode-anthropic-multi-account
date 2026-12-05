@@ -61,6 +61,10 @@ function createMockPoolChainManager(accounts: ManagedAccount[]): MockPoolChainMa
       activeUuid = uuid;
       rateLimitedUntil.delete(uuid);
     }),
+    markSuccess: vi.fn(async (uuid: string) => {
+      activeUuid = uuid;
+    }),
+    applyUsageCache: vi.fn(async () => {}),
     markAuthFailure: vi.fn(async () => {}),
     markRevoked: vi.fn(async () => {}),
     hasAnyUsableAccount: vi.fn(() => true),

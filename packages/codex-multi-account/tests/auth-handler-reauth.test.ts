@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { ReauthIdentityMissingError, wrapCallbackWithAccountReplace, type OAuthFlowResult } from "../src/auth-handler";
 import type { AccountManager } from "../src/account-manager";
 import type { ManagedAccount, OAuthCredentials } from "../src/types";
@@ -42,7 +42,7 @@ function makeManager(replaceAccountCredentials: AccountManager["replaceAccountCr
 }
 
 describe("re-auth credential replacement (B-W7-31)", () => {
-  let consoleLogSpy: ReturnType<typeof vi.spyOn<typeof console, "log">>;
+  let consoleLogSpy: MockInstance<typeof console.log>;
 
   afterEach(() => {
     vi.restoreAllMocks();

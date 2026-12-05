@@ -20,7 +20,7 @@ function setEnv(name: string, value: string | undefined): void {
 }
 
 function loggedLines(spy: ReturnType<typeof vi.spyOn>): string {
-  return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
+  return spy.mock.calls.map((call: unknown[]) => call.map((part: unknown) => String(part)).join(" ")).join("\n");
 }
 
 afterEach(async () => {

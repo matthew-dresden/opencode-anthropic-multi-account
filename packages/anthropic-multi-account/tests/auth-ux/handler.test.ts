@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
 import * as anthropicOAuth from "../../src/oauth/anthropic-oauth";
 import * as ansiModule from "../../src/auth-ux/menu/ansi";
 import * as authMenuModule from "../../src/auth-ux/menu/menu";
@@ -12,8 +12,8 @@ import { CorruptStorageError } from "opencode-multi-account-core";
 import { createMockClient, setupTestEnv } from "../helpers";
 
 describe("auth-handler", () => {
-  let ttySpy: ReturnType<typeof vi.spyOn<typeof ansiModule, "isTTY">>;
-  let consoleLogSpy: ReturnType<typeof vi.spyOn<typeof console, "log">>;
+  let ttySpy: MockInstance<typeof ansiModule.isTTY>;
+  let consoleLogSpy: MockInstance<typeof console.log>;
 
   beforeEach(() => {
     ttySpy = vi.spyOn(ansiModule, "isTTY").mockReturnValue(false);

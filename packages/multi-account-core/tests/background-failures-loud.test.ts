@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createProactiveRefreshQueueForProvider } from "../src/proactive-refresh";
 import { createExecutorForProvider } from "../src/executor";
-import type { AccountStore, PluginClient, PluginConfig, StoredAccount, TokenRefreshResult } from "../src/types";
+import type { ManagedAccount, PluginClient, PluginConfig, StoredAccount, TokenRefreshResult } from "../src/types";
+import { AccountStore } from "../src/account-store";
 import { createMockClient } from "./helpers";
 
 function createConfig(overrides: Partial<PluginConfig> = {}): PluginConfig {
@@ -28,7 +29,8 @@ describe("B-W7-28: a proactive-refresh crash surfaces loud, never debug-only", (
     let scheduledCallback: (() => void) | null = null;
     const originalSetTimeout = globalThis.setTimeout;
     globalThis.setTimeout = ((handler: TimerHandler) => {
-      if (typeof handler === "function") scheduledCallback = handler;
+      // typeof check above already proved handler is a function callback.
+      if (typeof handler === "function") scheduledCallback = handler as () => void;
       return 1 as unknown as ReturnType<typeof setTimeout>;
     }) as unknown as typeof setTimeout;
 
@@ -38,7 +40,12 @@ describe("B-W7-28: a proactive-refresh crash surfaces loud, never debug-only", (
         refreshToken: "rt",
         accessToken: "at",
         expiresAt: Date.now() - 1000,
+        planTier: "",
+        addedAt: Date.now(),
+        lastUsed: 0,
         enabled: true,
+        consecutiveAuthFailures: 0,
+        isAuthDisabled: false,
       };
       const store = {
         load: async () => ({ version: 1 as const, accounts: [account] }),
@@ -80,18 +87,22 @@ describe("B-W7-28: a proactive-refresh crash surfaces loud, never debug-only", (
 });
 
 describe("B-W7-29: executor network errors surface loud and the exhausted message is honest", () => {
-  function createAccount(uuid: string, index = 0): StoredAccount {
+  function createAccount(uuid: string, index = 0): ManagedAccount {
     return {
+      index,
       uuid,
       refreshToken: `rt-${uuid}`,
       accessToken: `at-${uuid}`,
       expiresAt: Date.now() + 60 * 60 * 1000,
-      enabled: true,
+      addedAt: Date.now(),
       lastUsed: Date.now() - index * 1000,
-    } as StoredAccount;
+      enabled: true,
+      consecutiveAuthFailures: 0,
+      isAuthDisabled: false,
+    };
   }
 
-  function createRotatingManager(accounts: StoredAccount[]) {
+  function createRotatingManager(accounts: ManagedAccount[]) {
     let selectIndex = 0;
     return {
       getAccountCount: vi.fn(() => accounts.length),
@@ -101,6 +112,7 @@ describe("B-W7-29: executor network errors surface loud and the exhausted messag
         selectIndex += 1;
         return account ?? null;
       }),
+      markSuccess: vi.fn(async () => {}),
       markSuccessAtRevision: vi.fn(async () => {}),
       markAuthFailure: vi.fn(async () => {}),
       markRevoked: vi.fn(async () => {}),
@@ -109,11 +121,11 @@ describe("B-W7-29: executor network errors surface loud and the exhausted messag
     };
   }
 
-  function createQueuedRuntimeFactory(outcomesByUuid: Record<string, unknown[]>) {
+  function createQueuedRuntimeFactory(outcomesByUuid: Record<string, Array<Response | Error>>) {
     const calls: string[] = [];
     return {
       getRuntime: vi.fn(async (uuid: string) => ({
-        fetch: async () => {
+        fetch: async (): Promise<Response> => {
           calls.push(uuid);
           const queue = outcomesByUuid[uuid];
           const outcome = queue?.shift();

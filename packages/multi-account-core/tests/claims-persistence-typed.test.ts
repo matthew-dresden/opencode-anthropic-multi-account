@@ -122,7 +122,8 @@ describe("B-W7-25/26/27: background persistence failures surface loud, never sil
     };
 
     (manager as unknown as {
-      syncToOpenCode: (account: { refreshToken: string; accessToken: string; expiresAt: number }) => void;
+      // Matches the real syncToOpenCode signature (Pick<StoredAccount, ...>), whose accessToken/expiresAt are optional.
+      syncToOpenCode: (account: { refreshToken: string; accessToken?: string; expiresAt?: number }) => void;
     }).syncToOpenCode(account);
 
     await store.load();
