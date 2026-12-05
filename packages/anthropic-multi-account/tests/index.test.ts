@@ -191,7 +191,10 @@ describe("index", () => {
     }
   });
 
-  test("auth loader recovers from store when auth payload is not oauth", async () => {
+  // B-W7-151: the 5s vitest default starves this bootstrap-heavy test under
+  // parallel load (observed >20s at ~26x CPU oversubscription); the assertions
+  // are unchanged.
+  test("auth loader recovers from store when auth payload is not oauth", { timeout: 60_000 }, async () => {
     const { dir, cleanup } = await setupTestEnv();
 
     try {
@@ -229,7 +232,10 @@ describe("index", () => {
     }
   });
 
-  test("auth loader returns Anthropic v1 baseURL for oauth mode", async () => {
+  // B-W7-151: the 5s vitest default starves this bootstrap-heavy test under
+  // parallel load (observed >20s at ~26x CPU oversubscription); the assertions
+  // are unchanged.
+  test("auth loader returns Anthropic v1 baseURL for oauth mode", { timeout: 60_000 }, async () => {
     const plugin = await ClaudeMultiAuthPlugin({ client: createMockClient() } as any);
     const auth = plugin.auth!;
     const loaded = await auth.loader!(

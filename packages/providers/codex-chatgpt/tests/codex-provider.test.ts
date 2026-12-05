@@ -3452,7 +3452,13 @@ describe("createCodexChatGPTProvider", () => {
     ]);
   });
 
-  it("polls Codex file finalize retry responses until uploaded", async () => {
+  // B-W7-151: this is pure time-budget starvation, not a logic race - the
+  // poll loop is deterministic, but the injected 25ms wall-clock poll budget
+  // lapses under parallel load before the second finalize lands (observed as
+  // the typed poll-budget-timeout response in CI), and the test body plus
+  // provider bootstrap can exceed the 5s vitest default under load. Headroom
+  // on both; the assertions are unchanged.
+  it("polls Codex file finalize retry responses until uploaded", { timeout: 20_000 }, async () => {
     const store = new MemoryAccountStore();
     await store.create({
       provider: "codex",
@@ -3468,7 +3474,11 @@ describe("createCodexChatGPTProvider", () => {
     const provider = createCodexChatGPTProvider({
       accounts: new StickyAccountPool(store),
       fileFinalizePollDelayMs: 1,
-      fileFinalizeBudgetMs: 25,
+      // B-W7-151: the 25ms wall-clock poll budget lapses under parallel load
+      // before the second finalize lands; 2000ms keeps the same first-retry-
+      // then-uploaded semantics with real headroom (production default is
+      // 30_000ms). The assertions are unchanged.
+      fileFinalizeBudgetMs: 2000,
       fetch: async () => {
         finalizeCalls += 1;
         return new Response(

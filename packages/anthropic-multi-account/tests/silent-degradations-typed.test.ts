@@ -110,7 +110,10 @@ describe("B-W7-49: bootstrap auth sync failure surfaces loud - never debug-only"
     }
   });
 
-  it("an auth-store write failure during bootstrap sync logs an error naming the phase while the plugin still loads", async () => {
+  // B-W7-151: the 5s vitest default starves this bootstrap-heavy test under
+  // parallel load (observed >20s at ~26x CPU oversubscription); the assertions
+  // are unchanged.
+  it("an auth-store write failure during bootstrap sync logs an error naming the phase while the plugin still loads", { timeout: 60_000 }, async () => {
     const env = await setupTestEnv();
     cleanup = env.cleanup;
     await writeFile(
@@ -370,7 +373,10 @@ describe("B-W7-52: persistent heartbeat failures surface loud - the silence ends
     expect(entry?.message).toContain("401");
   });
 
-  it("intermittent failures never log - a success resets the streak (no over-tightening)", async () => {
+  // B-W7-151: the 5s vitest default plus the real-timer heartbeat loop starve
+  // under parallel load (ticks get descheduled; the whole file ran >20s at
+  // ~26x CPU oversubscription); the assertions are unchanged.
+  it("intermittent failures never log - a success resets the streak (no over-tightening)", { timeout: 60_000 }, async () => {
     const client = createMockClient();
     let callCount = 0;
     const fetchMock = vi.fn(async () => {
@@ -392,9 +398,11 @@ describe("B-W7-52: persistent heartbeat failures surface loud - the silence ends
       client,
     });
 
+    // B-W7-151: the 5s waitFor budget starves under parallel load (real-timer
+    // heartbeat ticks get descheduled); the 6-tick assertion is unchanged.
     await vi.waitFor(async () => {
       expect(callCount).toBeGreaterThanOrEqual(6);
-    }, { timeout: 5_000, interval: 20 });
+    }, { timeout: 15_000, interval: 20 });
 
     handle.stop();
 
