@@ -413,8 +413,9 @@ async function saveCachedConfig(hash: string, payload: ClaudeCodeOAuthConfigPayl
     await writeFile(path, JSON.stringify({ entries: { [hash]: payload }, savedAt: Date.now() }, null, 2));
   } catch (cause) {
     // B-W7-118-duplicate: a failed cache write used to disappear, so the
-    // fingerprint cache silently never persisted (the B-W7-95 class) and
-    // every start rescanned the binary with nothing anywhere naming why.
+    // oauth-config cache silently never persisted (the B-W7-95 class of
+    // silent cache failure) and every start rescanned the binary with
+    // nothing anywhere naming why.
     // The write stays best-effort (detection is not failed by it) but the
     // failure is no longer silent.
     console.error(
