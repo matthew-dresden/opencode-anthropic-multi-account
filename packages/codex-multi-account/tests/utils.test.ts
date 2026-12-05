@@ -77,4 +77,21 @@ describe("utils", () => {
 
     await expect(showToast(client, "hello", "warning")).resolves.toBeUndefined();
   });
+
+  // B-W7-142: a toast DELIVERY failure is never invisible - quiet_mode
+  // gates the toast, not the failure record naming the failure.
+  test("a toast delivery failure surfaces on the app log channel", async () => {
+    getConfigMock.mockReturnValue({ quiet_mode: false, debug: false });
+    const client = createMockClient();
+    client.tui.showToast = vi.fn(async () => {
+      throw new Error("tui unavailable");
+    });
+
+    await showToast(client, "hello", "warning");
+
+    expect(client.logs.length).toBe(1);
+    expect(client.logs[0]?.level).toBe("error");
+    expect(client.logs[0]?.message).toMatch(/toast delivery failed/i);
+    expect(client.logs[0]?.message).toMatch(/tui unavailable/);
+  });
 });

@@ -234,6 +234,84 @@ describe("core/executor", () => {
     expect(manager.selectAccount).toHaveBeenCalledWith(expectedStickyKey);
   });
 
+  // B-W7-143: a sticky-key parse failure is never silent - the header
+  // fallback stays (its priority is pinned), but the parse failure is
+  // named on the loud channel first.
+  test("an unparseable body warns on the loud channel and still falls back to the session header", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const account = createAccount();
+    const manager = createSingleAccountManager(account);
+    const runtimeFactory = createQueuedRuntimeFactory({
+      "acct-1": [jsonResponse(200, { ok: true })],
+    });
+    const { executeWithAccountRotation } = createExecutor("Codex");
+
+    try {
+      await executeWithAccountRotation(
+        manager,
+        runtimeFactory,
+        client,
+        "https://api.example.com",
+        {
+          headers: {
+            "x-claude-code-session-id": "session-143",
+          },
+          body: "{ this-is-not-valid-json",
+        },
+      );
+
+      const logged = errorSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(logged).toMatch(/sticky-key/i);
+      expect(logged).toMatch(/parse/i);
+      expect(manager.selectAccount).toHaveBeenCalledWith("session-143");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  // B-W7-143 (regulated bar): V8 SyntaxError messages embed fragments of
+  // the serialized request payload (user prompts) - the loud channel
+  // names the error type and the body byte-length, never body content.
+  test("the sticky-key parse log names no body content", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const account = createAccount();
+    const manager = createSingleAccountManager(account);
+    const runtimeFactory = createQueuedRuntimeFactory({
+      "acct-1": [jsonResponse(200, { ok: true })],
+    });
+    const { executeWithAccountRotation } = createExecutor("Codex");
+    const body = '{ broken-SECRETMARKER-json';
+
+    try {
+      await executeWithAccountRotation(
+        manager,
+        runtimeFactory,
+        client,
+        "https://api.example.com",
+        {
+          headers: {
+            "x-claude-code-session-id": "session-143b",
+          },
+          body,
+        },
+      );
+
+      const logged = errorSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(logged).toMatch(/sticky-key/i);
+      expect(logged).toMatch(/failed to parse/i);
+      expect(logged).toContain(`(${Buffer.byteLength(body, "utf-8")} bytes)`);
+      expect(logged).not.toContain("SECRETMARKER");
+      // The full-line contract: nothing message-derived may trail the
+      // fixed shape on any V8 version.
+      expect(logged).toMatch(
+        /^\[multi-account-core\] sticky-key extraction: the request body \(\d+ bytes\) failed to parse \([A-Za-z]+\); falling back to the session-id header$/,
+      );
+      expect(manager.selectAccount).toHaveBeenCalledWith("session-143b");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   test("handles 429 by calling rate-limit handler", async () => {
     const account = createAccount();
     const manager = createSingleAccountManager(account);
