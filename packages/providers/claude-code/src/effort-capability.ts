@@ -84,6 +84,11 @@ export function clampUnsupportedEffortInBody<TBody extends BodyInit | null | und
     outputConfig.effort = clamped;
     return { body: JSON.stringify(record), changed: true, modelId, effort: clamped };
   } catch {
+    // B-W7-137: an unparseable body used to exit the clamp silently - the
+    // request went upstream with an unsupported effort and no trace.
+    console.error(
+      "[provider-claude-code] the request body is not parseable JSON; the effort clamp cannot apply and the body is sent unclamped - the degradation is NOT silent",
+    );
     return { body, changed: false };
   }
 }
@@ -121,6 +126,11 @@ export function clampEffortAfterRejection<TBody extends BodyInit | null | undefi
     outputConfig.effort = clamped;
     return { body: JSON.stringify(record), changed: true, modelId, effort: clamped };
   } catch {
+    // B-W7-137: an unparseable body used to exit the post-rejection clamp
+    // silently - the retried request went upstream unclamped and no trace.
+    console.error(
+      "[provider-claude-code] the request body is not parseable JSON; the post-rejection effort clamp cannot apply and the body is sent unclamped - the degradation is NOT silent",
+    );
     return { body, changed: false };
   }
 }

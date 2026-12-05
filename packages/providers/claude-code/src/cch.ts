@@ -164,13 +164,20 @@ export function cchForBody(bodyText: string, version?: string): string | null {
 }
 
 export function stampClaudeCodeCch(bodyText: string, version?: string): string {
-  const cch = cchForBody(bodyText, version);
-  if (cch === null) return bodyText;
+  let body: Record<string, unknown>;
   try {
-    const body = JSON.parse(bodyText) as Record<string, unknown>;
-    const { replaced } = replaceBillingCch(body, cch);
-    return replaced ? JSON.stringify(body) : bodyText;
+    body = JSON.parse(bodyText) as Record<string, unknown>;
   } catch {
+    // B-W7-137: an unparseable body used to slip out through cchForBody's
+    // null (and this stamp's own catch) with no trace - the request went
+    // upstream unstamped. The pass-through stays; the silence closes.
+    console.error(
+      "[provider-claude-code] the outbound body is not parseable JSON; the cch stamp cannot apply and the body is sent unstamped - the degradation is NOT silent",
+    );
     return bodyText;
   }
+  const cch = cchForBody(bodyText, version);
+  if (cch === null) return bodyText;
+  const { replaced } = replaceBillingCch(body, cch);
+  return replaced ? JSON.stringify(body) : bodyText;
 }
