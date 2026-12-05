@@ -264,6 +264,38 @@ describe("refreshAccessToken", () => {
     );
   });
 
+  test("fails typed when a 200 token response is not JSON - cause class surfaced, body never echoed (B-W7-69)", async () => {
+    globalThis.fetch = async () => new Response("<html>challenge-page</html>", { status: 200 });
+
+    const error = await refreshAccessToken("refresh-canary").then(
+      () => { throw new Error("expected rejection"); },
+      (caught: unknown) => caught as Error,
+    );
+
+    expect(error.name).toBe("CodexTokenResponseError");
+    expect(error.message).toContain("invalid JSON");
+    expect(error.message).toContain("remediation=");
+    // The raw body is never interpolated: token endpoint bodies can carry
+    // credential material (raw-parse-message doctrine, #39).
+    expect(error.message).not.toContain("challenge-page");
+  });
+
+  test("fails typed with the failed field when a 200 JSON body fails the token schema (B-W7-69)", async () => {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      access_token: "at-canary",
+      expires_in: "soon",
+    }), { status: 200 });
+
+    const error = await refreshAccessToken("refresh-canary").then(
+      () => { throw new Error("expected rejection"); },
+      (caught: unknown) => caught as Error,
+    );
+
+    expect(error.name).toBe("CodexTokenResponseError");
+    expect(error.message).toContain("expires_in");
+    expect(error.message).not.toBe("");
+  });
+
   test("sends Content-Type application/x-www-form-urlencoded", async () => {
     let capturedHeaders: HeadersInit | undefined;
 

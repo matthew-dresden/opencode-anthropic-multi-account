@@ -34,6 +34,21 @@ export class CodexRateLimitResetError extends Error {
   }
 }
 
+/** A 200 response whose payload carries no parsable available_count. The
+ * silent fallback read that broken shape as zero credits, telling the
+ * operator nothing was banked when the response shape was actually broken.
+ * The raw body is carried as a structured field (like
+ * CodexRateLimitResetError), never interpolated into the message. */
+export class CodexResetCreditsShapeError extends Error {
+  constructor(
+    message: string,
+    readonly body?: unknown,
+  ) {
+    super(message);
+    this.name = "CodexResetCreditsShapeError";
+  }
+}
+
 export async function fetchCodexRateLimitResetCredits(input: {
   accessToken: string;
   chatgptAccountId: string;
@@ -110,8 +125,17 @@ async function readJsonOrText(response: Response): Promise<unknown> {
 
 function mapResetCreditsStatus(payload: unknown): CodexRateLimitResetCreditsStatus {
   const record = readRecord(payload);
+  const availableCount = readNumber(record?.available_count ?? record?.availableCount);
+  if (availableCount === undefined) {
+    // A missing count on a 200 used to read as zero credits - the silent
+    // "no credits" degradation. A genuine zero still passes through below.
+    throw new CodexResetCreditsShapeError(
+      "Codex reset credit status carried no parsable available_count (HTTP 200); reading a broken shape as zero credits would tell the operator nothing is banked; remediation=retry the reset credit lookup (a persistently missing count means the upstream response shape changed)",
+      payload,
+    );
+  }
   return {
-    availableCount: readNumber(record?.available_count ?? record?.availableCount) ?? 0,
+    availableCount,
     credits: Array.isArray(record?.credits)
       ? record.credits.map(mapCredit).filter((credit): credit is CodexRateLimitResetCredit => Boolean(credit))
       : [],
