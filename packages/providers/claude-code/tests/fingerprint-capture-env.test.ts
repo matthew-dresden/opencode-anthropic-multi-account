@@ -1,8 +1,6 @@
-import { readFileSync } from "node:fs";
 import { mkdir, readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 import { captureLiveTemplateAsync } from "../src/fingerprint-capture";
@@ -34,21 +32,6 @@ import {
  * are checked together without contacting an upstream provider.
  */
 describe("fingerprint capture environment", () => {
-  const source = readFileSync(
-    join(
-      dirname(fileURLToPath(import.meta.url)),
-      "../src/fingerprint-capture.ts",
-    ),
-    "utf8",
-  );
-  const environmentSource = readFileSync(
-    join(
-      dirname(fileURLToPath(import.meta.url)),
-      "../src/capture-environment.ts",
-    ),
-    "utf8",
-  );
-
   it("strips every alternate-backend switch from the capture child env", () => {
     const parentEnv = Object.fromEntries(
       CLAUDE_CAPTURE_ALTERNATE_BACKEND_ENV_VARS.map((variable) => [variable, "1"]),
@@ -113,13 +96,34 @@ describe("fingerprint capture environment", () => {
     )).toThrow(/unsupported Windows shell characters/);
   });
 
-  it("keeps the capture paths on the shared environment boundary", () => {
-    expect(source).toContain("createClaudeCaptureEnv");
-    expect(source).toContain("withClaudeCaptureSettings");
-    expect(source).toContain("createClaudeCaptureSpawn");
-    expect(source).toContain("--setting-sources");
-    expect(environmentSource).toContain("delete captureEnv[variable]");
-    expect(source).not.toContain("delete process.env.CLAUDE_CODE_USE_BEDROCK");
+  it("deletes alternate-backend variables from the child copy without mutating the parent environment", () => {
+    const parentEnv = {
+      CLAUDE_CODE_USE_BEDROCK: "1",
+      Claude_Code_Use_Bedrock: "mixed-case",
+      claude_code_use_vertex: "lowercase",
+      unrelated: "preserved",
+    } as NodeJS.ProcessEnv;
+    const parentBeforeTeardown = { ...parentEnv };
+    const childEnv = createClaudeCaptureEnv("http://127.0.0.1:1234/capture", parentEnv);
+
+    expect(
+      childEnv.CLAUDE_CODE_USE_BEDROCK,
+      "canonical variable must be deleted from the capture child env",
+    ).toBeUndefined();
+    expect(
+      childEnv.Claude_Code_Use_Bedrock,
+      "mixed-case alias must be deleted from the capture child env",
+    ).toBeUndefined();
+    expect(
+      childEnv.claude_code_use_vertex,
+      "lowercase alias must be deleted from the capture child env",
+    ).toBeUndefined();
+    expect(childEnv.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:1234/capture");
+    expect(childEnv.unrelated).toBe("preserved");
+    expect(
+      parentEnv,
+      "the teardown deletes from the child copy only - the parent environment must survive untouched",
+    ).toEqual(parentBeforeTeardown);
   });
 
   it("fails closed when endpoint-managed settings can override capture routing", async () => {
