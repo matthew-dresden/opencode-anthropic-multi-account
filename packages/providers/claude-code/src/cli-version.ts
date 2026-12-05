@@ -9,6 +9,37 @@ type CliVersionProbe = typeof defaultExecFileSync;
 
 let detectedVersion: string | null = null;
 let cliVersionProbe: CliVersionProbe = defaultExecFileSync;
+let lastProbeFailure: ClaudeCliVersionProbeError | null = null;
+
+// B-W7-93: a failed `claude --version` probe used to silently relabel every
+// fingerprint with the bundled version, indistinguishable from a real reading
+// of the installed CLI. The bundled fallback contract is retained (callers
+// pin it), but the failure is now recorded as a typed error that names the
+// probe, the cause class, and the consequence - surfacing through
+// cliVersionProbeFailure() and the drift/compat messages that consume it.
+export class ClaudeCliVersionProbeError extends Error {
+  constructor(message: string, options: { cause?: unknown } = {}) {
+    super(message);
+    this.name = "ClaudeCliVersionProbeError";
+    if (options.cause !== undefined) this.cause = options.cause;
+  }
+}
+
+export function cliVersionProbeFailure(): ClaudeCliVersionProbeError | null {
+  return lastProbeFailure;
+}
+
+function describeProbeCause(cause: unknown): string {
+  const code = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
+    ? ` (${(cause as NodeJS.ErrnoException).code})`
+    : "";
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return `${message}${code}`;
+}
+
+function recordProbeFailure(failure: ClaudeCliVersionProbeError): void {
+  lastProbeFailure = failure;
+}
 
 function parseCliVersion(output: string): string | null {
   return output.match(CLI_VERSION_PATTERN)?.[1] ?? null;
@@ -28,6 +59,7 @@ export function detectCliVersion(): string {
 
   const overriddenVersion = process.env.ANTHROPIC_CLI_VERSION;
   if (overriddenVersion) {
+    lastProbeFailure = null;
     detectedVersion = overriddenVersion;
     return detectedVersion;
   }
@@ -35,7 +67,18 @@ export function detectCliVersion(): string {
   try {
     const output = probeCliVersion();
     detectedVersion = parseCliVersion(output) ?? DEFAULT_CLI_VERSION;
-  } catch {
+    if (detectedVersion === DEFAULT_CLI_VERSION && parseCliVersion(output) === null) {
+      recordProbeFailure(new ClaudeCliVersionProbeError(
+        `the claude --version probe produced no strict semver (output: ${JSON.stringify(output.slice(0, 200))}) - fingerprints are labeled with the bundled version ${DEFAULT_CLI_VERSION} until claude reports a parseable version; verify the claude installation on PATH`,
+      ));
+    } else {
+      lastProbeFailure = null;
+    }
+  } catch (cause) {
+    recordProbeFailure(new ClaudeCliVersionProbeError(
+      `the claude --version probe failed: ${describeProbeCause(cause)} - fingerprints are labeled with the bundled version ${DEFAULT_CLI_VERSION} until the installed version can be read; verify the claude installation on PATH`,
+      { cause },
+    ));
     detectedVersion = DEFAULT_CLI_VERSION;
   }
 
@@ -44,6 +87,7 @@ export function detectCliVersion(): string {
 
 export function resetDetectedVersionForTest(): void {
   detectedVersion = null;
+  lastProbeFailure = null;
 }
 
 export function setCliVersionDetectionOverridesForTest(probe: CliVersionProbe | null): void {

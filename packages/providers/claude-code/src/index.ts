@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   AccountExecutionTraceEvent,
   AccountExecutionResult,
@@ -69,16 +69,17 @@ import { createClaudeCodeModelCatalog } from "./model-catalog";
 const CLAUDE_CODE_API_BASE_URL = "https://api.anthropic.com";
 const templateMetadata = getClaudeCodeTemplateMetadata();
 const templateHeaders = templateMetadata.headerValues;
-const CLAUDE_CODE_VERSION = templateMetadata.ccVersion ?? "2.1.137";
-const CLAUDE_CODE_USER_AGENT =
-  templateHeaders["user-agent"] ?? `claude-cli/${CLAUDE_CODE_VERSION} (external, sdk-cli)`;
-const CLAUDE_CODE_X_APP = templateHeaders["x-app"] ?? "cli";
-const CLAUDE_CODE_ANTHROPIC_VERSION = templateHeaders["anthropic-version"] ?? "2023-06-01";
-const CLAUDE_CODE_BETA =
-  templateMetadata.anthropicBeta ?? templateHeaders["anthropic-beta"] ?? "oauth-2025-04-20";
+// B-W7-100: these fields are required by the bundled fingerprint validation
+// (fingerprint-template) - a missing field fails typed at load instead of
+// fabricating a plausible-wrong client identity here.
+const CLAUDE_CODE_VERSION = templateMetadata.ccVersion;
+const CLAUDE_CODE_USER_AGENT = templateHeaders["user-agent"];
+const CLAUDE_CODE_X_APP = templateHeaders["x-app"];
+const CLAUDE_CODE_ANTHROPIC_VERSION = templateHeaders["anthropic-version"];
+const CLAUDE_CODE_BETA = templateMetadata.anthropicBeta ?? templateHeaders["anthropic-beta"];
 const CLAUDE_CODE_BROWSER_ACCESS =
-  templateHeaders["anthropic-dangerous-direct-browser-access"] ?? "true";
-const CLAUDE_CODE_TIMEOUT_SECONDS = templateHeaders["x-stainless-timeout"] ?? "600";
+  templateHeaders["anthropic-dangerous-direct-browser-access"];
+const CLAUDE_CODE_TIMEOUT_SECONDS = templateHeaders["x-stainless-timeout"];
 const STAINLESS_PACKAGE_VERSION = "0.81.0";
 const TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const NON_SUBSCRIPTION_BILLING_BACKOFF_SECONDS = 24 * 60 * 60;
@@ -91,16 +92,17 @@ const EFFORT_BETA = "effort-2025-11-24";
 const LONG_CONTEXT_BETAS = [CONTEXT_1M_BETA, CONTEXT_MANAGEMENT_BETA] as const;
 const BILLING_SEED = "59cf53e54c78";
 const CLAUDE_STARTUP_PROBE_MAX_BYTES = 64 * 1024;
-const CLAUDE_CODE_AGENT_IDENTITY =
-  templateMetadata.agentIdentity ?? "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
-const CLAUDE_CODE_SYSTEM_PROMPT =
-  templateMetadata.systemPrompt ?? "You are an interactive agent that helps users with software engineering tasks. Follow the user's instructions carefully, use available tools when appropriate, and keep responses focused on the task.";
+const CLAUDE_CODE_AGENT_IDENTITY = templateMetadata.agentIdentity;
+const CLAUDE_CODE_SYSTEM_PROMPT = templateMetadata.systemPrompt;
 const CLAUDE_CODE_SYSTEM_PROMPT_TEMPLATE = {
   system_prompt: CLAUDE_CODE_SYSTEM_PROMPT,
   system_prompt_fable: templateMetadata.systemPromptFable,
   system_prompt_variants: templateMetadata.systemPromptVariants,
 };
 const sessionIdsByKey = new Map<string, ClaudeSessionState>();
+// B-W7-99: this process-stable fallback applies only when NO identity file
+// exists at all (fresh machine - a benign posture). A corrupt identity file
+// now fails typed through loadClaudeCodeIdentity instead of landing here.
 const fallbackDeviceId = randomUUID();
 
 function getSystemPromptForModel(modelId: string | undefined): string {
@@ -131,6 +133,8 @@ export {
   loadClaudeCodeIdentity,
   resetClaudeCodeIdentityForTest,
   setClaudeCodeIdentityForTest,
+  setClaudeCodeIdentityHomeForTest,
+  ClaudeCodeIdentityReadError,
   type ClaudeCodeIdentity,
 } from "./identity";
 export {
@@ -145,6 +149,7 @@ export {
   getClaudeCodeTemplateMetadata,
   getClaudeCodeTemplateTools,
   isClaudeCodeTemplateToolName,
+  ClaudeCodeBundledFingerprintError,
 } from "./fingerprint-template";
 export {
   composeClaudeCodeBillingSystemEntry,
@@ -183,6 +188,7 @@ export {
   refreshClaudeCodeAccountMetadata,
   refreshClaudeCodeOAuthToken,
   startClaudeCodeOAuthLogin,
+  ClaudeCodeTokenEndpointError,
   type ClaudeCodeAccountMetadataFetchError,
   type ClaudeCodeAccountMetadataRefresh,
   type ClaudeCodeOAuthTokens,
@@ -1213,7 +1219,12 @@ function transformRequestBody(
       bodyFieldOrder: templateMetadata.bodyFieldOrder,
       cacheControl,
       ccVersion: CLAUDE_CODE_VERSION,
-      cch: randomCch(),
+      // B-W7-98: the billing header's cch placeholder must be the stable
+      // bundled placeholder ("00000"), not a per-request random value. For
+      // versions with a verified seed, stampClaudeCodeCch replaces the
+      // placeholder with the deterministic hash at dispatch; for unseeded
+      // versions the stable placeholder ships, per the cch doctrine - never
+      // a confident-but-wrong random header.
       defaultTools: getClaudeCodeTemplateTools(),
       identity: {
         accountUuid: options.identity.accountUuid,
@@ -1236,10 +1247,6 @@ function transformRequestBody(
 
 function readClaudeRequestModel(body: unknown, fallback: string | undefined): string | undefined {
   return readString(readRecord(body)?.model) ?? fallback;
-}
-
-function randomCch(): string {
-  return randomBytes(3).toString("hex").slice(0, 5);
 }
 
 function buildUpstreamHeaders(input: {

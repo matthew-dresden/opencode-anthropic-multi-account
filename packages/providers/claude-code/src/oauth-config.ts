@@ -55,6 +55,20 @@ export class ClaudeCodeOAuthConfigReadError extends Error {
   }
 }
 
+// B-W7-94: an env override that is set but invalid used to be silently
+// dropped, sending requests out with the un-overridden (half-applied) config.
+// The set-but-invalid case now fails typed, naming the offending variables.
+export class ClaudeCodeOAuthConfigOverrideError extends Error {
+  readonly invalid: string[];
+
+  constructor(message: string, options: { invalid?: string[]; cause?: unknown } = {}) {
+    super(message);
+    this.name = "ClaudeCodeOAuthConfigOverrideError";
+    this.invalid = options.invalid ?? [];
+    if (options.cause !== undefined) this.cause = options.cause;
+  }
+}
+
 export async function detectClaudeCodeOAuthConfig(): Promise<ClaudeCodeOAuthConfig> {
   if (memoizedConfig) return memoizedConfig;
 
@@ -98,6 +112,11 @@ export async function detectClaudeCodeOAuthConfig(): Promise<ClaudeCodeOAuthConf
     });
     return memoizedConfig;
   } catch (cause) {
+    // A typed override failure must surface as itself, never wrapped as a
+    // binary read failure.
+    if (cause instanceof ClaudeCodeOAuthConfigOverrideError) {
+      throw cause;
+    }
     // B-W7-45: a read/hash failure on the claude binary must not silently
     // swap the required OAuth config for the bundled constants - fail typed
     // with the path, the cause class, and the remediation instead.
@@ -282,7 +301,26 @@ function applyEnvOverride(config: ClaudeCodeOAuthConfig): ClaudeCodeOAuthConfig 
     baseApiUrl: readEnv("KYOLI_CLAUDE_API_BASE_URL") ?? config.baseApiUrl,
   });
 
-  if (!isValidPayload(override)) return config;
+  if (!isValidPayload(override)) {
+    // B-W7-94: the bundled/config-derived values are always valid, so an
+    // invalid override payload implies at least one variable is set to an
+    // invalid value. Name every offender; the override is no longer dropped
+    // on the floor while requests go out half-applied.
+    const invalid: string[] = [];
+    const clientIdEnv = readEnv("KYOLI_CLAUDE_OAUTH_CLIENT_ID");
+    if (clientIdEnv !== undefined && !isUuid(clientIdEnv)) invalid.push("KYOLI_CLAUDE_OAUTH_CLIENT_ID");
+    const authorizeUrlEnv = readEnv("KYOLI_CLAUDE_OAUTH_AUTHORIZE_URL");
+    if (authorizeUrlEnv !== undefined && !isUrl(authorizeUrlEnv)) invalid.push("KYOLI_CLAUDE_OAUTH_AUTHORIZE_URL");
+    const tokenUrlEnv = readEnv("KYOLI_CLAUDE_OAUTH_TOKEN_URL");
+    if (tokenUrlEnv !== undefined && !isUrl(tokenUrlEnv)) invalid.push("KYOLI_CLAUDE_OAUTH_TOKEN_URL");
+    const baseApiUrlEnv = readEnv("KYOLI_CLAUDE_API_BASE_URL");
+    if (baseApiUrlEnv !== undefined && !isUrl(baseApiUrlEnv)) invalid.push("KYOLI_CLAUDE_API_BASE_URL");
+
+    throw new ClaudeCodeOAuthConfigOverrideError(
+      `the claude code oauth config env override is set but invalid (${invalid.join(", ")}) - fix or unset the named variables; the invalid override is no longer silently dropped while requests go out with the un-overridden config`,
+      { invalid },
+    );
+  }
 
   return {
     ...config,
