@@ -1,5 +1,15 @@
 # opencode-anthropic-multi-account
 
+## 0.3.66
+
+### Patch Changes
+
+- [#74](https://github.com/matthew-dresden/opencode-anthropic-multi-account/pull/74) [`57176d2`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/57176d2678b024e286a86c79681d81804a09af36) Thanks [@matthewdresden-opencode-mcp](https://github.com/apps/matthewdresden-opencode-mcp)! - Fix: the dead OAuth-flow error handler is removed and token-refresh failure logs gain a non-vanishing fallback surface (B-W7-145, B-W7-146).
+  
+  Two silent-failure mediums. In `addMoreAccountsLoop`, a try/catch wrapped only the plain property read `methodResult.flow` — a read that cannot throw on the non-null reference guaranteed by the `if (!methodResult) break;` guard above it — so the "Failed to start OAuth flow" handler was dead code that let a reader trust a safety net that does not exist; it is deleted (the live handler around the real throwing await, `flow.callback()`, is untouched). In `refreshToken`, both refresh-failure log calls ended `.catch(() => {})`, so the log of a token refresh failure could itself silently vanish when the app-log sink rejected; the shared `logRefreshFailure` helper now re-emits the same line to `process.stderr` — a channel that cannot be the failing sink — when the primary `client.app.log` delivery rejects.
+- Updated dependencies [[`57176d2`](https://github.com/matthew-dresden/opencode-anthropic-multi-account/commit/57176d2678b024e286a86c79681d81804a09af36)]:
+  - opencode-multi-account-core@0.3.66
+
 ## 0.3.65
 
 ### Patch Changes
