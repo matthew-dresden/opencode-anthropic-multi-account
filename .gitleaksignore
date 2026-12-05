@@ -1,0 +1,9 @@
+# Synthetic leak-test canaries — verified synthetic by the security judge (PR-61 panel, 2026-12-05).
+# The fixtures assert credential-fragment ABSENCE in redacted surfaces; the squash-merge (d691b43)
+# placed them in main's tree, where no rewrite cure exists. Fingerprint format: commit:file:rule:line.
+5b9645607f77b222b2c2b5ec7b1d0f05b552173d:packages/codex-multi-account/tests/auth-handler.test.ts:generic-api-key:185
+5b9645607f77b222b2c2b5ec7b1d0f05b552173d:packages/codex-multi-account/tests/auth-handler.test.ts:generic-api-key:264
+5b9645607f77b222b2c2b5ec7b1d0f05b552173d:packages/anthropic-multi-account/tests/auth-ux/handler.test.ts:generic-api-key:352
+5b9645607f77b222b2c2b5ec7b1d0f05b552173d:packages/anthropic-multi-account/tests/auth-ux/handler.test.ts:generic-api-key:402
+5b9645607f77b222b2c2b5ec7b1d0f05b552173d:packages/anthropic-multi-account/tests/auth-ux/handler.test.ts:generic-api-key:436
+5b9645607f77b222b2c2b5ec7b1d0f05b552173d:packages/anthropic-multi-account/tests/auth-ux/handler.test.ts:generic-api-key:451
