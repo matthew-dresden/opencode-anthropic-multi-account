@@ -145,7 +145,16 @@ async function fetchClaudeCodeCatalogEntriesWithCredential(
     },
   });
   if (response.status === 401 || response.status === 403) return undefined;
-  if (!response.ok) return [];
+  // B-W7-153: a non-401/403 error status collapses to an empty live list,
+  // which silently swaps in the fallback catalog downstream - announce the
+  // status and the consequence so the swap is NOT silent (the B-W7-82
+  // sibling voice).
+  if (!response.ok) {
+    console.error(
+      `[provider-claude-code] the model catalog upstream responded with HTTP ${response.status}; serving the fallback catalog until the upstream recovers - the swap is NOT silent`,
+    );
+    return [];
+  }
 
   const payload = await response.json().catch(() => undefined);
   const rawEntries = readArray(readRecord(payload)?.data)

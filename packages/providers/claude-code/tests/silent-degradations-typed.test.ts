@@ -230,6 +230,60 @@ describe("B-W7-46: the model-catalog outer catch preserves the inner result or f
       expect(upstreamIds).toContain(entry.id);
     }
   });
+
+  it("a 5xx catalog response announces the fallback swap on the error channel naming the status (the swap is NOT silent)", async () => {
+    function joinedErrors(spy: { mock: { calls: Array<Array<unknown>> } }): string {
+      return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
+    }
+
+    let fetchCalls = 0;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const catalog = createClaudeCodeModelCatalog(catalogOptions({
+      selectCredential: async () => ({ value: "canary-1a2b3c4d", accountId: "account-bw746" }),
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response("bad gateway", { status: 502 });
+      }) as typeof fetch,
+    }));
+
+    const models = await catalog.listModels();
+    const logged = joinedErrors(errorSpy);
+    errorSpy.mockRestore();
+
+    // The fallback swap itself is unchanged (pinned by the sibling test
+    // above): one fetch, one collapse, the verified fallback catalog served.
+    expect(fetchCalls).toBe(1);
+    const upstreamIds = models.map((model) => model.upstreamId);
+    for (const entry of FALLBACK_CLAUDE_CODE_BASE_MODELS) {
+      expect(upstreamIds).toContain(entry.id);
+    }
+
+    // B-W7-153: what changes is the silence - the error channel names the
+    // upstream status and the fallback consequence, the B-W7-82 sibling.
+    expect(logged).toContain("[provider-claude-code]");
+    expect(logged).toContain("502");
+    expect(logged).toContain("fallback catalog");
+  });
+
+  it("a healthy 200 catalog response emits no announce (the error channel stays quiet on success)", async () => {
+    function joinedErrors(spy: { mock: { calls: Array<Array<unknown>> } }): string {
+      return spy.mock.calls.map((call) => call.map((part) => String(part)).join(" ")).join("\n");
+    }
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const catalog = createClaudeCodeModelCatalog(catalogOptions({
+      selectCredential: async () => ({ value: "canary-1a2b3c4d", accountId: "account-bw746" }),
+      fetchImpl: (async () =>
+        Response.json({ data: [{ id: "claude-sonnet-4-6-20260115" }] })) as typeof fetch,
+    }));
+
+    const models = await catalog.listModels();
+    const logged = joinedErrors(errorSpy);
+    errorSpy.mockRestore();
+
+    expect(models.map((model) => model.upstreamId)).toContain("claude-sonnet-4-6-20260115");
+    expect(logged).toBe("");
+  });
 });
 
 describe("B-W7-47: a live capture that drifted from the bundled identity fails loud - the drift evidence is never discarded as null", () => {
