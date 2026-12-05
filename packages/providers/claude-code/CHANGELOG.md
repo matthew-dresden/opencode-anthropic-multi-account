@@ -1,5 +1,13 @@
 # @kyoli-gam/provider-claude-code
 
+## 0.0.128
+
+### Patch Changes
+
+- Updated dependencies [[`9581d0f`](https://github.com/other-yuka/kyoli-gam/commit/9581d0fc7922f4881f0102674f868c957adaf1b1), [`a023c76`](https://github.com/other-yuka/kyoli-gam/commit/a023c7605a9ee48ef917eb9245109fd65dc211ea)]:
+  - @kyoli-gam/core@0.0.126
+  - opencode-multi-account-core@0.3.60
+
 ## 0.0.127
 
 ### Patch Changes
