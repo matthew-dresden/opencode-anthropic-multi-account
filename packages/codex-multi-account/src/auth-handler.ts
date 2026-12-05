@@ -294,14 +294,18 @@ function wrapCallbackWithManagerSync(
         };
 
         if (manager) {
-          const countBefore = manager.getAccounts().length;
-          await manager.addAccount(auth);
-          const countAfter = manager.getAccounts().length;
+          // Typed outcome (B-W7-68 caller migration): the count-comparison
+          // probe is gone - the added/duplicate discrimination comes from
+          // the typed result, never from a cache-derived count delta.
+          const outcome = await manager.addAccount(auth);
+          const totalAccounts = manager.getAccounts().length;
 
-          if (countAfter > countBefore) {
-            console.log(`\n✅ Account added to multi-auth pool (${countAfter} total).\n`);
+          if (outcome.added) {
+            console.log(`\n✅ Account added to multi-auth pool (${totalAccounts} total).\n`);
+          } else if (outcome.reason === "credentials-replaced") {
+            console.log(`\n🔄 Credentials updated for an existing account in multi-auth pool (${totalAccounts} total).\n`);
           } else {
-            console.log(`\nℹ️  Account already exists in multi-auth pool (${countAfter} total).\n`);
+            console.log(`\nℹ️  Account already exists in multi-auth pool (${totalAccounts} total).\n`);
           }
         } else {
           // Partial failure (B-W7-05): the token was minted but the store
@@ -311,9 +315,17 @@ function wrapCallbackWithManagerSync(
           // propagates out of the callback.
           const outcome = await persistFallback(auth, callbackResult.accountId);
           if (!outcome.persisted) {
-            throw outcome.failure;
+            if ("duplicate" in outcome) {
+              // Honest no-op (B-W7-68 caller migration): the store already
+              // holds these credentials - the insert did not happen, so the
+              // caller reports the duplicate instead of claiming a save.
+              console.log("\nℹ️  Account already exists in the local account store (not re-added).\n");
+            } else {
+              throw outcome.failure;
+            }
+          } else {
+            console.log("\n✅ Account saved.\n");
           }
-          console.log("\n✅ Account saved.\n");
         }
       }
 
@@ -398,24 +410,31 @@ async function addMoreAccountsLoop(
       expires: callbackResult.expires,
     };
 
-    const countBefore = manager.getAccounts().length;
-    await manager.addAccount(auth);
-    const countAfter = manager.getAccounts().length;
+    // Typed outcome (B-W7-68 caller migration): the count-comparison
+    // probe is gone - the added/duplicate discrimination comes from the
+    // typed result, never from a cache-derived count delta.
+    const outcome = await manager.addAccount(auth);
+    const totalAccounts = manager.getAccounts().length;
 
-    if (countAfter > countBefore) {
-      console.log(`\n✅ Account added to multi-auth pool (${countAfter} total).\n`);
+    if (outcome.added) {
+      console.log(`\n✅ Account added to multi-auth pool (${totalAccounts} total).\n`);
+    } else if (outcome.reason === "credentials-replaced") {
+      console.log(`\n🔄 Credentials updated for an existing account in multi-auth pool (${totalAccounts} total).\n`);
     } else {
-      console.log(`\nℹ️  Account already exists in multi-auth pool (${countAfter} total).\n`);
+      console.log(`\nℹ️  Account already exists in multi-auth pool (${totalAccounts} total).\n`);
     }
   }
 }
 
 /**
  * The fallback persist's outcome (B-W7-05): the caller must check it so the
- * "Account saved" print never follows a failed store write.
+ * "Account saved" print never follows a failed store write - and, since the
+ * B-W7-68 caller migration, never follows a concurrent-duplicate no-op
+ * either: the store's honest boolean drives both.
  */
 type PersistFallbackOutcome =
   | { persisted: true }
+  | { persisted: false; duplicate: true }
   | { persisted: false; failure: PersistFallbackError };
 
 async function persistFallback(auth: OAuthCredentials, accountId?: string): Promise<PersistFallbackOutcome> {
@@ -435,7 +454,14 @@ async function persistFallback(auth: OAuthCredentials, accountId?: string): Prom
       consecutiveAuthFailures: 0,
       isAuthDisabled: false,
     };
-    await store.addAccount(account);
+    const inserted = await store.addAccount(account);
+    if (!inserted) {
+      // Honest no-op (B-W7-68 caller migration): the store already holds
+      // these credentials (a concurrent writer inserted them) - the insert
+      // did not happen, so the active pointer never moves to the
+      // never-inserted row and the caller never claims "Account saved."
+      return { persisted: false, duplicate: true };
+    }
     await store.setActiveUuid(account.uuid);
   } catch (error) {
     // The store write failed (e.g. CorruptStorageError on a corrupt store):
