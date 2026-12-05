@@ -4,6 +4,9 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import * as v from "valibot";
 import { PluginConfigSchema } from "./types";
+// The parse-position helper lives in a dependency-free leaf module: utils
+// imports config, so config must not transitively import utils.
+import { getJsonErrorPosition } from "./parse-error";
 import type { PluginConfig } from "./types";
 
 export type CoreConfig = Pick<PluginConfig, "quiet_mode" | "debug">;
@@ -65,8 +68,12 @@ export function createConfigLoader(filename: string = DEFAULT_CONFIG_FILENAME): 
     try {
       parsed = JSON.parse(content);
     } catch (error) {
+      // The raw parse error is never interpolated: V8's message embeds a
+      // window of the file's content around the failure (whatever that file
+      // later holds). The surface names the path, the cause class, and the
+      // parse position figure only (the tail-anchored extraction).
       throw new Error(
-        `the plugin config ${path} is not valid JSON (${error instanceof Error ? error.message : String(error)}); remediation=repair the file or remove it to accept the defaults`,
+        `the plugin config ${path} is not valid JSON (parse failed at position ${getJsonErrorPosition(error)}); remediation=repair the file or remove it to accept the defaults`,
       );
     }
     cachedConfig = parseConfig(parsed);
@@ -107,8 +114,11 @@ export function createConfigLoader(filename: string = DEFAULT_CONFIG_FILENAME): 
       } catch (error) {
         // Fail typed (B-W7-22): a malformed config must never be rewritten
         // with only the updated field - that silently destroys the rest.
+        // The raw parse error is never interpolated: V8's message embeds a
+        // window of the file's content around the failure. The surface
+        // names the path, the cause class, and the position figure only.
         throw new Error(
-          `the plugin config ${path} is not valid JSON; refusing the one-field update that would destroy it (${error instanceof Error ? error.message : String(error)})`,
+          `the plugin config ${path} is not valid JSON (parse failed at position ${getJsonErrorPosition(error)}); refusing the one-field update that would destroy it; remediation=repair the file or remove it to accept the defaults`,
         );
       }
     }

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import * as v from "valibot";
 import { withDirectoryLock } from "./file-lock";
+import { getJsonErrorPosition } from "./parse-error";
 import { getConfigDir, getErrorCode } from "./utils";
 import { PoolChainConfigSchema } from "./pool-types";
 import type { PoolChainConfig } from "./pool-types";
@@ -64,16 +65,19 @@ async function withConfigLock<T>(fn: (configPath: string) => Promise<T>): Promis
   return await withDirectoryLock(configPath, () => fn(configPath));
 }
 
-function parsePoolChainConfig(content: string): PoolChainConfig | null {
+function parsePoolChainConfig(content: string, configPath: string): PoolChainConfig | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
   } catch (error) {
     // Fail typed (B-W7-23): a malformed pool/chain config is a
     // misconfiguration - silently loading "no pools, no chains" turns
-    // cascade failover off with zero indication.
+    // cascade failover off with zero indication. The raw parse error is
+    // never interpolated: V8's message embeds a window of the file's
+    // content around the failure. The surface names the path, the cause
+    // class, and the position figure only.
     throw new Error(
-      `the pool/chain config is not valid JSON (${error instanceof Error ? error.message : String(error)}); cascade failover is NOT silently disabled`,
+      `the pool/chain config ${configPath} is not valid JSON (parse failed at position ${getJsonErrorPosition(error)}); cascade failover is NOT silently disabled; remediation=repair the file or remove it to accept the empty default`,
     );
   }
 
@@ -89,7 +93,7 @@ export async function loadPoolChainConfig(): Promise<PoolChainConfig> {
   const path = await resolveConfigPath();
   try {
     const content = await fs.readFile(path, "utf-8");
-    return parsePoolChainConfig(content) ?? createEmptyConfig();
+    return parsePoolChainConfig(content, path) ?? createEmptyConfig();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return createEmptyConfig();

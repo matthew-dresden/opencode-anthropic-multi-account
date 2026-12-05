@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import derivedDefaultsJson from "../../fixtures/defaults/cc-derived-defaults.json";
 import { compareVersions } from "../fingerprint/capture";
 import { getConfigDir } from "../../shared/utils";
+import { getJsonErrorPosition } from "../../shared/error-utils";
 
 export interface DetectedOAuthConfig {
   clientId: string;
@@ -521,8 +522,12 @@ async function loadManualOverride(): Promise<Partial<DetectedOAuthConfigPayload>
       throw error;
     }
     if (error instanceof SyntaxError) {
+      // The raw parse error is never interpolated: V8's message embeds a
+      // window of the file's content around the failure. The surface names
+      // the path, the cause class, and the position figure only (the
+      // tail-anchored extraction).
       throw new Error(
-        `The OAuth override file ${getOverridePath()} is not valid JSON (${error.message}); the detection refuses to silently ignore a set override`,
+        `The OAuth override file ${getOverridePath()} is not valid JSON (parse failed at position ${getJsonErrorPosition(error)}); remediation=fix the override keys or remove the file; the detection refuses to silently ignore a set override`,
       );
     }
     throw new Error(

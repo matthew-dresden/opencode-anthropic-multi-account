@@ -8,6 +8,7 @@ import {
   type ProviderId,
 } from "@kyoli-gam/core";
 import { loadClaudeCodeIdentity, type ClaudeCodeIdentity } from "@kyoli-gam/provider-claude-code";
+import { getJsonErrorPosition } from "./config";
 
 export type OpenCodeImportProvider = "all" | "codex" | "claude-code";
 
@@ -231,8 +232,13 @@ async function readOpenCodeAccounts(path: string): Promise<OpenCodeStoredAccount
   try {
     parsed = JSON.parse(raw) as OpenCodeStorage;
   } catch (error) {
+    // The raw parse error is never interpolated: V8's message embeds a
+    // window of the file's content around the failure - a credential
+    // fragment if the corruption sits inside the accounts' tokens. The
+    // surface names the path, the cause class, and the position figure
+    // only (the tail-anchored extraction).
     throw new Error(
-      `The OpenCode account source ${path} is not valid JSON (${(error as Error).message}); the import refuses to report zero accounts over a malformed source`,
+      `The OpenCode account source ${path} is not valid JSON (parse failed at position ${getJsonErrorPosition(error)}); the import refuses to report zero accounts over a malformed source; remediation=repair the source file or remove it to skip the import`,
     );
   }
   if (!Array.isArray(parsed.accounts)) {

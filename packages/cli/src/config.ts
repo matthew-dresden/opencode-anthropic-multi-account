@@ -125,10 +125,16 @@ export class CliConfigError extends Error {
 }
 
 /** The sanitized parse position (the V8 message's offset figure only —
- * never the message itself, which embeds a content snippet). */
-function getJsonErrorPosition(error: unknown): string {
+ * never the message itself, which embeds a content snippet). Tail-anchored:
+ * only a message-final "at position N" (optionally with V8's line/column
+ * suffix) is a position the parser itself reported — an unanchored match
+ * would let payload digits the parser echoes verbatim (a corrupt cell
+ * reading "position 4242") masquerade as a parser position. Byte-consistent
+ * mirror of the multi-account-core storage.ts helper (the cli has no
+ * dependency on that package). */
+export function getJsonErrorPosition(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  const match = /position (\d+)/.exec(message);
+  const match = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message);
   return match === null ? "unknown" : match[1] ?? "unknown";
 }
 

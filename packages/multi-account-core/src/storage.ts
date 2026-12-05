@@ -4,18 +4,14 @@ import * as v from "valibot";
 import { ACCOUNTS_FILENAME } from "./constants";
 import { AccountStorageSchema } from "./types";
 import { getConfigDir, getErrorCode } from "./utils";
+// The shared tail-anchored parse-position extraction (a dependency-free
+// leaf; importing ./utils here is fine, but nothing in this module's chain
+// may close a cycle back through ./config).
+import { getJsonErrorPosition } from "./parse-error";
 import type { AccountStorage, StoredAccount } from "./types";
 
 function getDefaultStoragePath(): string {
   return join(getConfigDir(), ACCOUNTS_FILENAME);
-}
-
-/** The sanitized parse position (the V8 message's offset figure only —
- * never the message itself, which embeds a content snippet). */
-function getJsonErrorPosition(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  const match = /position (\d+)/.exec(message);
-  return match === null ? "unknown" : match[1] ?? "unknown";
 }
 
 export type CorruptStorageReason = "parse" | "schema" | "unreadable";
