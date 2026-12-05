@@ -1,5 +1,12 @@
 # @kyoli-gam/provider-codex-chatgpt
 
+## 0.0.121
+
+### Patch Changes
+
+- Updated dependencies [[`d691b43`](https://github.com/other-yuka/kyoli-gam/commit/d691b4314554694b3c109de7f79e521f8fdfae92)]:
+  - @kyoli-gam/core@0.0.121
+
 ## 0.0.120
 
 ### Patch Changes
