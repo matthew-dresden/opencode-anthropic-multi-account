@@ -142,6 +142,8 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
     const failureSummary = claudeIdentityReadFailures
       .map((failure) => `${failure.path} (${failure.cause})`)
       .join("; ");
+    // B-W7-124: the delivery rejection now re-emits to stderr - the
+    // identity-read-failure log cannot vanish.
     void deliverLogWithStderrFallback(client, {
       level: "error",
       message: `Claude identity files could not be read; the session heartbeat stays disabled and identity continuity degrades until they are readable: ${failureSummary}`,
@@ -198,6 +200,8 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
 
   const startupDrift = claudeCodeIntegration.detectDrift(template);
   if (startupDrift.drifted) {
+    // B-W7-124: the delivery rejection now re-emits to stderr - the
+    // startup-drift log cannot vanish.
     void deliverLogWithStderrFallback(client, {
       level: "warn",
       message: startupDrift.message,
@@ -210,6 +214,8 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
 
   const compat = claudeCodeIntegration.checkCompat();
   if (compat.status !== "ok" && compat.status !== "unknown") {
+    // B-W7-124: the delivery rejection now re-emits to stderr - the
+    // compat-check log cannot vanish.
     void deliverLogWithStderrFallback(client, {
       level: "warn",
       message: compat.message,
@@ -227,6 +233,8 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
         return;
       }
 
+      // B-W7-124: the delivery rejection now re-emits to stderr - the
+      // refreshed-drift log cannot vanish.
       return deliverLogWithStderrFallback(client, {
         level: "warn",
         message: refreshedDrift.message,
@@ -242,6 +250,8 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
       // in force with no signal anywhere. The failure surfaces at error
       // level naming the consequence; the stale template stays in force
       // (that remains the non-fatal contract).
+      // B-W7-124: the delivery rejection now re-emits to stderr - the
+      // fingerprint-refresh-failure log cannot vanish.
       void deliverLogWithStderrFallback(client, {
         level: "error",
         message: "live fingerprint refresh failed; the stale bundled fingerprint template remains in force",
@@ -263,6 +273,8 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
       // accounts and no signal anywhere. The failure is surfaced at error
       // level naming the phase; the plugin still proceeds (returning false
       // stays the non-fatal contract).
+      // B-W7-124: the delivery rejection now re-emits to stderr - the
+      // bootstrap-sync-failure log cannot vanish.
       void deliverLogWithStderrFallback(client, {
         level: "error",
         message: `bootstrap auth sync failed (${phase}); the plugin proceeds without synced accounts`,

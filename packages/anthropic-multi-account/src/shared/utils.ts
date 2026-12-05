@@ -40,6 +40,8 @@ export function debugLog(
   extra?: Record<string, unknown>,
 ): void {
   if (!getConfig().debug) return;
+  // B-W7-124: the delivery rejection now re-emits to stderr - the debug
+  // log cannot vanish.
   void deliverLogWithStderrFallback(client, {
     level: "debug",
     message,
