@@ -34,10 +34,21 @@ export interface UsageRefreshRunResult {
 const DEFAULT_USAGE_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_AUTH_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 
+// Fail loud (B-W7-34): the default wiring must emit refresh failures
+// somewhere real. An optional handler defaulting to silence means a failed
+// refresh leaves the account's usage data silently aging with no visible
+// cause anywhere in the logs.
+function defaultOnUsageRefreshError(event: UsageRefreshErrorEvent): void {
+  console.error(
+    `[kyoli-gam/core] usage refresh failed account=${event.accountId} provider=${event.provider}${event.status !== undefined ? ` status=${event.status}` : ""}: ${event.message}`,
+  );
+}
+
 export class UsageRefreshService {
   private readonly providersById: Map<ProviderId, ProviderAdapter>;
   private readonly intervalMs: number;
   private readonly authFailureCooldownMs: number;
+  private readonly onError: (event: UsageRefreshErrorEvent) => void;
   private readonly cooldownUntilByAccount = new Map<string, number>();
   private readonly inFlightByAccount = new Map<string, Promise<boolean>>();
   private timer: NodeJS.Timeout | undefined;
@@ -54,12 +65,15 @@ export class UsageRefreshService {
       0,
       options.authFailureCooldownMs ?? DEFAULT_AUTH_FAILURE_COOLDOWN_MS,
     );
+    this.onError = options.onError ?? defaultOnUsageRefreshError;
   }
 
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
-    void this.refreshOnce().finally(() => this.scheduleNext());
+    // runScheduledCycle never rejects, so this void prefix cannot strand an
+    // unhandled rejection.
+    void this.runScheduledCycle();
   }
 
   stop(): void {
@@ -105,9 +119,34 @@ export class UsageRefreshService {
   private scheduleNext(): void {
     if (this.stopped || this.intervalMs <= 0) return;
     this.timer = setTimeout(() => {
-      void this.refreshOnce().finally(() => this.scheduleNext());
+      void this.runScheduledCycle();
     }, this.intervalMs);
     this.timer.unref?.();
+  }
+
+  /**
+   * Runs one scheduled refresh cycle. Fail loud (B-W7-33): the cycle's
+   * result is observed, a crash surfaces on the error channel instead of
+   * dying as an unhandled rejection, and the schedule always re-arms.
+   * Successful refreshes are recorded by the account store itself.
+   */
+  private async runScheduledCycle(): Promise<void> {
+    try {
+      const result = await this.refreshOnce();
+      if (result.failed > 0) {
+        console.error(
+          `[kyoli-gam/core] scheduled usage refresh finished with ${result.failed} failed account(s) of ${result.checked} checked; their usage snapshots may be stale`,
+        );
+      }
+    } catch (error) {
+      // Fail loud (B-W7-33): a crashing cycle means usage data silently
+      // ages toward staleness with no visible cause - never a silent death.
+      console.error(
+        `[kyoli-gam/core] scheduled usage refresh crashed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      this.scheduleNext();
+    }
   }
 
   private shouldRefresh(account: AccountRecord, force: boolean): boolean {
@@ -165,7 +204,7 @@ export class UsageRefreshService {
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.options.onError?.({ accountId: account.id, provider: account.provider, message });
+      this.onError({ accountId: account.id, provider: account.provider, message });
       return false;
     }
   }
@@ -187,7 +226,7 @@ export class UsageRefreshService {
         failurePhase: "startup",
       });
     }
-    this.options.onError?.({
+    this.onError({
       accountId: account.id,
       provider: account.provider,
       status: failure.status,
