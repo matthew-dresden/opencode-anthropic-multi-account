@@ -1,4 +1,5 @@
 import { mkdir } from "node:fs/promises";
+import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createClaimsManager } from "../src/claims";
@@ -6,6 +7,8 @@ import { createAccountManagerForProvider } from "../src/account-manager";
 import { AccountStore } from "../src/account-store";
 import { initCoreConfig, loadConfig, resetConfigCache, updateConfigField } from "../src/config";
 import { setAccountsFilename } from "../src/constants";
+import { getConfigDir } from "../src/utils";
+import { LockAcquisitionError } from "../src/file-lock";
 import { setupTestEnv } from "./helpers";
 
 const ACCOUNTS_FILE = "test-accounts-bw7.json";
@@ -134,3 +137,113 @@ async function claimsPath(filename: string): Promise<string> {
   const { getConfigDir } = await import("../src/utils");
   return join(getConfigDir(), filename);
 }
+
+// B-W7-73: the claims lock loop swallowed stat/rm failures on the
+// existing lock, so a stale lock that could not be inspected or cleared
+// spun the for(;;) forever - writeClaim hung with zero indication while
+// the true cause stayed invisible. The loop now fails typed (reusing the
+// landed LockAcquisitionError) when the lock cannot be inspected or
+// broken; benign races (the lock vanishing mid-inspection, another owner
+// re-locking mid-removal) still retry quietly.
+describe("B-W7-73: the claims lock loop fails typed instead of hanging on an uninspectable/unremovable lock", () => {
+  let envCleanup: (() => Promise<void>) | undefined;
+
+  beforeEach(async () => {
+    const env = await setupTestEnv();
+    envCleanup = env.cleanup;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (envCleanup) {
+      await envCleanup();
+      envCleanup = undefined;
+    }
+  });
+
+  test("an uninspectable claims lock (stat EACCES) rejects typed instead of spinning forever", { timeout: 2000 }, async () => {
+    const claimsFile = "test-claims-lock-stat.json";
+    const claims = createClaimsManager(claimsFile);
+    const lockPath = `${join(getConfigDir(), claimsFile)}.lock`;
+    await fs.mkdir(lockPath, { recursive: true });
+    const statSpy = vi.spyOn(fs, "stat").mockRejectedValue(
+      Object.assign(new Error("permission denied"), { code: "EACCES" }),
+    );
+
+    let caught: unknown;
+    try {
+      await claims.writeClaim("acct-lock-1");
+    } catch (error) {
+      caught = error;
+    } finally {
+      statSpy.mockRestore();
+    }
+    expect(caught).toBeInstanceOf(LockAcquisitionError);
+    expect((caught as Error).message).toMatch(/could not be inspected or cleared/);
+    expect((caught as Error).message).toMatch(/EACCES/);
+  });
+
+  test("an unremovable stale claims lock (rm EACCES) rejects typed instead of spinning forever", { timeout: 2000 }, async () => {
+    const claimsFile = "test-claims-lock-rm.json";
+    const claims = createClaimsManager(claimsFile);
+    const lockPath = `${join(getConfigDir(), claimsFile)}.lock`;
+    await fs.mkdir(lockPath, { recursive: true });
+    // An owner marker inside makes the chmod-000 dir genuinely unremovable
+    // on darwin (scandir is denied), like a crashed holder's lock.
+    await fs.writeFile(join(lockPath, "owner-canary"), "canary", "utf-8");
+    const stale = new Date(Date.now() - 120_000);
+    await fs.utimes(lockPath, stale, stale);
+
+    try {
+      await fs.chmod(lockPath, 0o000);
+      let caught: unknown;
+      try {
+        await claims.writeClaim("acct-lock-2");
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(LockAcquisitionError);
+      expect((caught as Error).message).toMatch(/could not be inspected or cleared/);
+      expect((caught as Error).message).toMatch(/EACCES/);
+    } finally {
+      await fs.chmod(lockPath, 0o700).catch(() => {});
+    }
+  });
+
+  test("the guard: a lock vanishing between EEXIST and stat re-races quietly and acquires", async () => {
+    const claimsFile = "test-claims-lock-gone.json";
+    const claims = createClaimsManager(claimsFile);
+    const lockPath = `${join(getConfigDir(), claimsFile)}.lock`;
+    await fs.mkdir(lockPath, { recursive: true });
+    // The EEXIST-then-stat race: another owner removes the lock exactly
+    // while we inspect it - the next mkdir re-races and wins.
+    const statSpy = vi.spyOn(fs, "stat").mockImplementationOnce(async () => {
+      await fs.rm(lockPath, { recursive: true, force: true });
+      throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+    });
+
+    try {
+      await claims.writeClaim("acct-lock-3");
+      const claimsPathFull = join(getConfigDir(), claimsFile);
+      const stored = JSON.parse(await fs.readFile(claimsPathFull, "utf-8")) as Record<string, unknown>;
+      expect(stored["acct-lock-3"]).toBeDefined();
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
+
+  test("the guard: a stale-but-removable claims lock is still broken and acquisition proceeds", async () => {
+    const claimsFile = "test-claims-lock-stale.json";
+    const claims = createClaimsManager(claimsFile);
+    const lockPath = `${join(getConfigDir(), claimsFile)}.lock`;
+    await fs.mkdir(lockPath, { recursive: true });
+    const stale = new Date(Date.now() - 120_000);
+    await fs.utimes(lockPath, stale, stale);
+
+    await claims.writeClaim("acct-lock-4");
+
+    const claimsPathFull = join(getConfigDir(), claimsFile);
+    const stored = JSON.parse(await fs.readFile(claimsPathFull, "utf-8")) as Record<string, unknown>;
+    expect(stored["acct-lock-4"]).toBeDefined();
+  });
+});

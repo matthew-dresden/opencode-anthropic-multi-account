@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { getErrorCode, getConfigDir } from "./utils";
 import { getJsonErrorPosition } from "./parse-error";
+import { LockAcquisitionError } from "./file-lock";
 
 const CLAIMS_FILENAME = "multiauth-claims.json";
 const CLAIM_EXPIRY_MS = 60_000;
@@ -176,6 +177,36 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Fail typed (B-W7-73): the stale-lock break used to swallow stat/rm
+// failures in one catch, so an uninspectable or unremovable stale lock
+// spun the acquire loop forever with zero indication - writeClaim hung
+// while the true cause stayed invisible. The lock is inspected, then
+// broken if stale; benign races (the lock vanishing mid-inspection,
+// another owner re-locking mid-removal) still retry quietly - everything
+// else surfaces typed (the landed LockAcquisitionError).
+async function breakStaleClaimsLock(targetPath: string, lockPath: string): Promise<void> {
+  let stat;
+  try {
+    stat = await fs.stat(lockPath);
+  } catch (error) {
+    // The lock was released between the EEXIST mkdir and this stat - the
+    // caller's next iteration re-races mkdir; anything else is real.
+    if (getErrorCode(error) === "ENOENT") return;
+    throw new LockAcquisitionError(targetPath, lockPath, { cause: error });
+  }
+  if (Date.now() - stat.mtimeMs <= CLAIM_LOCK_STALE_MS) return;
+
+  try {
+    await fs.rm(lockPath, { recursive: true, force: true });
+  } catch (error) {
+    // Another owner released (ENOENT) or re-locked (EEXIST/ENOTEMPTY)
+    // while we raced the removal - the next iteration re-races mkdir.
+    const code = getErrorCode(error);
+    if (code === "ENOENT" || code === "EEXIST" || code === "ENOTEMPTY") return;
+    throw new LockAcquisitionError(targetPath, lockPath, { cause: error });
+  }
+}
+
 async function acquireClaimsLock(path: string): Promise<() => Promise<void>> {
   const lockPath = `${path}.lock`;
 
@@ -191,16 +222,10 @@ async function acquireClaimsLock(path: string): Promise<() => Promise<void>> {
         }
       };
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
+      const code = getErrorCode(error);
       if (code !== "EEXIST") throw error;
 
-      try {
-        const stat = await fs.stat(lockPath);
-        if (Date.now() - stat.mtimeMs > CLAIM_LOCK_STALE_MS) {
-          await fs.rm(lockPath, { recursive: true, force: true });
-        }
-      } catch {
-      }
+      await breakStaleClaimsLock(path, lockPath);
 
       await sleep(10 + Math.floor(Math.random() * 20));
     }
