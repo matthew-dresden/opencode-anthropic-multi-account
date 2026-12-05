@@ -48,7 +48,6 @@ describe("anthropic-oauth", () => {
     anthropicOAuthTestExports.setCallbackServerStarterForTest(null);
     anthropicOAuthTestExports.setBrowserExecForTest(null);
     anthropicOAuthTestExports.setProfileFetcherForTest(null);
-    anthropicOAuthTestExports.setUsageFetcherForTest(null);
     resetClaudeIdentityForTest();
     setNodeTokenRequestRunnerForTest(null);
     setNodeTokenRequestExecFileForTest(null);
@@ -671,12 +670,61 @@ describe("anthropic-oauth", () => {
     );
   });
 
-  test("openBrowser never throws when browser launch fails", () => {
-    anthropicOAuthTestExports.setBrowserExecForTest((_command, callback) => {
-      callback?.(new Error("launch failed"));
+  // B-W7-122: a failed browser launch used to vanish into an empty exec
+  // callback and a silent catch - the login flow announced "waiting for
+  // browser authorization" and the user was stranded without the authorize
+  // URL. Launch failures now surface typed, naming the command and the URL
+  // to open manually (mirrors the cli B-W7-141 fix). The best-effort nature
+  // stays: the OAuth flow can continue with manual URL entry, so a failed
+  // launch never throws.
+  describe("B-W7-122: browser launch failures surface typed with the manual authorize URL", () => {
+    const authorizeUrl = "http://localhost:12345/callback";
+
+    function captureConsoleError(): string[] {
+      const lines: string[] = [];
+      vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+        lines.push(parts.map((part) => (typeof part === "string" ? part : String(part))).join(" "));
+      });
+      return lines;
+    }
+
+    test("reports the launch failure and the authorize URL when the browser command fails", () => {
+      anthropicOAuthTestExports.setBrowserExecForTest((_command, callback) => {
+        callback?.(new Error("spawn open ENOENT"));
+      });
+      const errors = captureConsoleError();
+
+      anthropicOAuthTestExports.openBrowser(authorizeUrl);
+
+      const failure = errors.find((line) => line.includes("Browser launch failed"));
+      expect(failure).toBeDefined();
+      expect(failure).toContain("spawn open ENOENT");
+      expect(failure).toContain(authorizeUrl);
     });
 
-    expect(() => anthropicOAuthTestExports.openBrowser("http://localhost:12345")).not.toThrow();
+    test("reports the failure when the browser command throws synchronously", () => {
+      anthropicOAuthTestExports.setBrowserExecForTest(() => {
+        throw new Error("spawn open EINVAL");
+      });
+      const errors = captureConsoleError();
+
+      anthropicOAuthTestExports.openBrowser(authorizeUrl);
+
+      const failure = errors.find((line) => line.includes("Browser launch failed"));
+      expect(failure).toBeDefined();
+      expect(failure).toContain("spawn open EINVAL");
+      expect(failure).toContain(authorizeUrl);
+    });
+
+    test("stays best-effort: a failed launch never throws and a successful launch stays quiet", () => {
+      anthropicOAuthTestExports.setBrowserExecForTest((_command, callback) => {
+        callback?.(null);
+      });
+      const errors = captureConsoleError();
+
+      expect(() => anthropicOAuthTestExports.openBrowser(authorizeUrl)).not.toThrow();
+      expect(errors).toEqual([]);
+    });
   });
 
   test("LoginCallbacks and LoginResult expose only the shared T6 auth surface", () => {
@@ -1013,12 +1061,6 @@ describe("anthropic-oauth", () => {
         },
       }));
 
-      const usageTokens: string[] = [];
-      anthropicOAuthTestExports.setUsageFetcherForTest(async (accessToken) => {
-        usageTokens.push(accessToken);
-        return { ok: false, reason: "not needed for login result" };
-      });
-
       let tokenRequestBody: string | undefined;
       setNodeTokenRequestRunnerForTest(async (options) => {
         tokenRequestBody = options.body;
@@ -1101,7 +1143,6 @@ describe("anthropic-oauth", () => {
       expect(result.deviceId?.length).toBeGreaterThan(0);
       expect(typeof result.addedAt).toBe("number");
       expect(typeof result.lastUsed).toBe("number");
-      expect(usageTokens).toEqual(["access-123"]);
     });
 
     test("includes org:create_api_key in the public authorize URL scope parameter", async () => {
@@ -1119,11 +1160,6 @@ describe("anthropic-oauth", () => {
           email: "scope-check@example.com",
           planTier: "max",
         },
-      }));
-
-      anthropicOAuthTestExports.setUsageFetcherForTest(async () => ({
-        ok: false,
-        reason: "not needed",
       }));
 
       setNodeTokenRequestRunnerForTest(async () => JSON.stringify({
@@ -1156,56 +1192,6 @@ describe("anthropic-oauth", () => {
 
       expect(callbackResponse?.status).toBe(302);
       expect(authorizeUrl.searchParams.get("scope")).toContain("org:create_api_key");
-    });
-
-    test("treats usage fetch as best-effort and still succeeds when it throws", async () => {
-      setOAuthConfigDetectionOverridesForTest({
-        findCCBinary: () => null,
-      });
-
-      anthropicOAuthTestExports.setBrowserExecForTest((_command, callback) => {
-        callback?.(null);
-      });
-
-      anthropicOAuthTestExports.setProfileFetcherForTest(async () => ({
-        ok: true,
-        data: {
-          email: "best-effort@example.com",
-          planTier: "pro",
-        },
-      }));
-
-      anthropicOAuthTestExports.setUsageFetcherForTest(async () => {
-        throw new Error("usage endpoint unavailable");
-      });
-
-      setNodeTokenRequestRunnerForTest(async () => JSON.stringify({
-        ok: true,
-        body: JSON.stringify({
-          access_token: "usage-access",
-          refresh_token: "usage-refresh",
-          expires_in: 3600,
-        }),
-      }));
-
-      const loginPromise = loginWithOAuth({
-        onAuth: (info) => {
-          const authorizeUrl = new URL(info.url);
-          const redirectUri = authorizeUrl.searchParams.get("redirect_uri");
-          const state = authorizeUrl.searchParams.get("state");
-
-          void fetch(`${redirectUri}?code=oauth-code-best-effort&state=${state}`, {
-            redirect: "manual",
-          });
-        },
-      });
-
-      const result = await loginPromise;
-
-      expect(result.accessToken).toBe("usage-access");
-      expect(result.refreshToken).toBe("usage-refresh");
-      expect(result.email).toBe("best-effort@example.com");
-      expect(result.planTier).toBe("pro");
     });
 
     test("stops the callback server when waiting for code fails", async () => {
