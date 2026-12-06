@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -34,8 +34,8 @@ function hermeticEnv(home) {
   return {
     PATH: process.env.PATH,
     HOME: home,
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_SYSTEM: "/dev/null",
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_SYSTEM: devNull,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "Gate Test",
     GIT_AUTHOR_EMAIL: "gate-test@example.invalid",
@@ -66,20 +66,30 @@ async function makeTempDir(label) {
   return dir;
 }
 
+let probeDir;
+
+// One scratch dir, created on first use, shared by every generation probe.
+function getProbeDir() {
+  if (probeDir === undefined) {
+    probeDir = mkdtempSync(join(tmpdir(), "gate-test-probe-"));
+    created.push(probeDir);
+  }
+  return probeDir;
+}
+
 // A fresh runtime-generated generic-api-key-shaped value. gitleaks' rule drops
 // some random values (stopword substrings), so each candidate is probed with
 // gitleaks itself and regenerated until it is certain to be reported.
 function generateSecretValue() {
-  const probeDir = mkdtempSync(join(tmpdir(), "gate-test-probe-"));
-  created.push(probeDir);
+  const dir = getProbeDir();
   const env = { PATH: process.env.PATH };
   for (let attempt = 0; attempt < MAX_GENERATION_ATTEMPTS; attempt += 1) {
     const value = randomBytes(24).toString("base64url");
-    writeFileSync(join(probeDir, "probe.conf"), secretLine(value));
+    writeFileSync(join(dir, "probe.conf"), secretLine(value));
     const probe = run(
       "gitleaks",
-      ["detect", "--source", probeDir, "--no-git", "--no-banner", "--redact"],
-      { cwd: probeDir, env },
+      ["detect", "--source", dir, "--no-git", "--no-banner", "--redact"],
+      { cwd: dir, env },
     );
     if (probe.status === LEAKS_FOUND_EXIT) return value;
     assert.equal(probe.status, 0, `gitleaks probe failed: ${probe.stderr}`);
@@ -127,10 +137,11 @@ async function commitOffMain(repo, kind, relPath, content) {
   );
 }
 
-// A PATH holding only sh and git (symlinks), so gitleaks is unreachable.
-async function pathWithoutGitleaks() {
+// A PATH holding only the named tools (symlinks; sh and git always, plus
+// extraTools such as cat for the install message), so gitleaks is unreachable.
+async function pathWithoutGitleaks(extraTools = []) {
   const binDir = await makeTempDir("bin");
-  for (const tool of ["sh", "git"]) {
+  for (const tool of ["sh", "git", ...extraTools]) {
     const resolved = mustRun("sh", ["-c", `command -v ${tool}`], {
       cwd: binDir,
       env: { PATH: process.env.PATH },
@@ -253,6 +264,18 @@ describe("scan-history.sh regression pins", () => {
   }
 });
 
+describe("githooks/pre-push without a baseline", () => {
+  it("blocks the push and names the missing baseline", async () => {
+    const repo = await makeRepo("hook-no-baseline");
+    await commitFile(repo, "readme.txt", "hello\n", "init");
+    const result = run("sh", [prePushHook], repo.ctx);
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /PUSH BLOCKED/);
+    assert.ok(output(result).includes(BASELINE_FILE), output(result));
+    assert.doesNotMatch(output(result), /leaks found|commits scanned/, "gitleaks must not have run");
+  });
+});
+
 describe("githooks/pre-push", () => {
   it("passes on the baselined state and blocks after a new finding", async () => {
     const { repo } = await makeBaselinedRepo("hook");
@@ -296,6 +319,17 @@ describe("install-hooks.sh", () => {
     assert.equal(result.status, 0, output(result));
     assert.equal(hooksPath(ctx), "githooks");
     assert.match(output(result), /shared/i);
+  });
+
+  it("fails with the install message and sets nothing when gitleaks is not on PATH", async () => {
+    const repo = await makeRepo("install-no-gitleaks");
+    await commitFile(repo, "readme.txt", "hello\n", "init");
+    const binDir = await pathWithoutGitleaks(["cat"]);
+    const ctx = { cwd: repo.dir, env: { ...repo.ctx.env, PATH: binDir } };
+    const result = run(join(binDir, "sh"), [installScript], ctx);
+    assert.notEqual(result.status, 0, output(result));
+    assert.match(output(result), /gitleaks is not on PATH\. Install it before installing hooks/);
+    assert.equal(hooksPath(ctx), null);
   });
 
   it("skips and sets nothing when there is no .git", async () => {
