@@ -42,6 +42,12 @@
       "types": "./dist/cli-version.d.ts",
       "import": "./dist/cli-version.js",
       "default": "./dist/cli-version.js"
+    },
+    "./capture-child": {
+      "source": "./src/capture-child.ts",
+      "types": "./dist/capture-child.d.ts",
+      "import": "./dist/capture-child.js",
+      "default": "./dist/capture-child.js"
     }
   },
   "scripts": {

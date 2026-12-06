@@ -6,7 +6,8 @@ import {
   CaptureChildError,
   readCaptureKillGraceMs,
 } from "../src/capture-child";
-import { readCapturePids } from "./helpers/process-liveness";
+import { FAKE_CHILD_ENV_KEYS } from "./helpers/fake-child-tree";
+import { readChildTreePids } from "./helpers/process-liveness";
 
 describe("the capture kill-grace bound is env-configured and typed", () => {
   it("is the documented default when unset", () => {
@@ -35,7 +36,7 @@ describe("the capture kill-grace bound is env-configured and typed", () => {
 
 describe("a malformed grace value fails the capture before any child is spawned", () => {
   let fake: FakeClaude;
-  const keys = ["KYOLI_CLAUDE_CODE_PATH", "FAKE_CLAUDE_DIR", "FAKE_CLAUDE_MODE", CAPTURE_KILL_GRACE_ENV];
+  const keys = ["KYOLI_CLAUDE_CODE_PATH", ...FAKE_CHILD_ENV_KEYS, CAPTURE_KILL_GRACE_ENV];
   let saved: Record<string, string | undefined>;
 
   beforeEach(async () => {
@@ -57,6 +58,6 @@ describe("a malformed grace value fails the capture before any child is spawned"
     await expect(captureLiveTemplateAsync(5_000)).rejects.toThrow(
       new RegExp(`${CAPTURE_KILL_GRACE_ENV}="soon" is not a non-negative integer`),
     );
-    expect(await readCapturePids(fake.dir)).toBeUndefined();
+    expect(await readChildTreePids(fake.dir)).toBeUndefined();
   });
 });

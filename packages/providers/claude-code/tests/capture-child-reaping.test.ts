@@ -12,7 +12,8 @@ import {
   type FakeClaude,
   type FakeClaudeMode,
 } from "./helpers/fake-capture-claude";
-import { isAlive, killIfAlive, waitForCapturePids, waitForPidGone, waitForProcessExit } from "./helpers/process-liveness";
+import { FAKE_CHILD_DIR_ENV, FAKE_CHILD_ENV_KEYS } from "./helpers/fake-child-tree";
+import { isAlive, killIfAlive, pidFileName, waitForChildTreePids, waitForPidGone, waitForProcessExit } from "./helpers/process-liveness";
 
 // B-W7-151: the capture child (and its descendants) must be gone whenever the
 // capture helper's promise settles - and when the parent process exits mid
@@ -72,7 +73,7 @@ const SITES: CaptureSite[] = [
   },
 ];
 
-const FAKE_ENV_KEYS = ["KYOLI_CLAUDE_CODE_PATH", "FAKE_CLAUDE_DIR", "FAKE_CLAUDE_MODE", GRACE_ENV];
+const FAKE_ENV_KEYS = ["KYOLI_CLAUDE_CODE_PATH", ...FAKE_CHILD_ENV_KEYS, GRACE_ENV];
 let savedEnv: Record<string, string | undefined>;
 let fakes: FakeClaude[];
 
@@ -98,7 +99,7 @@ async function installFake(mode: FakeClaudeMode): Promise<FakeClaude> {
 }
 
 async function expectCaptureTreeGone(fake: FakeClaude): Promise<void> {
-  const pids = await waitForCapturePids(fake.dir);
+  const pids = await waitForChildTreePids(fake.dir);
   await waitForPidGone(pids.child, "the spawned claude");
   await waitForPidGone(pids.grandchild, "the spawned claude's grandchild");
 }
@@ -181,8 +182,8 @@ const mod = await import(${JSON.stringify(moduleUrl)});
 void ${site.scriptCall}.catch(() => {});
 if (process.env.PARENT_END === "exit") {
   const probe = setInterval(() => {
-    const dir = process.env.FAKE_CLAUDE_DIR;
-    if (existsSync(join(dir, "child.pid")) && existsSync(join(dir, "grandchild.pid"))) {
+    const dir = process.env.${FAKE_CHILD_DIR_ENV};
+    if (existsSync(join(dir, ${JSON.stringify(pidFileName("child", 1))})) && existsSync(join(dir, ${JSON.stringify(pidFileName("grandchild", 1))}))) {
       clearInterval(probe);
       process.exit(0);
     }
@@ -203,7 +204,7 @@ if (process.env.PARENT_END === "exit") {
     });
 
     try {
-      const pids = await waitForCapturePids(fake.dir);
+      const pids = await waitForChildTreePids(fake.dir);
       if (end !== "exit") parent.kill(end);
       const { code, signal } = await waitForProcessExit(parent, () => `the capture parent (stderr: ${parentStderr})`);
       if (end === "exit") {
@@ -230,7 +231,7 @@ if (process.env.PARENT_END === "exit") {
 describe.each(SITES)("$name reaps its capture child when the parent process ends mid-capture", (site) => {
   it.each(["exit", "SIGTERM", "SIGINT", "SIGHUP"] as const)("on parent %s", { timeout: TEST_TIMEOUT_MS }, async (end) => {
     const fake = await runParentThenEnd(site, end);
-    const pids = await waitForCapturePids(fake.dir);
+    const pids = await waitForChildTreePids(fake.dir);
     expect(isAlive(pids.child)).toBe(false);
     expect(isAlive(pids.grandchild)).toBe(false);
     killIfAlive(pids.child);

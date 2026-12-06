@@ -5,8 +5,8 @@ import { createCodexChatGPTProvider } from "@kyoli-gam/provider-codex-chatgpt";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
 import type { CliConfig } from "./config";
+import { execFileWithTimeout, readExecErrorOutput } from "./exec-file";
 
 export interface CodexSmokeOptions {
   route?: "/backend-api/codex/responses" | "/v1/responses" | "/v1/chat/completions";
@@ -1197,83 +1197,6 @@ function readWebSocketErrorDetail(event: unknown): string {
   const error = record?.error;
   if (error instanceof Error) return error.message;
   return error === undefined ? "WebSocket error" : String(error);
-}
-
-function execFileWithTimeout(
-  command: string,
-  args: string[],
-  options: {
-    cwd: string;
-    timeout: number;
-    env: NodeJS.ProcessEnv;
-  },
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    let closed = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill("SIGTERM");
-      setTimeout(() => {
-        if (!closed) child.kill("SIGKILL");
-      }, 1000).unref();
-      reject(new ExecFileError(`Command timed out after ${options.timeout}ms: ${command} ${args.join(" ")}`, stdout, stderr));
-    }, options.timeout);
-
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr?.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    child.on("error", (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(new ExecFileError(error.message, stdout, stderr));
-    });
-    child.on("close", (code, signal) => {
-      closed = true;
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (code === 0) {
-        resolve({ stdout, stderr });
-        return;
-      }
-      reject(new ExecFileError(
-        `Command failed with ${signal ? `signal ${signal}` : `code ${code}`}: ${command} ${args.join(" ")}`,
-        stdout,
-        stderr,
-      ));
-    });
-  });
-}
-
-class ExecFileError extends Error {
-  constructor(message: string, readonly stdout: string, readonly stderr: string) {
-    super(message);
-    this.name = "ExecFileError";
-  }
-}
-
-function readExecErrorOutput(error: unknown): string | undefined {
-  const record = error && typeof error === "object" ? error as Record<string, unknown> : undefined;
-  const stdout = typeof record?.stdout === "string" ? record.stdout : "";
-  const stderr = typeof record?.stderr === "string" ? record.stderr : "";
-  const message = error instanceof Error ? error.message : "";
-  const output = [message, stdout, stderr].filter(Boolean).join("\n");
-  return output || undefined;
 }
 
 function extractCodexCliAgentText(output: string): string {
