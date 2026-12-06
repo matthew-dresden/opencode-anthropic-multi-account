@@ -1658,6 +1658,7 @@ describe("gateway routing", () => {
       expect(nonStreaming.output_text).toBe("");
       expect(nonStreaming.error.type).toBe("upstream_error");
       expect(nonStreaming.error.message).toContain(expectedMessage);
+      expect(nonStreaming.error.message).toContain("Retry the request; if it persists, the upstream response format has changed.");
       for (const echoed of malformed.echoes) expect(nonStreaming.error.message).not.toContain(echoed);
 
       const streamText = await (await gateway.fetch(codexBridgeRequest({ input: "hi", stream: true }))).text();
@@ -1748,6 +1749,9 @@ describe("gateway routing", () => {
       response: { status: "failed", error: { type: "upstream_error" } },
     });
     expect(JSON.stringify(failed[0]?.data)).toContain("Claude bridge stream carried a corrupt SSE data frame (7 bytes)");
+    expect(JSON.stringify(failed[0]?.data)).toContain(
+      "Retry the request; if it persists, check the upstream connection for truncation or proxy interference.",
+    );
     expect(text).not.toContain("{broken");
     expect(events.map((event) => event.event)).not.toContain("response.completed");
   });
@@ -1996,6 +2000,268 @@ describe("gateway routing", () => {
     }
 
     expect(seenInputs).toEqual([{ cmd: "ls" }, {}, {}, {}, {}, { cmd: "ls" }]);
+  });
+
+  const streamedToolUse = (input: string, deltas: string[]): string[] => [
+    "event: message_start", sseMessageStart, "",
+    "event: content_block_start",
+    `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"shell_command","input":${input}}}`, "",
+    "event: ping", 'data: {"type":"ping"}', "",
+    ...deltas.flatMap((partial) => [
+      "event: content_block_delta",
+      `data: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: partial } })}`,
+      "",
+    ]),
+    "event: content_block_stop", 'data: {"type":"content_block_stop","index":0}', "",
+    "event: message_stop", sseMessageStop, "",
+    "",
+  ];
+
+  it("emits valid JSON arguments for a streamed tool call built from input_json_delta fragments (B-W7-139.6 producer)", async () => {
+    const { events } = await bridgeStreamEvents(streamedToolUse("{}", ['{"cm', 'd":"l', 's","n":2}']));
+    const expected = '{"cmd":"ls","n":2}';
+
+    const argumentsDone = events.find((event) => event.event === "response.function_call_arguments.done");
+    const itemDone = events.find((event) => event.event === "response.output_item.done");
+    const completed = events.find((event) => event.event === "response.completed");
+
+    expect(argumentsDone?.data.arguments).toBe(expected);
+    expect((itemDone?.data.item as { arguments: string }).arguments).toBe(expected);
+    expect(((completed?.data.response as { output: Array<{ arguments: string }> }).output)[0]?.arguments).toBe(expected);
+  });
+
+  it("accepts a streamed tool call replayed as a function_call item and sends its parsed input upstream (the B-W7-139.6 round trip)", async () => {
+    const upstreamBodies: unknown[] = [];
+    const responses = [
+      () => sseResponse(streamedToolUse("{}", ['{"cm', 'd":"l', 's","n":2}'])),
+      () => Response.json({ id: "msg_next", model: "claude-sonnet-4-5", content: [{ type: "text", text: "ok" }] }),
+    ];
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async (context) => {
+        upstreamBodies.push(context.body);
+        return responses.shift()!();
+      })],
+    });
+
+    const first = await (await gateway.fetch(codexBridgeRequest({ input: "go" }))).text();
+    const item = parseSseEvents(first).find((event) => event.event === "response.output_item.done")?.data.item;
+    const replay = await gateway.fetch(codexBridgeRequest({
+      input: [{ role: "user", content: [{ type: "input_text", text: "go" }] }, item],
+      stream: false,
+    }));
+
+    expect(replay.status).toBe(200);
+    const messages = (upstreamBodies[1] as { messages: Array<{ content: Array<Record<string, unknown>> }> }).messages;
+    expect(messages.flatMap((message) => message.content).find((block) => block.type === "tool_use")).toMatchObject({
+      id: "toolu_1",
+      name: "shell_command",
+      input: { cmd: "ls", n: 2 },
+    });
+  });
+
+  it("keeps the seeded input of a tool call that streams no input_json_delta (the B-W7-139.6 producer guard)", async () => {
+    const empty = await bridgeStreamEvents(streamedToolUse("{}", []));
+    const seeded = await bridgeStreamEvents(streamedToolUse('{"a":1}', []));
+
+    expect(empty.events.find((event) => event.event === "response.function_call_arguments.done")?.data.arguments).toBe("{}");
+    expect(seeded.events.find((event) => event.event === "response.function_call_arguments.done")?.data.arguments).toBe('{"a":1}');
+    expect(empty.events.map((event) => event.event)).toContain("response.completed");
+  });
+
+  it("never splits a surrogate pair when it bounds the echoed call_id (B-W7-139.6)", async () => {
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () => Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] }))],
+    });
+
+    const response = await gateway.fetch(codexBridgeRequest({
+      input: [{ type: "function_call", call_id: `${"x".repeat(127)}\u{1F600}tail`, name: "shell_command", arguments: "{not json" }],
+      stream: false,
+    }));
+    const message = ((await response.json()) as { error: { message: string } }).error.message;
+
+    expect(message).toContain(`(call_id ${"x".repeat(127)}\u{1F600}\u2026, tool shell_command)`);
+    expect(message.isWellFormed()).toBe(true);
+  });
+
+  it("fails the stream when the upstream ends inside an unterminated corrupt frame instead of completing (B-W7-139.5)", async () => {
+    const { text, events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: content_block_start", sseBlockStart, "",
+      "event: message_stop", sseMessageStop, "",
+      "event: content_block_delta", "data: {broken",
+    ]);
+
+    const names = events.map((event) => event.event);
+    expect(names.filter((name) => name === "response.failed")).toHaveLength(1);
+    expect(names).not.toContain("response.completed");
+    expect(JSON.stringify(events.find((event) => event.event === "response.failed")?.data)).toContain("corrupt SSE data frame (7 bytes)");
+    expect(text).not.toContain("{broken");
+  });
+
+  it("still completes when the upstream ends with a comment-only or whitespace tail (the B-W7-139.5 guard)", async () => {
+    for (const tail of [": trailing comment", "   "]) {
+      const { events } = await bridgeStreamEvents([
+        "event: message_start", sseMessageStart, "",
+        "event: content_block_start", sseBlockStart, "",
+        "event: message_stop", sseMessageStop, "",
+        tail,
+      ]);
+      const names = events.map((event) => event.event);
+      expect(names, JSON.stringify(tail)).toContain("response.completed");
+      expect(names, JSON.stringify(tail)).not.toContain("response.failed");
+    }
+  });
+
+  it("processes a valid final data frame that the upstream left unterminated at EOF (B-W7-139.5)", async () => {
+    const { events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: content_block_start", sseBlockStart, "",
+      "event: message_stop", sseMessageStop,
+    ]);
+
+    const names = events.map((event) => event.event);
+    expect(names).toContain("response.completed");
+    expect(names).not.toContain("response.failed");
+  });
+
+  it("treats a frame of only empty data lines as absent and keeps CRLF [DONE] frames accepted (the B-W7-139.5 guard)", async () => {
+    const empty = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: ping", "data:", "data:", "",
+      "event: message_stop", sseMessageStop, "",
+      "",
+    ]);
+    expect(empty.events.map((event) => event.event)).toContain("response.completed");
+    expect(empty.events.map((event) => event.event)).not.toContain("response.failed");
+
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () =>
+        new Response(
+          ["event: message_start", sseMessageStart, "", "event: message_stop", sseMessageStop, "", "data: [DONE]", "", ""].join("\r\n"),
+          { headers: { "content-type": "text/event-stream" } },
+        ))],
+    });
+    const names = parseSseEvents(await (await gateway.fetch(codexBridgeRequest({ input: "hi" }))).text()).map((event) => event.event);
+    expect(names).toContain("response.completed");
+    expect(names).not.toContain("response.failed");
+  });
+
+  it("keeps the partial output already streamed in the response.failed payload of a corrupt frame (B-W7-139.5; unfinished tool items in that payload are tracked as AzDO 2966)", async () => {
+    const { events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: content_block_start", sseBlockStart, "",
+      "event: content_block_delta", 'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}', "",
+      "event: content_block_delta", "data: {broken", "",
+      "",
+    ]);
+
+    const failed = events.find((event) => event.event === "response.failed")?.data.response as {
+      output_text: string;
+      output: Array<{ type: string; content: Array<{ text: string }> }>;
+    };
+    expect(failed.output_text).toBe("partial");
+    expect(failed.output[0]).toMatchObject({ type: "message", content: [{ text: "partial" }] });
+  });
+
+  const toolCallItem = (extra: Record<string, unknown>): Record<string, unknown> => ({
+    type: "function_call",
+    arguments: '{"cmd":"ls"}',
+    ...extra,
+  });
+
+  async function upstreamToolUse(item: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+    let seen: Record<string, unknown> | undefined;
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async (context) => {
+        const messages = (context.body as { messages: Array<{ content: Array<Record<string, unknown>> }> }).messages;
+        seen = messages.flatMap((message) => message.content).find((block) => block.type === "tool_use");
+        return Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] });
+      })],
+    });
+    const response = await gateway.fetch(codexBridgeRequest({ input: [item], stream: false }));
+    expect(response.status).toBe(200);
+    return seen;
+  }
+
+  it("sends the supplied call_id and tool name upstream as the tool_use id and name (the B-W7-139.6 guard)", async () => {
+    await expect(upstreamToolUse(toolCallItem({ call_id: "call_abc", name: "shell_command" }))).resolves.toMatchObject({
+      id: "call_abc",
+      name: "shell_command",
+      input: { cmd: "ls" },
+    });
+  });
+
+  it("prefers call_id over id, falls back to id, then to a generated call_ id, and defaults the tool name (the B-W7-139.6 guard)", async () => {
+    await expect(upstreamToolUse(toolCallItem({ call_id: "call_primary", id: "item_secondary", name: "t" }))).resolves.toMatchObject({
+      id: "call_primary",
+    });
+    await expect(upstreamToolUse(toolCallItem({ id: "item_only", name: "t" }))).resolves.toMatchObject({ id: "item_only" });
+    const generated = await upstreamToolUse(toolCallItem({ name: "t" }));
+    expect(generated?.id).toMatch(/^call_[0-9a-f-]{36}$/);
+    await expect(upstreamToolUse(toolCallItem({ call_id: "call_noname" }))).resolves.toMatchObject({ name: "tool" });
+  });
+
+  it("names call_id, not id, in the 400 message when a bad-arguments item carries both (B-W7-139.6)", async () => {
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () => Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] }))],
+    });
+
+    const response = await gateway.fetch(codexBridgeRequest({
+      input: [{ type: "function_call", call_id: "call_primary", id: "item_secondary", name: "t", arguments: "{not json" }],
+      stream: false,
+    }));
+    const message = ((await response.json()) as { error: { message: string } }).error.message;
+
+    expect(response.status).toBe(400);
+    expect(message).toContain("(call_id call_primary, tool t)");
+    expect(message).not.toContain("item_secondary");
+  });
+
+  const identifierBoundaryCases = [
+    { length: 127, truncated: false },
+    { length: 128, truncated: false },
+    { length: 129, truncated: true },
+  ];
+
+  for (const boundary of identifierBoundaryCases) {
+    it(`${boundary.truncated ? "truncates" : "keeps whole"} a ${boundary.length}-character call_id and tool name in the 400 message (B-W7-139.6)`, async () => {
+      const gateway = createGateway({
+        accounts: new MemoryAccountStore(),
+        providers: [claudeBridgeProvider(async () => Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] }))],
+      });
+      const callId = Array.from({ length: boundary.length }, (_, index) => String.fromCharCode(97 + (index % 26))).join("");
+      const name = Array.from({ length: boundary.length }, (_, index) => String.fromCharCode(65 + (index % 26))).join("");
+
+      const response = await gateway.fetch(codexBridgeRequest({
+        input: [{ type: "function_call", call_id: callId, name, arguments: "{not json" }],
+        stream: false,
+      }));
+      const message = ((await response.json()) as { error: { message: string } }).error.message;
+
+      const shownCallId = boundary.truncated ? `${callId.slice(0, 128)}\u2026` : callId;
+      const shownName = boundary.truncated ? `${name.slice(0, 128)}\u2026` : name;
+      expect(message).toContain(`(call_id ${shownCallId}, tool ${shownName})`);
+    });
+  }
+
+  it("rejects a null arguments value with a typed 400 instead of treating it as no arguments (B-W7-139.6)", async () => {
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () => Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] }))],
+    });
+
+    const response = await gateway.fetch(codexBridgeRequest({
+      input: [{ type: "function_call", call_id: "call_null", name: "shell_command", arguments: null }],
+      stream: false,
+    }));
+
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: { message: string } }).error.message).toContain("(call_id call_null, tool shell_command)");
   });
 
   it("routes native Codex WebSocket upgrades to the Codex adapter", async () => {

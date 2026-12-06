@@ -655,6 +655,12 @@ function convertAnthropicStreamToResponsesStream(upstream: Response, model: stri
           buffer += decoder.decode();
           const finalEvents = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state));
           for (const event of finalEvents.frames) controller.enqueue(encoder.encode(event));
+          // An unterminated final frame is still a frame: a comment-only or
+          // whitespace tail carries no data and is ignored, a valid one is
+          // processed, and a truncated one fails the stream as corrupt.
+          for (const event of convertAnthropicFrame(finalEvents.remainder, state)) {
+            controller.enqueue(encoder.encode(event));
+          }
           if (!state.failed && state.messageStopped) {
             controller.enqueue(encoder.encode(responsesEvent("response.completed", {
               type: "response.completed",
@@ -662,16 +668,9 @@ function convertAnthropicStreamToResponsesStream(upstream: Response, model: stri
             })));
           } else if (!state.failed) {
             state.failed = true;
-            controller.enqueue(encoder.encode(responsesEvent("response.failed", {
-              type: "response.failed",
-              response: {
-                ...finalizeResponse(state),
-                status: "failed",
-                error: {
-                  type: "upstream_error",
-                  message: "Claude bridge stream ended before message_stop.",
-                },
-              },
+            controller.enqueue(encoder.encode(failedResponseEvent(state, {
+              type: "upstream_error",
+              message: "Claude bridge stream ended before message_stop.",
             })));
           }
           controller.close();
@@ -744,17 +743,10 @@ function convertAnthropicFrame(frame: string, state: StreamState): string[] {
     // stream complete at message_stop, so the stream fails here. Only the
     // byte count is reported, never the frame content.
     state.failed = true;
-    return [responsesEvent("response.failed", {
-      type: "response.failed",
-      response: {
-        ...finalizeResponse(state),
-        status: "failed",
-        error: normalizeBridgeFailure(
-          undefined,
-          `Claude bridge stream carried a corrupt SSE data frame (${new TextEncoder().encode(data).length} bytes) that is not a JSON object. Retry the request; if it persists, check the upstream connection for truncation or proxy interference.`,
-        ),
-      },
-    })];
+    return [failedResponseEvent(state, normalizeBridgeFailure(
+      undefined,
+      `Claude bridge stream carried a corrupt SSE data frame (${new TextEncoder().encode(data).length} bytes) that is not a JSON object. Retry the request; if it persists, check the upstream connection for truncation or proxy interference.`,
+    ))];
   }
 
   const type = readString(payload.type);
@@ -784,14 +776,7 @@ function convertAnthropicFrame(frame: string, state: StreamState): string[] {
   }
   if (type === "error") {
     state.failed = true;
-    return [responsesEvent("response.failed", {
-      type: "response.failed",
-      response: {
-        ...finalizeResponse(state),
-        status: "failed",
-        error: normalizeBridgeFailure(payload.error, "Claude bridge stream failed."),
-      },
-    })];
+    return [failedResponseEvent(state, normalizeBridgeFailure(payload.error, "Claude bridge stream failed."))];
   }
   return [];
 }
@@ -806,16 +791,21 @@ function startContentBlock(
     const callId = readString(block.id) ?? `call_${randomUUID()}`;
     const name = readString(block.name) ?? "tool";
     const itemIndex = state.outputItems.length;
+    // Anthropic always sends input:{} at content_block_start and streams the
+    // real arguments as input_json_delta fragments, so an empty input must not
+    // seed the accumulated text (it would prefix the fragments with "{}").
+    const seedInput = readRecord(block.input);
+    const hasSeed = seedInput !== undefined && Object.keys(seedInput).length > 0;
     const item = {
       id: callId,
       type: "function_call",
       call_id: callId,
       name,
-      arguments: JSON.stringify(readRecord(block.input) ?? {}),
+      arguments: JSON.stringify(seedInput ?? {}),
     };
     state.outputItems.push(item);
     state.contentBlocks.set(index, {
-      argumentsText: typeof item.arguments === "string" ? item.arguments : "",
+      argumentsText: hasSeed ? item.arguments : "",
       callId,
       index,
       itemIndex,
@@ -1099,6 +1089,13 @@ function appendAssistantText(state: StreamState, text: string): void {
   if (item) item.status = "completed";
 }
 
+function failedResponseEvent(state: StreamState, error: Record<string, unknown>): string {
+  return responsesEvent("response.failed", {
+    type: "response.failed",
+    response: { ...finalizeResponse(state), status: "failed", error },
+  });
+}
+
 function responsesEvent(event: string, data: Record<string, unknown>): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
@@ -1118,19 +1115,20 @@ function readSseData(frame: string): string | undefined {
     .filter((line) => line.startsWith("data:"))
     .map((line) => line.slice(5).trimStart())
     .join("\n");
-  return data.length > 0 ? data : undefined;
+  return data.trim().length > 0 ? data : undefined;
 }
 
 function describeJsonType(value: unknown): string {
   if (value === null) return "null";
-  if (Array.isArray(value)) return "an array";
   if (value === undefined) return "missing";
-  return value !== null && typeof value === "object" ? "an object" : `a ${typeof value}`;
+  return typeof value === "object" ? "an object" : `a ${typeof value}`;
 }
 
 function boundIdentifier(value: string): string {
-  return value.length > MAX_ECHOED_IDENTIFIER_LENGTH
-    ? `${value.slice(0, MAX_ECHOED_IDENTIFIER_LENGTH)}…`
+  // Bound by code point so a surrogate pair is never split.
+  const codePoints = Array.from(value);
+  return codePoints.length > MAX_ECHOED_IDENTIFIER_LENGTH
+    ? `${codePoints.slice(0, MAX_ECHOED_IDENTIFIER_LENGTH).join("")}…`
     : value;
 }
 
