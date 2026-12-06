@@ -71,6 +71,6 @@ Step 4 precedes step 5 because `security.yml` triggers on branch pushes and pull
 node --test "scripts/security/*.test.mjs"
 ```
 
-Needs gitleaks and git on PATH; no other dependencies. (Node 22 takes globs, not a bare directory.) Each test builds a throwaway repo under the OS temp dir and generates all secret-shaped material at runtime; none is written in the source. They cover the shared scan (baselined passes, new and re-added findings block, missing baseline fails fast), the real `githooks/pre-push`, and `install-hooks.sh` from a clone, a worktree, and a directory without `.git`.
+Needs gitleaks and git on PATH; no other dependencies. (Node 22 takes globs, not a bare directory.) Each test builds a throwaway repo under the OS temp dir and generates all secret-shaped material at runtime; none is written in the source. They cover the shared scan (baselined passes; new, changed, and re-added findings block; findings only on side branches or tag-only commits block; a missing baseline or missing gitleaks fails fast), the real `githooks/pre-push` (blocks on a new finding and when the baseline is missing), and `install-hooks.sh` (from a clone, a worktree, and a directory without `.git`; fails without setting `core.hooksPath` when gitleaks is not on PATH).
 
 Whether the committed baseline makes the real history scan clean is not a unit test: CI runs `scan-history.sh` on the real repository.
