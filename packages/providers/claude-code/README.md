@@ -76,8 +76,9 @@ What happens to the group depends on the path:
   group is SIGKILLed immediately (no grace). For the three signals the signal is then
   re-raised unless another listener handles it, so the process still ends as it would have.
 
-The value is a non-negative integer number of milliseconds (default `2000` when unset); a
-malformed value fails the capture with a typed error instead of being ignored. The same value
+The value is a non-negative integer number of milliseconds, at most `2147483647` (the largest
+delay a Node timer accepts); the default is `2000` when unset. Anything else, including an
+empty string, fails the capture with a typed error instead of being ignored. The same value
 also bounds how long the cleanup retries a signal the OS transiently refuses (macOS answers
 EPERM for a group that is mid fork or exit).
 
