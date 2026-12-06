@@ -11,6 +11,9 @@ import { jsonResponse } from "@kyoli-gam/core";
 
 const VIRTUAL_CODEX_CLAUDE_PREFIX = "kyoli-claude/";
 const DEFAULT_CLAUDE_MAX_TOKENS = 4096;
+// Client-supplied identifiers echoed in failure messages are bounded so a
+// hostile or corrupt request cannot inflate the response.
+const MAX_ECHOED_IDENTIFIER_LENGTH = 128;
 const COMPACT_INSTRUCTIONS =
   "Summarize the conversation so a coding agent can continue with the same goals, decisions, files, commands, and unresolved issues. Keep it concise and operational.";
 
@@ -433,7 +436,7 @@ function convertResponsesInput(input: unknown):
             {
               error: {
                 type: "invalid_request",
-                message: `Claude bridge function_call arguments are not a valid JSON object (call_id ${callId ?? "<none>"}, tool ${name}). Send the arguments as a JSON object string, e.g. "{}" for a call without arguments.`,
+                message: `Claude bridge function_call arguments are not a valid JSON object (call_id ${callId === undefined ? "<none>" : boundIdentifier(callId)}, tool ${boundIdentifier(name)}). Send the arguments as a JSON object string, e.g. "{}" for a call without arguments. This item may be a truncated earlier tool call replayed from the conversation history.`,
               },
             },
             { status: 400 },
@@ -1121,7 +1124,14 @@ function readSseData(frame: string): string | undefined {
 function describeJsonType(value: unknown): string {
   if (value === null) return "null";
   if (Array.isArray(value)) return "an array";
-  return typeof value === "undefined" ? "missing" : `a ${typeof value}`;
+  if (value === undefined) return "missing";
+  return value !== null && typeof value === "object" ? "an object" : `a ${typeof value}`;
+}
+
+function boundIdentifier(value: string): string {
+  return value.length > MAX_ECHOED_IDENTIFIER_LENGTH
+    ? `${value.slice(0, MAX_ECHOED_IDENTIFIER_LENGTH)}…`
+    : value;
 }
 
 function readRecordFromJson(value: string): Record<string, unknown> | undefined {

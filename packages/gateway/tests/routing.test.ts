@@ -1631,30 +1631,72 @@ describe("gateway routing", () => {
     });
   });
 
-  it("fails typed when the upstream Claude message content is not an array instead of completing an empty message (B-W7-139.4)", async () => {
+  const malformedContentCases: Array<{ label: string; upstream: Record<string, unknown>; described: string; echoes: string[] }> = [
+    { label: "missing", upstream: {}, described: "missing", echoes: [] },
+    { label: "null", upstream: { content: null }, described: "null", echoes: [] },
+    { label: "number", upstream: { content: 424242 }, described: "a number", echoes: ["424242"] },
+    { label: "object", upstream: { content: { leak: "leak-me" } }, described: "an object", echoes: ["leak-me"] },
+    { label: "boolean", upstream: { content: true }, described: "a boolean", echoes: [] },
+    { label: "string", upstream: { content: "oops" }, described: "a string", echoes: ["oops"] },
+  ];
+
+  for (const malformed of malformedContentCases) {
+    it(`fails typed when the upstream Claude message content is ${malformed.label} instead of completing an empty message, in every response mode (B-W7-139.4)`, async () => {
+      const gateway = createGateway({
+        accounts: new MemoryAccountStore(),
+        providers: [claudeBridgeProvider(async () =>
+          Response.json({ id: "msg_bad_content", model: "claude-sonnet-4-5", ...malformed.upstream }))],
+      });
+      const expectedMessage = `content is ${malformed.described}, expected an array of content blocks`;
+
+      const nonStreaming = (await (await gateway.fetch(codexBridgeRequest({ input: "hi", stream: false }))).json()) as {
+        status: string;
+        output_text: string;
+        error: { type: string; message: string };
+      };
+      expect(nonStreaming.status).toBe("failed");
+      expect(nonStreaming.output_text).toBe("");
+      expect(nonStreaming.error.type).toBe("upstream_error");
+      expect(nonStreaming.error.message).toContain(expectedMessage);
+      for (const echoed of malformed.echoes) expect(nonStreaming.error.message).not.toContain(echoed);
+
+      const streamText = await (await gateway.fetch(codexBridgeRequest({ input: "hi", stream: true }))).text();
+      const failed = parseSseEvents(streamText).filter((event) => event.event === "response.failed");
+      expect(failed).toHaveLength(1);
+      expect(failed[0]?.data).toMatchObject({
+        response: { status: "failed", error: { type: "upstream_error" } },
+      });
+      expect(JSON.stringify(failed[0]?.data)).toContain(expectedMessage);
+      expect(streamText).not.toContain("response.completed");
+      for (const echoed of malformed.echoes) expect(streamText).not.toContain(echoed);
+
+      const compactResponse = await gateway.fetch(new Request("http://127.0.0.1:2021/backend-api/codex/responses/compact", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "kyoli-claude/claude-sonnet-4-5", input: "long conversation" }),
+      }));
+      const compact = (await compactResponse.json()) as { status: string; error: { type: string; message: string } };
+      expect(compact.status).toBe("failed");
+      expect(compact.error.type).toBe("upstream_error");
+      expect(compact.error.message).toContain(expectedMessage);
+      for (const echoed of malformed.echoes) expect(compact.error.message).not.toContain(echoed);
+    });
+  }
+
+  it("keeps an upstream-reported error envelope's own failure when it carries no content (the B-W7-139.4 guard)", async () => {
     const gateway = createGateway({
       accounts: new MemoryAccountStore(),
       providers: [claudeBridgeProvider(async () =>
-        Response.json({
-          id: "msg_bad_content",
-          model: "claude-sonnet-4-5",
-          content: "oops",
-        }))],
+        Response.json({ type: "error", error: { type: "overloaded_error", message: "upstream is busy" } }))],
     });
 
-    const response = await gateway.fetch(codexBridgeRequest({ input: "hi", stream: false }));
-    const payload = (await response.json()) as {
+    const payload = (await (await gateway.fetch(codexBridgeRequest({ input: "hi", stream: false }))).json()) as {
       status: string;
-      output_text: string;
       error: { type: string; message: string };
     };
 
     expect(payload.status).toBe("failed");
-    expect(payload.output_text).toBe("");
-    expect(payload.error.type).toBe("upstream_error");
-    expect(payload.error.message).toContain("content");
-    expect(payload.error.message).toContain("string");
-    expect(payload.error.message).not.toContain("oops");
+    expect(payload.error).toMatchObject({ type: "overloaded_error", message: "upstream is busy" });
   });
 
   it("still completes upstream Claude messages whose content is an array, including an empty one (the B-W7-139.4 guard)", async () => {
@@ -1674,36 +1716,143 @@ describe("gateway routing", () => {
     expect(second).toMatchObject({ status: "completed", output_text: "" });
   });
 
-  it("fails the virtual Claude stream when a non-empty SSE data frame is corrupt instead of completing truncated output (B-W7-139.5)", async () => {
+  const sseMessageStart =
+    'data: {"type":"message_start","message":{"id":"msg_corrupt","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[]}}';
+  const sseBlockStart = 'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}';
+  const sseMessageStop = 'data: {"type":"message_stop"}';
+
+  async function bridgeStreamEvents(lines: string[]): Promise<{ text: string; events: SseEvent[] }> {
     const gateway = createGateway({
       accounts: new MemoryAccountStore(),
-      providers: [claudeBridgeProvider(async () =>
-        sseResponse([
-          "event: message_start",
-          'data: {"type":"message_start","message":{"id":"msg_corrupt","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[]}}',
-          "",
-          "event: content_block_start",
-          'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
-          "",
-          "event: content_block_delta",
-          "data: {broken",
-          "",
-          "event: message_stop",
-          'data: {"type":"message_stop"}',
-          "",
-          "",
-        ]))],
+      providers: [claudeBridgeProvider(async () => sseResponse(lines))],
     });
-
     const response = await gateway.fetch(codexBridgeRequest({ input: "hi" }));
-    const text = await response.text();
-
     expect(response.status).toBe(200);
-    expect(text).toContain("response.failed");
-    expect(text).toContain("Claude bridge stream carried a corrupt SSE data frame (7 bytes)");
+    const text = await response.text();
+    return { text, events: parseSseEvents(text) };
+  }
+
+  it("fails the virtual Claude stream when a non-empty SSE data frame is corrupt instead of completing truncated output (B-W7-139.5)", async () => {
+    const { text, events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: content_block_start", sseBlockStart, "",
+      "event: content_block_delta", "data: {broken", "",
+      "event: message_stop", sseMessageStop, "",
+      "",
+    ]);
+
+    const failed = events.filter((event) => event.event === "response.failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.data).toMatchObject({
+      type: "response.failed",
+      response: { status: "failed", error: { type: "upstream_error" } },
+    });
+    expect(JSON.stringify(failed[0]?.data)).toContain("Claude bridge stream carried a corrupt SSE data frame (7 bytes)");
     expect(text).not.toContain("{broken");
-    expect(text).not.toContain("response.completed");
+    expect(events.map((event) => event.event)).not.toContain("response.completed");
   });
+
+  it("never emits response.completed after a corrupt frame that arrives after message_stop (B-W7-139.5)", async () => {
+    const { events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: content_block_start", sseBlockStart, "",
+      "event: message_stop", sseMessageStop, "",
+      "event: content_block_delta", "data: {broken", "",
+      "",
+    ]);
+
+    const names = events.map((event) => event.event);
+    expect(names.filter((name) => name === "response.failed")).toHaveLength(1);
+    expect(names).not.toContain("response.completed");
+    expect(events.find((event) => event.event === "response.failed")?.data).toMatchObject({
+      response: { status: "failed", error: { type: "upstream_error" } },
+    });
+  });
+
+  it("emits exactly one response.failed for several corrupt frames and reports the UTF-8 byte count, not the character count (B-W7-139.5)", async () => {
+    const { events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: content_block_delta", "data: {broken \u2603", "",
+      "event: content_block_delta", "data: more-garbage", "",
+      "event: message_stop", sseMessageStop, "",
+      "",
+    ]);
+
+    const failed = events.filter((event) => event.event === "response.failed");
+    expect(failed).toHaveLength(1);
+    expect(JSON.stringify(failed[0]?.data)).toContain("corrupt SSE data frame (11 bytes)");
+    expect(events.map((event) => event.event)).not.toContain("response.completed");
+  });
+
+  const legitimateSseShapes: Array<{ label: string; raw: string; outcome: "completed" | "upstream-error" }> = [
+    {
+      label: "CRLF framing",
+      raw: [
+        "event: message_start", sseMessageStart, "",
+        "event: content_block_start", sseBlockStart, "",
+        "event: content_block_delta", 'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"whole"}}', "",
+        "event: message_stop", sseMessageStop, "", "",
+      ].join("\r\n"),
+      outcome: "completed",
+    },
+    {
+      label: "a data payload split across several data lines",
+      raw: [
+        "event: message_start", sseMessageStart, "",
+        "event: content_block_start", sseBlockStart, "",
+        "event: content_block_delta",
+        'data: {"type":"content_block_delta","index":0,',
+        'data: "delta":{"type":"text_delta","text":"whole"}}', "",
+        "event: message_stop", sseMessageStop, "", "",
+      ].join("\n"),
+      outcome: "completed",
+    },
+    {
+      label: "data lines without a space after the colon",
+      raw: [
+        "event: message_start", sseMessageStart.replace("data: ", "data:"), "",
+        "event: content_block_start", sseBlockStart.replace("data: ", "data:"), "",
+        "event: content_block_delta", 'data:{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"whole"}}', "",
+        "event: message_stop", sseMessageStop.replace("data: ", "data:"), "", "",
+      ].join("\n"),
+      outcome: "completed",
+    },
+    {
+      label: "an Anthropic error frame",
+      raw: [
+        "event: message_start", sseMessageStart, "",
+        "event: error", 'data: {"type":"error","error":{"type":"overloaded_error","message":"upstream is busy"}}', "",
+        "event: message_stop", sseMessageStop, "", "",
+      ].join("\n"),
+      outcome: "upstream-error",
+    },
+  ];
+
+  for (const shape of legitimateSseShapes) {
+    it(`handles ${shape.label} as a legitimate SSE shape, never as a corrupt frame (the B-W7-139.5 guard)`, async () => {
+      const gateway = createGateway({
+        accounts: new MemoryAccountStore(),
+        providers: [claudeBridgeProvider(async () =>
+          new Response(shape.raw, { headers: { "content-type": "text/event-stream" } }))],
+      });
+
+      const text = await (await gateway.fetch(codexBridgeRequest({ input: "hi" }))).text();
+      const events = parseSseEvents(text);
+      const names = events.map((event) => event.event);
+
+      expect(text).not.toContain("corrupt SSE data frame");
+      if (shape.outcome === "completed") {
+        expect(text).toContain('"delta":"whole"');
+        expect(names).toContain("response.completed");
+        expect(names).not.toContain("response.failed");
+      } else {
+        expect(names).not.toContain("response.completed");
+        expect(events.find((event) => event.event === "response.failed")?.data).toMatchObject({
+          response: { status: "failed", error: { type: "overloaded_error", message: "upstream is busy" } },
+        });
+      }
+    });
+  }
 
   it("still completes the virtual Claude stream across every legitimate non-JSON SSE frame (the B-W7-139.5 guard)", async () => {
     const gateway = createGateway({
@@ -1767,8 +1916,61 @@ describe("gateway routing", () => {
       expect(payload.error.message).toContain("call_bad_1");
       expect(payload.error.message).toContain("shell_command");
       expect(payload.error.message).not.toContain("not json");
+      expect(payload.error.message).toContain("truncated earlier tool call");
     }
     expect(providerCalled).toBe(false);
+  });
+
+  const toolArgumentsRemediation =
+    'Send the arguments as a JSON object string, e.g. "{}" for a call without arguments. This item may be a truncated earlier tool call replayed from the conversation history.';
+
+  it("names the default tool and the <none> placeholder when a bad-arguments call carries no name or call_id (B-W7-139.6)", async () => {
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () => Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] }))],
+    });
+    const messageFor = async (item: Record<string, unknown>): Promise<string> => {
+      const response = await gateway.fetch(codexBridgeRequest({
+        input: [{ type: "function_call", arguments: "{not json", ...item }],
+        stream: false,
+      }));
+      expect(response.status).toBe(400);
+      return ((await response.json()) as { error: { message: string } }).error.message;
+    };
+
+    await expect(messageFor({ call_id: "call_named" })).resolves.toBe(
+      `Claude bridge function_call arguments are not a valid JSON object (call_id call_named, tool tool). ${toolArgumentsRemediation}`,
+    );
+    await expect(messageFor({ name: "shell_command" })).resolves.toBe(
+      `Claude bridge function_call arguments are not a valid JSON object (call_id <none>, tool shell_command). ${toolArgumentsRemediation}`,
+    );
+    await expect(messageFor({ id: "item_fallback", name: "shell_command" })).resolves.toBe(
+      `Claude bridge function_call arguments are not a valid JSON object (call_id item_fallback, tool shell_command). ${toolArgumentsRemediation}`,
+    );
+  });
+
+  it("bounds the client-supplied call_id and tool name echoed in the 400 message (B-W7-139.6)", async () => {
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () => Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] }))],
+    });
+
+    const response = await gateway.fetch(codexBridgeRequest({
+      input: [{
+        type: "function_call",
+        call_id: "c".repeat(10_000),
+        name: "n".repeat(10_000),
+        arguments: "{not json",
+      }],
+      stream: false,
+    }));
+    const message = ((await response.json()) as { error: { message: string } }).error.message;
+
+    expect(response.status).toBe(400);
+    expect(message.startsWith("Claude bridge function_call arguments are not a valid JSON object (call_id cccc")).toBe(true);
+    expect(message).toContain("c\u2026, tool n");
+    expect(message).toContain("n\u2026)");
+    expect(message.length).toBeLessThan(1_000);
   });
 
   it("still bridges valid, empty, and absent tool-call arguments upstream (the B-W7-139.6 guard)", async () => {
@@ -1782,7 +1984,7 @@ describe("gateway routing", () => {
       })],
     });
 
-    for (const args of ['{"cmd":"ls"}', "{}", "", undefined]) {
+    for (const args of ['{"cmd":"ls"}', "{}", "", undefined, "  ", { cmd: "ls" }]) {
       const response = await gateway.fetch(codexBridgeRequest({
         input: [
           { role: "user", content: [{ type: "input_text", text: "go" }] },
@@ -1793,7 +1995,7 @@ describe("gateway routing", () => {
       expect(response.status).toBe(200);
     }
 
-    expect(seenInputs).toEqual([{ cmd: "ls" }, {}, {}, {}]);
+    expect(seenInputs).toEqual([{ cmd: "ls" }, {}, {}, {}, {}, { cmd: "ls" }]);
   });
 
   it("routes native Codex WebSocket upgrades to the Codex adapter", async () => {
@@ -1981,6 +2183,24 @@ function codexBridgeRequest(body: Record<string, unknown>): Request {
 
 function sseResponse(lines: string[]): Response {
   return new Response(lines.join("\n"), { headers: { "content-type": "text/event-stream" } });
+}
+
+interface SseEvent {
+  event: string;
+  data: Record<string, unknown>;
+}
+
+function parseSseEvents(text: string): SseEvent[] {
+  return text
+    .split("\n\n")
+    .filter((frame) => frame.trim().length > 0)
+    .map((frame) => {
+      const lines = frame.split("\n");
+      const event = lines.find((line) => line.startsWith("event: "))?.slice("event: ".length);
+      const data = lines.find((line) => line.startsWith("data: "))?.slice("data: ".length);
+      if (event === undefined || data === undefined) throw new Error(`unparseable SSE frame in test output: ${frame}`);
+      return { event, data: JSON.parse(data) as Record<string, unknown> };
+    });
 }
 
 function fakeProvider(input: {
