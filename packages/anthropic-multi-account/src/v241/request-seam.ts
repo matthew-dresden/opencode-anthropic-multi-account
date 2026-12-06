@@ -3,6 +3,7 @@ import { AccountStore } from "../accounts/store";
 import { getBetaHeader, getPerRequestHeaders, getStaticHeaders } from "../request/headers";
 import { getUpstreamSessionId } from "../request/upstream-request";
 import { detectOAuthConfig } from "../oauth/anthropic-oauth";
+import { deliverLogWithStderrFallback } from "../shared/log-delivery";
 import type { PluginClient } from "../shared/types";
 import { HostContractError } from "./errors";
 import { INTEGRATION_ID } from "./integration-registration";
@@ -210,7 +211,16 @@ export function createPoolAccessors(deps: PoolAccessorDeps): PoolAccessors {
       const manager = await loadManager();
       await manager.refresh();
       const active = manager.getActiveAccount();
-      if (!active?.uuid) return;
+      if (!active?.uuid) {
+        // Surfaced, not swallowed: the upstream failure is real but the pool has no
+        // active account to mark or swap, so the operator must know nothing rotated.
+        await deliverLogWithStderrFallback(client, {
+          level: "warn",
+          message: `Upstream responded ${status} but the pool has no active account, so no rotation happened. Add or re-enable an account with \`opencode auth login\`.`,
+          extra: { status },
+        });
+        return;
+      }
 
       if (status === 401) {
         // Count the auth failure (fork semantics: the account is disabled after
