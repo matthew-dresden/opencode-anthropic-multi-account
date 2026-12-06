@@ -5,6 +5,7 @@ import { getUpstreamSessionId } from "../request/upstream-request";
 import { detectOAuthConfig } from "../oauth/anthropic-oauth";
 import { deliverLogWithStderrFallback } from "../shared/log-delivery";
 import type { PluginClient } from "../shared/types";
+import { createEmptyPoolAuth } from "./empty-auth";
 import { HostContractError } from "./errors";
 import { INTEGRATION_ID } from "./integration-registration";
 import type {
@@ -183,8 +184,7 @@ export function createPoolAccessors(deps: PoolAccessorDeps): PoolAccessors {
   let managerPromise: Promise<AccountManager> | null = null;
 
   async function loadManager(): Promise<AccountManager> {
-    const emptyAuth = { type: "oauth" as const, refresh: "", access: "", expires: 0 };
-    const pending = managerPromise ?? AccountManager.create(new AccountStore(), emptyAuth, client);
+    const pending = managerPromise ?? AccountManager.create(new AccountStore(), createEmptyPoolAuth(), client);
     managerPromise = pending;
     try {
       return await pending;
