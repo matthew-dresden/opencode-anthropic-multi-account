@@ -81,13 +81,18 @@ What happens to the group depends on the path:
 
 The value is a non-negative integer number of milliseconds, at most `2147483647` (the largest
 delay a Node timer accepts); the default is `2000` when unset. Anything else, including an
-empty string, fails the call with a typed error instead of being ignored. The same value
+empty string, fails the call with a typed error before any child is spawned, instead of being
+ignored. The same value
 also bounds how long the cleanup retries a signal the OS transiently refuses (macOS answers
 EPERM for a group that is mid fork or exit).
 
 On Windows the child's process tree is force-killed with `taskkill /T /F` (there is no
 graceful stage, so the grace does not apply). A parent killed with SIGKILL cannot run any
 cleanup, so its child is not reaped.
+
+A call settles when the child's stdout/stderr pipes close, so a descendant that leaves the
+process group (for example with `setsid`) and keeps those pipes open is outside the group kill
+and can delay settlement until it closes them.
 
 ### Shared child engine (`@kyoli-gam/provider-claude-code/capture-child`)
 

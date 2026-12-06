@@ -13,6 +13,16 @@ import { writeSync } from "node:fs";
  * spawn error, and parent exit (`exit`, SIGINT, SIGTERM, SIGHUP). A caller's
  * `await` therefore means the child and its descendants are gone.
  *
+ * "Capture child" is this engine's historical name, kept for the exported
+ * identifiers (`runCaptureChild`, `CaptureChildError`, ...), the component
+ * string in error messages and the `KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS` env
+ * variable; none of them changed when the cli smoke children started using it.
+ *
+ * Known limit: settlement waits for the child's `close` event, which only
+ * fires once its stdout/stderr pipes are closed. A descendant that leaves the
+ * process group (e.g. via `setsid`) and keeps those pipes open is outside the
+ * group kill and can delay settlement until it closes them.
+ *
  * Output handling is chosen per call (`CaptureChildOptions.output`): the
  * default keeps only a bounded stderr tail and ignores stdout (the claude
  * capture sites); `"full"` buffers the complete stdout and stderr.
@@ -80,7 +90,7 @@ export function describeCaptureChildExit(outcome: CaptureChildResult): string {
 }
 
 /**
- * Grace between SIGTERM and SIGKILL of the capture child's process group.
+ * Grace between SIGTERM and SIGKILL of the spawned child's process group.
  * Unset uses the default; a set value that is not a non-negative integer
  * number of milliseconds fails typed.
  */
@@ -127,13 +137,13 @@ function groupHasLiveMembers(pgid: number): boolean {
   });
 }
 
-// Signals the capture child's process group. The child is spawned detached
+// Signals the spawned child's process group. The child is spawned detached
 // (its own group, pgid === pid), so `-pid` reaches the child and every
 // descendant. An already-gone group (ESRCH) is the goal state, not a failure.
 //
 // macOS (and some BSDs) answer EPERM instead of ESRCH for a group that holds
-// only zombies, and transiently while a member is mid fork/exec - the capture
-// child spawning its own helpers hits exactly that window. The group belongs
+// only zombies, and transiently while a member is mid fork/exec - a child
+// spawning its own helpers hits exactly that window. The group belongs
 // to this user's own child, so EPERM is never a real permission problem here:
 // it is retried (each retry first inspects the group) until the group has no
 // live member or `boundMs` elapses - always after at least one retry - in
@@ -187,7 +197,7 @@ function killWindowsTree(pid: number): void {
   }
 }
 
-// pid (== pgid) -> the kill bound read for that capture.
+// pid (== pgid) -> the kill bound read for that child's run.
 const liveCaptureGroups = new Map<number, number>();
 let parentExitHandlersInstalled = false;
 
@@ -265,7 +275,7 @@ function unregisterLiveGroup(pid: number | undefined): void {
 }
 
 /**
- * Spawns the capture child in its own process group and resolves with its
+ * Spawns the child in its own process group and resolves with its
  * exit outcome after it has exited and its group has been terminated.
  * Rejects (typed) on a spawn failure, a malformed grace env value, or a
  * termination failure. A timeout resolves with `timedOut: true`; the caller
@@ -279,7 +289,7 @@ export async function runCaptureChild(options: CaptureChildOptions): Promise<Cap
   // The handlers must be live BEFORE the child exists: once spawn() returns the
   // child can already be running, and a signal that lands before the handlers
   // are installed would take the default action and kill this process with the
-  // capture child still running. (JS handlers cannot run between spawn() and
+  // spawned child still running. (JS handlers cannot run between spawn() and
   // registerLiveGroup(), so the group is always registered by the time they do.)
   installParentExitHandlers();
 

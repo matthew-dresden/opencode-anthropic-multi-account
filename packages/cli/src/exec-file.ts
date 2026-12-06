@@ -2,14 +2,18 @@ import { runCaptureChild } from "@kyoli-gam/provider-claude-code/capture-child";
 
 /**
  * Runs `command` to completion (or `timeout` ms) and resolves with its full
- * stdout and stderr. The child runs in its own process group and the call
- * settles only after the child has exited and its whole group has been
- * terminated, on every path (clean exit, non-zero exit, timeout, spawn error);
- * the shared engine and its `KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS` bound live in
- * `@kyoli-gam/provider-claude-code/capture-child`.
+ * stdout and stderr. The child runs in its own process group (POSIX) and the
+ * call settles only after the child has exited and its whole group has been
+ * terminated, on every normal path (clean exit, non-zero exit, timeout, spawn
+ * error); the shared engine and its `KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS` bound
+ * live in `@kyoli-gam/provider-claude-code/capture-child`.
  *
- * Rejects with an {@link ExecFileError} carrying whatever stdout/stderr was
- * captured.
+ * Always rejects with an {@link ExecFileError}. Timeout and non-zero-exit
+ * rejections carry the complete stdout/stderr captured; a rejection from the
+ * engine itself (spawn failure, a malformed grace env value - which fails
+ * before any child is spawned - or a failed termination) carries empty
+ * stdout/stderr and the engine's error as `cause`. A termination failure can
+ * settle before the child has exited.
  */
 export async function execFileWithTimeout(
   command: string,

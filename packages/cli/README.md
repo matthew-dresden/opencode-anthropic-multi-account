@@ -136,11 +136,18 @@ kyoli doctor opencode --run
 ```
 
 The child processes these checks start (the `opencode` run behind `doctor opencode --run`
-and `doctor codex --e2e`, and the Codex CLI behind `--codex-cli` / `--codex-cli-tools`) run in
-their own process group. A check only reports after its child has exited, and on a timeout, a
-failure or a clean exit the child's whole process group is terminated, so a descendant it
-left behind does not keep running. `KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS` (default 2000) bounds
-the SIGTERM-to-SIGKILL grace on a timeout.
+and `doctor codex --e2e --opencode`, and the Codex CLI behind `--codex-cli` /
+`--codex-cli-tools`) run in their own process group. A check only reports after its child has
+exited, and on a timeout, a failure or a clean exit the child's whole process group is
+terminated, so a descendant it left behind does not keep running. `KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS`
+(default 2000) bounds the SIGTERM-to-SIGKILL grace on a timeout. It must be a non-negative
+integer number of milliseconds, at most `2147483647`; a set value that is anything else
+(including an empty string) makes the check fail before any child is spawned, with an error
+naming the variable.
+
+The group reaping is POSIX. On Windows the child's process tree is force-killed instead, and a
+`kyoli` process killed with SIGKILL cannot reap its child. See the
+[provider-claude-code README](../providers/claude-code/README.md) for every path.
 
 `doctor codex --sdk` runs OpenAI SDK smoke checks when the `openai` npm package is
 installed in the current environment. Without that package the doctor reports a
