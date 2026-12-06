@@ -1,10 +1,10 @@
 name: actionlint
 
 on:
+  # actionlint is a required check on main. Never add a paths or branches filter to
+  # pull_request: a required check skipped by a filter never reports, which blocks
+  # merging every PR that touches no workflow file.
   pull_request:
-    paths:
-      - '.github/workflows/**'
-      - '.github/actionlint.yaml'
   push:
     branches: [main]
     paths:
