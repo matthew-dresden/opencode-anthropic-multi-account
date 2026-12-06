@@ -5,9 +5,11 @@ import { join } from "node:path";
 import {
   CLAUDE_CODE_CACHED_USAGE_FORMAT,
   MemoryAccountStore,
+  MemoryStickySessionStore,
   SQLiteAccountStore,
   SQLiteRequestLogStore,
   SQLiteStickySessionStore,
+  STICKY_SESSION_ERROR_VALUE_MAX_LENGTH,
   StickySessionCorruptError,
   captureRateLimitRevision,
   createAccountRefreshUpdate,
@@ -1436,6 +1438,7 @@ describe("SQLiteStickySessionStore", () => {
       sessionKey: "session",
       accountId: "account-a",
     } as const;
+    const EXPIRED = "2020-01-01T00:00:00.000Z";
 
     function openStore(): { store: SQLiteStickySessionStore; dbPath: string; cleanup: () => void } {
       const dir = mkdtempSync(join(tmpdir(), "kyoli-sticky-"));
@@ -1447,22 +1450,41 @@ describe("SQLiteStickySessionStore", () => {
       };
     }
 
-    function setUpdatedAt(dbPath: string, key: string, updatedAt: string): void {
+    function withRaw<T>(dbPath: string, run: (raw: Database) => T): T {
       const raw = new Database(dbPath);
       try {
-        raw.query("update sticky_sessions set updated_at = ? where key = ?").run(updatedAt, key);
+        return run(raw);
       } finally {
         raw.close();
       }
     }
 
-    function purgeError(store: SQLiteStickySessionStore, input: Parameters<typeof store.purgeStickySessions>[0]): unknown {
+    function setUpdatedAt(dbPath: string, key: string, updatedAt: string): void {
+      withRaw(dbPath, (raw) =>
+        raw.query("update sticky_sessions set updated_at = ? where key = ?").run(updatedAt, key),
+      );
+    }
+
+    function storedKeys(store: SQLiteStickySessionStore): string[] {
+      return store
+        .listStickySessions()
+        .map((session) => session.key)
+        .sort();
+    }
+
+    /** Runs the purge exactly once and returns the typed corrupt error; fails if nothing was thrown. */
+    function purgeCorruptError(
+      store: SQLiteStickySessionStore,
+      input: Parameters<typeof store.purgeStickySessions>[0],
+    ): StickySessionCorruptError {
+      let returned: number;
       try {
-        store.purgeStickySessions(input);
+        returned = store.purgeStickySessions(input);
       } catch (error) {
-        return error;
+        expect(error).toBeInstanceOf(StickySessionCorruptError);
+        return error as StickySessionCorruptError;
       }
-      return undefined;
+      throw new Error(`purgeStickySessions did not throw; it returned ${returned}`);
     }
 
     it("throws StickySessionCorruptError naming the key instead of pinning the row forever", () => {
@@ -1471,16 +1493,20 @@ describe("SQLiteStickySessionStore", () => {
         store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:corrupt" });
         setUpdatedAt(dbPath, "codex:oauth:corrupt", "garbage");
 
-        expect(() => store.purgeStickySessions({ maxAgeSeconds: 0 })).toThrow(
-          StickySessionCorruptError,
-        );
-        const error = purgeError(store, { maxAgeSeconds: 0 }) as StickySessionCorruptError;
+        const error = purgeCorruptError(store, { maxAgeSeconds: 0 });
+        expect(error.name).toBe("StickySessionCorruptError");
         expect(error.component).toBe("sticky-sessions");
         expect(error.key).toBe("codex:oauth:corrupt");
         expect(error.updatedAt).toBe("garbage");
-        expect(error.message).toContain("codex:oauth:corrupt");
-        expect(error.message).toContain("garbage");
-        expect(error.message).toMatch(/delete or repair/);
+        expect(error.corruptCount).toBe(1);
+        expect(error.purged).toBe(0);
+        expect(error.message).toContain('"codex:oauth:corrupt"');
+        expect(error.message).toContain('"garbage"');
+        expect(error.message).toContain("0 valid expired row(s)");
+        expect(error.message).toContain("delete or repair the named row");
+        // Store-neutral remediation: the core store API, never a gateway route.
+        expect(error.message).toContain("deleteStickySession");
+        expect(error.message).not.toContain("/admin");
         // The corrupt row is left in place for the operator to inspect.
         expect(store.getStickySession("codex:oauth:corrupt")?.updatedAt).toBe("garbage");
       } finally {
@@ -1494,19 +1520,39 @@ describe("SQLiteStickySessionStore", () => {
         store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:expired" });
         store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:fresh" });
         store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:corrupt" });
-        setUpdatedAt(dbPath, "codex:oauth:expired", "2020-01-01T00:00:00.000Z");
+        setUpdatedAt(dbPath, "codex:oauth:expired", EXPIRED);
         setUpdatedAt(dbPath, "codex:oauth:corrupt", "garbage");
 
-        const error = purgeError(store, { maxAgeSeconds: 3600 });
-        expect(error).toBeInstanceOf(StickySessionCorruptError);
-        expect((error as StickySessionCorruptError).key).toBe("codex:oauth:corrupt");
-        expect((error as StickySessionCorruptError).purged).toBe(1);
-        expect(
-          store
-            .listStickySessions()
-            .map((session) => session.key)
-            .sort(),
-        ).toEqual(["codex:oauth:corrupt", "codex:oauth:fresh"]);
+        const error = purgeCorruptError(store, { maxAgeSeconds: 3600 });
+        expect(error.key).toBe("codex:oauth:corrupt");
+        expect(error.purged).toBe(1);
+        expect(error.message).toContain("1 valid expired row(s)");
+        expect(storedKeys(store)).toEqual(["codex:oauth:corrupt", "codex:oauth:fresh"]);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("reports every corrupt row: count, the lexicographically first key, and the 'N more' text", () => {
+      const { store, dbPath, cleanup } = openStore();
+      try {
+        // Inserted out of key order so first-by-scan differs from first-by-key.
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:b-corrupt" });
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:a-corrupt" });
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:expired" });
+        setUpdatedAt(dbPath, "codex:oauth:b-corrupt", "second");
+        setUpdatedAt(dbPath, "codex:oauth:a-corrupt", "first");
+        setUpdatedAt(dbPath, "codex:oauth:expired", EXPIRED);
+
+        const error = purgeCorruptError(store, { maxAgeSeconds: 0 });
+        expect(error.name).toBe("StickySessionCorruptError");
+        expect(error.corruptCount).toBe(2);
+        expect(error.key).toBe("codex:oauth:a-corrupt");
+        expect(error.updatedAt).toBe("first");
+        expect(error.purged).toBe(1);
+        expect(error.message).toContain("and 1 more corrupt row(s)");
+        expect(error.message).toContain("1 valid expired row(s)");
+        expect(storedKeys(store)).toEqual(["codex:oauth:a-corrupt", "codex:oauth:b-corrupt"]);
       } finally {
         cleanup();
       }
@@ -1518,47 +1564,222 @@ describe("SQLiteStickySessionStore", () => {
         store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:loose" });
         setUpdatedAt(dbPath, "codex:oauth:loose", "2020-01-01");
 
-        const error = purgeError(store, { maxAgeSeconds: 0 });
-        expect(error).toBeInstanceOf(StickySessionCorruptError);
-        expect((error as StickySessionCorruptError).key).toBe("codex:oauth:loose");
+        const error = purgeCorruptError(store, { maxAgeSeconds: 0 });
+        expect(error.key).toBe("codex:oauth:loose");
         expect(store.getStickySession("codex:oauth:loose")).toBeDefined();
       } finally {
         cleanup();
       }
     });
 
-    it("bounds the corrupt value in the error", () => {
+    it("bounds the corrupt value and the key to the exported maximum length", () => {
       const { store, dbPath, cleanup } = openStore();
       try {
-        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:long" });
-        setUpdatedAt(dbPath, "codex:oauth:long", `x${"y".repeat(5000)}`);
+        const longKey = `codex:oauth:${"k".repeat(500)}`;
+        store.upsertStickySession({ ...STICKY_INPUT, key: longKey });
+        setUpdatedAt(dbPath, longKey, `x${"y".repeat(5000)}`);
 
-        const error = purgeError(store, { maxAgeSeconds: 0 }) as StickySessionCorruptError;
-        expect(error).toBeInstanceOf(StickySessionCorruptError);
-        expect(error.updatedAt.length).toBeLessThan(200);
-        expect(error.updatedAt.startsWith("xyyy")).toBe(true);
-        expect(error.message.length).toBeLessThan(600);
+        const error = purgeCorruptError(store, { maxAgeSeconds: 0 });
+        const boundedValue = `x${"y".repeat(STICKY_SESSION_ERROR_VALUE_MAX_LENGTH - 1)}...`;
+        expect(error.updatedAt).toBe(boundedValue);
+        expect(error.key).toBe(`${longKey.slice(0, STICKY_SESSION_ERROR_VALUE_MAX_LENGTH)}...`);
+        expect(error.message).toContain(boundedValue);
+        expect(error.message).toContain(error.key);
+        expect(error.message).not.toContain(longKey);
       } finally {
         cleanup();
       }
     });
 
-    it("only inspects rows inside the purge scope", () => {
+    describe("scope filter (provider, kind, accountId)", () => {
+      interface ScopeCase {
+        dimension: string;
+        input: { provider?: "codex"; kind?: "oauth"; accountId?: string };
+        outOfScope: { provider?: "claude-code"; kind?: "prompt_cache"; accountId?: string };
+      }
+      const scopeCases: ScopeCase[] = [
+        { dimension: "provider", input: { provider: "codex" }, outOfScope: { provider: "claude-code" } },
+        { dimension: "kind", input: { kind: "oauth" }, outOfScope: { kind: "prompt_cache" } },
+        { dimension: "accountId", input: { accountId: "account-a" }, outOfScope: { accountId: "account-b" } },
+      ];
+
+      it.each(scopeCases)(
+        "an expired valid row outside the $dimension scope survives while in-scope expired rows purge",
+        ({ input, outOfScope }) => {
+          const { store, dbPath, cleanup } = openStore();
+          try {
+            store.upsertStickySession({ ...STICKY_INPUT, key: "in-scope-expired" });
+            store.upsertStickySession({ ...STICKY_INPUT, ...outOfScope, key: "out-of-scope-expired" });
+            setUpdatedAt(dbPath, "in-scope-expired", EXPIRED);
+            setUpdatedAt(dbPath, "out-of-scope-expired", EXPIRED);
+
+            expect(store.purgeStickySessions({ maxAgeSeconds: 3600, ...input })).toBe(1);
+            expect(storedKeys(store)).toEqual(["out-of-scope-expired"]);
+          } finally {
+            cleanup();
+          }
+        },
+      );
+
+      it.each(scopeCases)(
+        "with a corrupt in-scope row present, an expired valid row outside the $dimension scope still survives",
+        ({ input, outOfScope }) => {
+          const { store, dbPath, cleanup } = openStore();
+          try {
+            store.upsertStickySession({ ...STICKY_INPUT, key: "in-scope-expired" });
+            store.upsertStickySession({ ...STICKY_INPUT, key: "in-scope-corrupt" });
+            store.upsertStickySession({ ...STICKY_INPUT, ...outOfScope, key: "out-of-scope-expired" });
+            store.upsertStickySession({ ...STICKY_INPUT, ...outOfScope, key: "out-of-scope-corrupt" });
+            setUpdatedAt(dbPath, "in-scope-expired", EXPIRED);
+            setUpdatedAt(dbPath, "in-scope-corrupt", "garbage");
+            setUpdatedAt(dbPath, "out-of-scope-expired", EXPIRED);
+            setUpdatedAt(dbPath, "out-of-scope-corrupt", "garbage");
+
+            const error = purgeCorruptError(store, { maxAgeSeconds: 3600, ...input });
+            expect(error.key).toBe("in-scope-corrupt");
+            expect(error.corruptCount).toBe(1);
+            expect(error.purged).toBe(1);
+            expect(storedKeys(store)).toEqual([
+              "in-scope-corrupt",
+              "out-of-scope-corrupt",
+              "out-of-scope-expired",
+            ]);
+          } finally {
+            cleanup();
+          }
+        },
+      );
+    });
+
+    it("surfaces the typed error and still purges valid rows when corrupt rows exceed SQLite's variable limit", () => {
       const { store, dbPath, cleanup } = openStore();
       try {
-        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:in-scope" });
-        store.upsertStickySession({
-          ...STICKY_INPUT,
-          provider: "claude-code",
-          key: "claude:oauth:out-of-scope",
+        const corruptRows = 33_000;
+        withRaw(dbPath, (raw) => {
+          const insert = raw.query(
+            `insert into sticky_sessions (
+              key, provider, kind, session_key, account_id, created_at, updated_at
+            ) values (?, 'codex', 'oauth', 'session', 'account-a', ?, ?)`,
+          );
+          raw.exec("begin");
+          for (let index = 0; index < corruptRows; index += 1) {
+            insert.run(`corrupt-${String(index).padStart(6, "0")}`, EXPIRED, "garbage");
+          }
+          insert.run("valid-expired", EXPIRED, EXPIRED);
+          raw.exec("commit");
         });
-        setUpdatedAt(dbPath, "claude:oauth:out-of-scope", "garbage");
 
-        expect(store.purgeStickySessions({ maxAgeSeconds: 0, provider: "codex" })).toBe(1);
-        expect(store.getStickySession("claude:oauth:out-of-scope")?.updatedAt).toBe("garbage");
+        const error = purgeCorruptError(store, { maxAgeSeconds: 0 });
+        expect(error.corruptCount).toBe(corruptRows);
+        expect(error.key).toBe("corrupt-000000");
+        expect(error.purged).toBe(1);
+        expect(store.getStickySession("valid-expired")).toBeUndefined();
       } finally {
         cleanup();
       }
     });
+
+    describe("transaction safety", () => {
+      it("rolls the transaction back when the delete fails: the original error propagates and a later purge works", () => {
+        const { store, dbPath, cleanup } = openStore();
+        try {
+          store.upsertStickySession({ ...STICKY_INPUT, key: "expired-a" });
+          setUpdatedAt(dbPath, "expired-a", EXPIRED);
+          withRaw(dbPath, (raw) =>
+            raw.exec(`
+              create trigger forced_delete_failure before delete on sticky_sessions
+              begin select raise(abort, 'forced delete failure'); end;
+            `),
+          );
+
+          expect(() => store.purgeStickySessions({ maxAgeSeconds: 0 })).toThrow("forced delete failure");
+          expect(storedKeys(store)).toEqual(["expired-a"]);
+
+          withRaw(dbPath, (raw) => raw.exec("drop trigger forced_delete_failure"));
+          // A connection left inside the failed transaction would reject this
+          // with "cannot start a transaction within a transaction".
+          expect(store.purgeStickySessions({ maxAgeSeconds: 0 })).toBe(1);
+          expect(storedKeys(store)).toEqual([]);
+        } finally {
+          cleanup();
+        }
+      });
+
+      it("a failing rollback never masks the original error and is logged", () => {
+        const { store, dbPath, cleanup } = openStore();
+        const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+          store.upsertStickySession({ ...STICKY_INPUT, key: "expired-a" });
+          setUpdatedAt(dbPath, "expired-a", EXPIRED);
+          // raise(rollback) ends the transaction itself, so the store's own
+          // rollback then fails with "no transaction is active".
+          withRaw(dbPath, (raw) =>
+            raw.exec(`
+              create trigger forced_rollback before delete on sticky_sessions
+              begin select raise(rollback, 'forced delete failure'); end;
+            `),
+          );
+
+          expect(() => store.purgeStickySessions({ maxAgeSeconds: 0 })).toThrow("forced delete failure");
+          expect(logged).toHaveBeenCalledTimes(1);
+          expect(String(logged.mock.calls[0]?.[0])).toContain("sticky-sessions");
+          expect(String(logged.mock.calls[0]?.[0])).toContain("rollback");
+        } finally {
+          logged.mockRestore();
+          cleanup();
+        }
+      });
+    });
+  });
+});
+
+describe("MemoryStickySessionStore purge with an invalid updatedAt (B-W7-139)", () => {
+  const INPUT = {
+    provider: "codex",
+    kind: "oauth",
+    sessionKey: "session",
+    accountId: "account-a",
+  } as const;
+
+  function corruptUpdatedAt(store: MemoryStickySessionStore, key: string, updatedAt: string): void {
+    const sessions = (store as unknown as { sessions: Map<string, { updatedAt: string }> }).sessions;
+    const session = sessions.get(key);
+    if (!session) throw new Error(`test setup: no sticky session ${key}`);
+    session.updatedAt = updatedAt;
+  }
+
+  it("purges the valid expired rows then throws StickySessionCorruptError, same as the SQLite store", () => {
+    const store = new MemoryStickySessionStore();
+    store.upsertStickySession({ ...INPUT, key: "codex:oauth:expired" });
+    store.upsertStickySession({ ...INPUT, key: "codex:oauth:b-corrupt" });
+    store.upsertStickySession({ ...INPUT, key: "codex:oauth:a-corrupt" });
+    corruptUpdatedAt(store, "codex:oauth:expired", "2020-01-01T00:00:00.000Z");
+    corruptUpdatedAt(store, "codex:oauth:b-corrupt", "garbage");
+    corruptUpdatedAt(store, "codex:oauth:a-corrupt", "2020-01-01");
+
+    let error: unknown;
+    try {
+      store.purgeStickySessions({ maxAgeSeconds: 0 });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(StickySessionCorruptError);
+    const corrupt = error as StickySessionCorruptError;
+    expect(corrupt.corruptCount).toBe(2);
+    expect(corrupt.key).toBe("codex:oauth:a-corrupt");
+    expect(corrupt.purged).toBe(1);
+    expect(
+      store
+        .listStickySessions()
+        .map((session) => session.key)
+        .sort(),
+    ).toEqual(["codex:oauth:a-corrupt", "codex:oauth:b-corrupt"]);
+  });
+
+  it("purges valid expired rows and returns the count when nothing is corrupt", () => {
+    const store = new MemoryStickySessionStore();
+    store.upsertStickySession({ ...INPUT, key: "codex:oauth:a" });
+    expect(store.purgeStickySessions({ maxAgeSeconds: 0 })).toBe(1);
+    expect(store.listStickySessions()).toEqual([]);
   });
 });

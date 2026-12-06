@@ -81,17 +81,19 @@ export class MemoryStickySessionStore implements StickySessionStore {
   }
 
   purgeStickySessions(input: StickySessionPurgeInput = {}): number {
-    const cutoffMs = Date.now() - Math.max(0, input.maxAgeSeconds ?? 7 * 24 * 60 * 60) * 1000;
-    let deleted = 0;
+    const candidates = [...this.sessions.values()]
+      .filter((session) => isInPurgeScope(session, input))
+      .map((session) => ({ key: session.key, updatedAt: session.updatedAt }));
+    const { expiredKeys, corrupt } = partitionPurgeCandidates(candidates, purgeCutoffMs(input));
 
-    for (const session of this.sessions.values()) {
-      if (input.provider && session.provider !== input.provider) continue;
-      if (input.kind && session.kind !== input.kind) continue;
-      if (input.accountId && session.accountId !== input.accountId) continue;
-      if (new Date(session.updatedAt).getTime() > cutoffMs) continue;
-      if (this.sessions.delete(session.key)) deleted += 1;
+    let deleted = 0;
+    for (const key of expiredKeys) {
+      if (this.sessions.delete(key)) deleted += 1;
     }
 
+    // An unparseable updatedAt cannot be judged stale; surface it typed, the
+    // same as the SQLite store, after the valid expired rows are purged.
+    if (corrupt.length > 0) throw new StickySessionCorruptError(corrupt, deleted);
     return deleted;
   }
 }
@@ -177,66 +179,84 @@ export class SQLiteStickySessionStore implements StickySessionStore {
   }
 
   purgeStickySessions(input: StickySessionPurgeInput = {}): number {
-    const cutoff = new Date(
-      Date.now() - Math.max(0, input.maxAgeSeconds ?? 7 * 24 * 60 * 60) * 1000,
-    ).toISOString();
-    const scopeConditions: string[] = [];
-    const scopeParams: Array<string> = [];
+    const conditions: string[] = [];
+    const params: Array<string> = [];
 
     if (input.provider) {
-      scopeConditions.push("provider = ?");
-      scopeParams.push(input.provider);
+      conditions.push("provider = ?");
+      params.push(input.provider);
     }
     if (input.kind) {
-      scopeConditions.push("kind = ?");
-      scopeParams.push(input.kind);
+      conditions.push("kind = ?");
+      params.push(input.kind);
     }
     if (input.accountId) {
-      scopeConditions.push("account_id = ?");
-      scopeParams.push(input.accountId);
+      conditions.push("account_id = ?");
+      params.push(input.accountId);
     }
-    const scopeWhere = scopeConditions.length > 0 ? ` where ${scopeConditions.join(" and ")}` : "";
+    const where = conditions.length > 0 ? ` where ${conditions.join(" and ")}` : "";
+    const cutoffMs = purgeCutoffMs(input);
 
-    // The staleness comparison is TEXT ordering, which is only meaningful for
-    // canonical ISO-8601 values: a corrupt updated_at such as "garbage" sorts
-    // above every timestamp and would stay pinned forever. Corrupt rows are
-    // found in code (not SQL) and excluded from the delete, so the valid
-    // expired rows purge first and the corrupt rows are then surfaced loudly.
-    // The scan and the delete share one write transaction so no row can turn
-    // corrupt or expire between them.
+    // The staleness check must not be a SQL TEXT comparison: that only works
+    // for canonical ISO-8601 values, and a corrupt updated_at such as
+    // "garbage" sorts above every timestamp and would stay pinned forever.
+    // The rows in scope are classified in code instead: valid expired rows are
+    // deleted by key (in bounded chunks, so mass corruption cannot hit
+    // SQLite's bound-variable limit), corrupt rows stay in place and are then
+    // surfaced loudly. The scan and the deletes share one write transaction so
+    // no row can turn corrupt or expire between them.
     this.db.exec("begin immediate");
-    let purged: number;
+    let purged = 0;
     let corrupt: StickySessionCorruptRow[];
     try {
-      corrupt = (
-        this.db
-          .query(`select key, updated_at from sticky_sessions${scopeWhere}`)
-          .all(...scopeParams) as Array<{ key: string; updated_at: string }>
-      )
-        .filter((row) => !isCanonicalIsoTimestamp(row.updated_at))
-        .map((row) => ({ key: row.key, updatedAt: row.updated_at }));
-
-      const conditions = ["updated_at <= ?", ...scopeConditions];
-      const params = [cutoff, ...scopeParams];
-      if (corrupt.length > 0) {
-        conditions.push(`key not in (${corrupt.map(() => "?").join(", ")})`);
-        params.push(...corrupt.map((row) => row.key));
+      const rows = this.db
+        .query(`select key, updated_at from sticky_sessions${where}`)
+        .all(...params) as Array<{ key: string; updated_at: string }>;
+      const partition = partitionPurgeCandidates(
+        rows.map((row) => ({ key: row.key, updatedAt: row.updated_at })),
+        cutoffMs,
+      );
+      corrupt = partition.corrupt;
+      for (let offset = 0; offset < partition.expiredKeys.length; offset += DELETE_CHUNK_SIZE) {
+        const chunk = partition.expiredKeys.slice(offset, offset + DELETE_CHUNK_SIZE);
+        purged += this.db
+          .query(`delete from sticky_sessions where key in (${chunk.map(() => "?").join(", ")})`)
+          .run(...chunk).changes;
       }
-      purged = this.db
-        .query(`delete from sticky_sessions where ${conditions.join(" and ")}`)
-        .run(...params).changes;
       this.db.exec("commit");
     } catch (error) {
-      this.db.exec("rollback");
+      this.rollbackAfterFailure();
       throw error;
     }
 
     if (corrupt.length > 0) throw new StickySessionCorruptError(corrupt, purged);
     return purged;
   }
+
+  /**
+   * Ends a failed transaction without ever masking the failure that caused
+   * it: a rollback that itself fails (SQLite may already have ended the
+   * transaction, e.g. RAISE(ROLLBACK) or an I/O error) is logged on the error
+   * channel and the caller rethrows the original error.
+   */
+  private rollbackAfterFailure(): void {
+    try {
+      this.db.exec("rollback");
+    } catch (rollbackError) {
+      console.error(
+        `sticky-sessions: rollback after a failed purge also failed: ${
+          rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+        }`,
+      );
+    }
+  }
 }
 
-const CORRUPT_VALUE_MAX_LENGTH = 64;
+/** Longest sticky key / corrupt value text an error message or field carries. */
+export const STICKY_SESSION_ERROR_VALUE_MAX_LENGTH = 64;
+
+/** Keys deleted per statement; far below SQLite's bound-variable limit. */
+const DELETE_CHUNK_SIZE = 500;
 
 interface StickySessionCorruptRow {
   key: string;
@@ -244,13 +264,16 @@ interface StickySessionCorruptRow {
 }
 
 /**
- * A sticky_sessions row holds an updated_at that is not a canonical ISO-8601
- * timestamp (the `Date.toISOString()` form the store writes), so the purge's
- * TEXT comparison cannot tell whether it is stale: a value like "garbage"
- * sorts above every timestamp and the session would stay pinned forever.
+ * A sticky session holds an updated_at that is not a canonical ISO-8601
+ * timestamp (the `Date.toISOString()` form the stores write), so its age
+ * cannot be judged: under the old TEXT comparison a value like "garbage"
+ * sorted above every timestamp and the session stayed pinned forever.
  * The purge deletes the valid expired rows first, leaves the corrupt rows in
- * place, then throws this naming the first corrupt key; `purged` reports how
- * many valid rows were deleted before the throw.
+ * place, then throws this naming the first corrupt key (lowest by plain
+ * string order); `purged` reports how many valid rows were deleted before the
+ * throw. `key` and `updatedAt` are truncated to
+ * STICKY_SESSION_ERROR_VALUE_MAX_LENGTH (keys embed client-supplied session
+ * ids), so a truncated key is a prefix to match against listStickySessions().
  */
 export class StickySessionCorruptError extends Error {
   readonly component = "sticky-sessions";
@@ -262,25 +285,60 @@ export class StickySessionCorruptError extends Error {
   constructor(corrupt: readonly StickySessionCorruptRow[], purged: number) {
     const [first] = corrupt;
     if (!first) throw new Error("StickySessionCorruptError requires at least one corrupt row");
-    const shown = truncateCorruptValue(first.updatedAt);
+    const key = truncateForError(first.key);
+    const updatedAt = truncateForError(first.updatedAt);
     super(
-      `sticky-sessions: corrupt updated_at ${JSON.stringify(shown)} on sticky session ${JSON.stringify(first.key)}` +
+      `sticky-sessions: corrupt updated_at ${JSON.stringify(updatedAt)} on sticky session ${JSON.stringify(key)}` +
         `${corrupt.length > 1 ? ` (and ${corrupt.length - 1} more corrupt row(s))` : ""}; ` +
         `${purged} valid expired row(s) were purged before this failure. ` +
-        `Remediation: delete or repair the named row (e.g. POST the key to /admin/sticky-sessions/delete, or set updated_at to an ISO-8601 timestamp).`,
+        "Remediation: delete or repair the named row (deleteStickySession(key), or rewrite updated_at " +
+        "as an ISO-8601 timestamp such as new Date().toISOString()).",
     );
     this.name = "StickySessionCorruptError";
-    this.key = first.key;
-    this.updatedAt = shown;
+    this.key = key;
+    this.updatedAt = updatedAt;
     this.corruptCount = corrupt.length;
     this.purged = purged;
   }
 }
 
-function truncateCorruptValue(value: string): string {
-  return value.length > CORRUPT_VALUE_MAX_LENGTH
-    ? `${value.slice(0, CORRUPT_VALUE_MAX_LENGTH)}...`
+function truncateForError(value: string): string {
+  return value.length > STICKY_SESSION_ERROR_VALUE_MAX_LENGTH
+    ? `${value.slice(0, STICKY_SESSION_ERROR_VALUE_MAX_LENGTH)}...`
     : value;
+}
+
+function purgeCutoffMs(input: StickySessionPurgeInput): number {
+  return Date.now() - Math.max(0, input.maxAgeSeconds ?? 7 * 24 * 60 * 60) * 1000;
+}
+
+function isInPurgeScope(session: StickySessionRecord, input: StickySessionPurgeInput): boolean {
+  if (input.provider && session.provider !== input.provider) return false;
+  if (input.kind && session.kind !== input.kind) return false;
+  if (input.accountId && session.accountId !== input.accountId) return false;
+  return true;
+}
+
+/**
+ * Splits purge candidates into the keys of valid rows at or before the cutoff
+ * and the corrupt rows (non-canonical updated_at), the latter sorted by key
+ * so the error names a deterministic first row.
+ */
+function partitionPurgeCandidates(
+  candidates: readonly StickySessionCorruptRow[],
+  cutoffMs: number,
+): { expiredKeys: string[]; corrupt: StickySessionCorruptRow[] } {
+  const expiredKeys: string[] = [];
+  const corrupt: StickySessionCorruptRow[] = [];
+  for (const candidate of candidates) {
+    if (!isCanonicalIsoTimestamp(candidate.updatedAt)) {
+      corrupt.push(candidate);
+    } else if (Date.parse(candidate.updatedAt) <= cutoffMs) {
+      expiredKeys.push(candidate.key);
+    }
+  }
+  corrupt.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return { expiredKeys, corrupt };
 }
 
 function isCanonicalIsoTimestamp(value: string): boolean {
