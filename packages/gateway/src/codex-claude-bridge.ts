@@ -1109,6 +1109,10 @@ function responsesEventStream(events: string[]): Response {
   });
 }
 
+// A frame whose joined data is empty or whitespace-only (for example only empty
+// `data:` lines) carries no data and reads as absent. Both consumers skip it:
+// the stream converter (convertAnthropicFrame) and the WebSocket forwarder
+// (sendSseResponseOverWebSocket).
 function readSseData(frame: string): string | undefined {
   const lines = frame.split(/\r?\n/);
   const data = lines

@@ -1903,7 +1903,7 @@ describe("gateway routing", () => {
         return Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [{ type: "text", text: "ran" }] });
       })],
     });
-    const badArguments = ["{not json", "[1,2]", '"str"', "42", "null", 7, null];
+    const badArguments = ["{not json", "[1,2]", '"str"', "42", "null", 7, null, [1, 2], true, false];
 
     for (const args of badArguments) {
       const response = await gateway.fetch(codexBridgeRequest({
@@ -2002,10 +2002,14 @@ describe("gateway routing", () => {
     expect(seenInputs).toEqual([{ cmd: "ls" }, {}, {}, {}, {}, { cmd: "ls" }]);
   });
 
-  const streamedToolUse = (input: string, deltas: string[]): string[] => [
+  const streamedToolUse = (
+    input: string,
+    deltas: string[],
+    identity = '"id":"toolu_1","name":"shell_command",',
+  ): string[] => [
     "event: message_start", sseMessageStart, "",
     "event: content_block_start",
-    `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"shell_command","input":${input}}}`, "",
+    `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use",${identity}"input":${input}}}`, "",
     "event: ping", 'data: {"type":"ping"}', "",
     ...deltas.flatMap((partial) => [
       "event: content_block_delta",
@@ -2060,13 +2064,106 @@ describe("gateway routing", () => {
     });
   });
 
-  it("keeps the seeded input of a tool call that streams no input_json_delta (the B-W7-139.6 producer guard)", async () => {
-    const empty = await bridgeStreamEvents(streamedToolUse("{}", []));
-    const seeded = await bridgeStreamEvents(streamedToolUse('{"a":1}', []));
+  it("keeps the seeded input of a tool call that streams no input_json_delta, in every emitted copy (the B-W7-139.6 producer guard)", async () => {
+    const cases = [
+      { input: "{}", expected: "{}" },
+      { input: '{"a":1}', expected: '{"a":1}' },
+    ];
 
-    expect(empty.events.find((event) => event.event === "response.function_call_arguments.done")?.data.arguments).toBe("{}");
-    expect(seeded.events.find((event) => event.event === "response.function_call_arguments.done")?.data.arguments).toBe('{"a":1}');
-    expect(empty.events.map((event) => event.event)).toContain("response.completed");
+    for (const { input, expected } of cases) {
+      const { events } = await bridgeStreamEvents(streamedToolUse(input, []));
+      const argumentsDone = events.find((event) => event.event === "response.function_call_arguments.done");
+      const itemDone = events.find((event) => event.event === "response.output_item.done");
+      const completed = events.find((event) => event.event === "response.completed");
+
+      expect(argumentsDone?.data.arguments, input).toBe(expected);
+      expect((itemDone?.data.item as { arguments: string }).arguments, input).toBe(expected);
+      expect(((completed?.data.response as { output: Array<{ arguments: string }> }).output)[0]?.arguments, input).toBe(expected);
+    }
+  });
+
+  it("emits the streamed tool call item with its id, call_id, name, and output index on every event (the B-W7-139.6 producer guard)", async () => {
+    const { events } = await bridgeStreamEvents(streamedToolUse("{}", ['{"cmd":', '"ls"}']));
+    const byName = (name: string) => events.filter((event) => event.event === name).map((event) => event.data);
+
+    expect(byName("response.output_item.added")).toEqual([{
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { id: "toolu_1", type: "function_call", call_id: "toolu_1", name: "shell_command", arguments: "{}" },
+    }]);
+    expect(byName("response.function_call_arguments.delta")).toEqual([
+      { type: "response.function_call_arguments.delta", output_index: 0, item_id: "toolu_1", call_id: "toolu_1", name: "shell_command", delta: '{"cmd":' },
+      { type: "response.function_call_arguments.delta", output_index: 0, item_id: "toolu_1", call_id: "toolu_1", name: "shell_command", delta: '"ls"}' },
+    ]);
+    expect(byName("response.function_call_arguments.done")).toEqual([{
+      type: "response.function_call_arguments.done",
+      output_index: 0,
+      item_id: "toolu_1",
+      call_id: "toolu_1",
+      name: "shell_command",
+      arguments: '{"cmd":"ls"}',
+    }]);
+    expect(byName("response.output_item.done")).toEqual([{
+      type: "response.output_item.done",
+      output_index: 0,
+      item: { id: "toolu_1", type: "function_call", call_id: "toolu_1", name: "shell_command", arguments: '{"cmd":"ls"}' },
+    }]);
+  });
+
+  it("defaults a streamed tool_use without a name to tool (the B-W7-139.6 producer guard)", async () => {
+    const { events } = await bridgeStreamEvents(streamedToolUse("{}", ['{"a":1}'], '"id":"toolu_noname",'));
+
+    const added = events.find((event) => event.event === "response.output_item.added")?.data.item;
+    const done = events.find((event) => event.event === "response.function_call_arguments.done")?.data;
+    expect(added).toMatchObject({ id: "toolu_noname", call_id: "toolu_noname", name: "tool" });
+    expect(done).toMatchObject({ name: "tool", arguments: '{"a":1}' });
+  });
+
+  it("types the stream-ended-before-message_stop failure as upstream_error (B-W7-139.5)", async () => {
+    const { events } = await bridgeStreamEvents(["event: message_start", sseMessageStart, "", ""]);
+
+    const failed = events.filter((event) => event.event === "response.failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.data).toMatchObject({
+      response: { status: "failed", error: { type: "upstream_error", message: "Claude bridge stream ended before message_stop." } },
+    });
+    expect(events.map((event) => event.event)).not.toContain("response.completed");
+  });
+
+  it("handles an EOF tail that carries only a data line, valid or corrupt (B-W7-139.5)", async () => {
+    const valid = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      sseMessageStop,
+    ]);
+    expect(valid.events.map((event) => event.event)).toContain("response.completed");
+    expect(valid.events.map((event) => event.event)).not.toContain("response.failed");
+
+    const corrupt = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: message_stop", sseMessageStop, "",
+      "data: {broken",
+    ]);
+    const names = corrupt.events.map((event) => event.event);
+    expect(names.filter((name) => name === "response.failed")).toHaveLength(1);
+    expect(names).not.toContain("response.completed");
+    expect(JSON.stringify(corrupt.events.find((event) => event.event === "response.failed")?.data)).toContain("(7 bytes)");
+  });
+
+  it("forwards only frames with data over a Claude bridge WebSocket and skips frames of only empty data lines (B-W7-139.5)", async () => {
+    const claude = claudeBridgeProvider(async () =>
+      new Response(
+        ["event: x", "data:", "data:", "", 'data: {"x":1}', "", "data: [DONE]", "", ""].join("\n"),
+        { status: 500, headers: { "content-type": "text/event-stream" } },
+      ));
+    const gateway = createGateway({ accounts: new MemoryAccountStore(), providers: [claude] });
+    const websocket = fakeWebSocket([
+      { type: "text", data: JSON.stringify({ type: "response.create", response: { model: "kyoli-claude/claude-sonnet-4-5", input: "hi" } }) },
+      { type: "close" },
+    ]);
+
+    await gateway.handleWebSocket(new Request("http://127.0.0.1:2021/backend-api/codex/responses"), websocket);
+
+    expect(websocket.sentText).toEqual(['{"x":1}']);
   });
 
   it("never splits a surrogate pair when it bounds the echoed call_id (B-W7-139.6)", async () => {
@@ -2248,6 +2345,32 @@ describe("gateway routing", () => {
       expect(message).toContain(`(call_id ${shownCallId}, tool ${shownName})`);
     });
   }
+
+  it("counts the identifier bound in code points: 128 astral characters stay whole and 129 are cut (B-W7-139.6)", async () => {
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () => Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] }))],
+    });
+    const messageFor = async (callId: string): Promise<string> => {
+      const response = await gateway.fetch(codexBridgeRequest({
+        input: [{ type: "function_call", call_id: callId, name: "t", arguments: "{not json" }],
+        stream: false,
+      }));
+      return ((await response.json()) as { error: { message: string } }).error.message;
+    };
+
+    expect(await messageFor("\u{1F600}".repeat(128))).toContain(`(call_id ${"\u{1F600}".repeat(128)}, tool t)`);
+    expect(await messageFor("\u{1F600}".repeat(129))).toContain(`(call_id ${"\u{1F600}".repeat(128)}\u2026, tool t)`);
+  });
+
+  it("generates a distinct call_ id for every function_call item that carries neither call_id nor id (the B-W7-139.6 guard)", async () => {
+    const first = await upstreamToolUse(toolCallItem({ name: "t" }));
+    const second = await upstreamToolUse(toolCallItem({ name: "t" }));
+
+    expect(first?.id).toMatch(/^call_/);
+    expect(second?.id).toMatch(/^call_/);
+    expect(first?.id).not.toBe(second?.id);
+  });
 
   it("rejects a null arguments value with a typed 400 instead of treating it as no arguments (B-W7-139.6)", async () => {
     const gateway = createGateway({
