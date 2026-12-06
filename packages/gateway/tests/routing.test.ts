@@ -2312,7 +2312,7 @@ describe("gateway routing", () => {
     expect(JSON.stringify(corrupt.events.find((event) => event.event === "response.failed")?.data)).toContain("(7 bytes)");
   });
 
-  const corruptFrameData = ["[1,2]", "42", '"text"', "null", "true", "not json", "[truncated"];
+  const corruptFrameData = ["[1,2]", "42", '"text"', "null", "true", "false", "-1", "not json", "[truncated"];
   const corruptFrameFraming = [
     { label: "terminated", tail: ["", "event: message_stop", sseMessageStop, "", ""] },
     { label: "unterminated at EOF", tail: [] },
