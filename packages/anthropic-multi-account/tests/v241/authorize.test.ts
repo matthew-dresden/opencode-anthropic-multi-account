@@ -1,7 +1,7 @@
-import { beforeEach, afterEach, describe, expect, test } from "vitest";
-import { createMockClient, setupTestEnv } from "../helpers";
+import { beforeEach, afterEach, describe, expect, test, vi } from "vitest";
+import { createMockClient, readStorageFile, readStorageFileOrEmpty, setupTestEnv } from "../helpers";
 import { AccountStore } from "../../src/accounts/store";
-import { ACCOUNTS_FILENAME } from "../../src/shared/constants";
+import { TokenExchangeError, TokenRefreshError } from "../../src/oauth/anthropic-oauth";
 import type { CredentialOAuth, IntegrationOAuthAuthorization } from "../../src/v241/types";
 
 // Authorize/refresh adapt the fork's existing PKCE + exchange + pool machinery to the
@@ -59,35 +59,6 @@ function createFakeExchange() {
   return { calls, exchange };
 }
 
-interface StoredAccount {
-  uuid?: string;
-  email?: string;
-  refreshToken: string;
-  accessToken?: string;
-  expiresAt?: number;
-  activeAccountUuid?: string;
-}
-
-interface StorageFile {
-  accounts: StoredAccount[];
-  activeAccountUuid?: string;
-}
-
-async function readStorageFile(dir: string): Promise<StorageFile> {
-  const { promises: fs } = await import("node:fs");
-  const { join } = await import("node:path");
-  let raw: string;
-  try {
-    raw = await fs.readFile(join(dir, ACCOUNTS_FILENAME), "utf-8");
-  } catch (error) {
-    if ((error as { code?: string }).code === "ENOENT") {
-      return { accounts: [], activeAccountUuid: undefined };
-    }
-    throw error;
-  }
-  return JSON.parse(raw) as StorageFile;
-}
-
 type CodeAuthorization = Extract<IntegrationOAuthAuthorization, { mode: "code" }>;
 
 /** Runtime guard: narrows the authorization union to the code-mode variant or fails the test. */
@@ -96,6 +67,12 @@ function expectCodeMode(authorization: IntegrationOAuthAuthorization): CodeAutho
     throw new Error(`expected a code-mode authorization, got mode "${authorization.mode}"`);
   }
   return authorization;
+}
+
+/** The console paste format: the authorization code plus the state the authorize URL carried. */
+function pasteFor(authorization: IntegrationOAuthAuthorization, code: string): string {
+  const state = new URL(authorization.url).searchParams.get("state")!;
+  return `${code}#${state}`;
 }
 
 describe("v241 authorize", () => {
@@ -140,7 +117,7 @@ describe("v241 authorize", () => {
     // Guard: the callback writes the pool store; it must stay in the sandbox dir.
     expect(process.env.OPENCODE_CONFIG_DIR).toBe(testDir);
     const before = Date.now();
-    const credential = await authorization.callback("fixture-code");
+    const credential = await authorization.callback(pasteFor(authorization, "fixture-code"));
     const after = Date.now();
 
     expect(credential.type).toBe("oauth");
@@ -171,7 +148,7 @@ describe("v241 authorize", () => {
     });
 
     const authorization = expectCodeMode(await authorize());
-    const credential = await authorization.callback("fixture-code");
+    const credential = await authorization.callback(pasteFor(authorization, "fixture-code"));
 
     // Reading the store under the sandbox dir and finding the account proves the
     // resolved store path stayed under OPENCODE_CONFIG_DIR for this callback.
@@ -205,6 +182,144 @@ describe("v241 authorize", () => {
 
     await expect(authorization.callback("fixture-code#tampered-state")).rejects.toThrow(/state/i);
     expect(fake.calls).toHaveLength(1); // rejected paste never reached the exchange
+  });
+});
+
+describe("v241 authorize - pasted code must be code#state with the expected state (strict)", () => {
+  async function startAuthorization() {
+    const { createAuthorize } = await import("../../src/v241/authorize");
+    const fake = createFakeExchange();
+    const authorize = createAuthorize({
+      loadOAuthConfig: async () => FIXTURE_OAUTH_CONFIG,
+      exchangeCode: fake.exchange,
+      client: createMockClient(),
+    });
+    const authorization = expectCodeMode(await authorize());
+    const state = new URL(authorization.url).searchParams.get("state")!;
+    return { authorization, fake, state };
+  }
+
+  test.each([
+    ["no # separator", () => "fixture-code"],
+    ["an empty state after #", () => "fixture-code#"],
+    ["a wrong state", () => "fixture-code#some-other-state"],
+    ["an empty code before #", (state: string) => `#${state}`],
+    ["whitespace only", () => "   "],
+  ])("rejects a paste with %s with a TokenExchangeError and never reaches the exchange", async (_label, paste) => {
+    const { authorization, fake, state } = await startAuthorization();
+
+    const failure = await authorization.callback(paste(state)).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(TokenExchangeError);
+    const message = (failure as Error).message;
+    expect(message).toMatch(/code#state/);
+    expect(message).toMatch(/Remediation:/);
+    // The expected state is a login-attempt secret: never echoed in the error text.
+    expect(message).not.toContain(state);
+    expect(fake.calls).toHaveLength(0);
+    expect((await readStorageFileOrEmpty(testDir)).accounts).toHaveLength(0);
+  });
+
+  test("accepts the correct code#state paste (surrounding whitespace trimmed)", async () => {
+    const { authorization, fake, state } = await startAuthorization();
+    const credential = await authorization.callback(`  fixture-code#${state}\n`);
+    expect(credential.access).toBe("fixture-access-token");
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.code).toBe("fixture-code");
+    expect(fake.calls[0]!.state).toBe(state);
+  });
+});
+
+describe("v241 authorize - token exchange rejection", () => {
+  test("a rejecting exchange surfaces from the callback and leaves the pool untouched", async () => {
+    const { createAuthorize } = await import("../../src/v241/authorize");
+    const exchangeFailure = new TokenExchangeError("exchange refused: invalid_grant");
+    const authorize = createAuthorize({
+      loadOAuthConfig: async () => FIXTURE_OAUTH_CONFIG,
+      exchangeCode: async () => {
+        throw exchangeFailure;
+      },
+      client: createMockClient(),
+    });
+    const authorization = expectCodeMode(await authorize());
+
+    await expect(authorization.callback(pasteFor(authorization, "fixture-code"))).rejects.toBe(exchangeFailure);
+
+    expect((await readStorageFileOrEmpty(testDir)).accounts).toHaveLength(0);
+  });
+});
+
+describe("v241 authorize - AddAccountResult outcomes are explicit (never ignored)", () => {
+  async function authorizeWith(
+    exchange: ReturnType<typeof createFakeExchange>["exchange"],
+    client: ReturnType<typeof createMockClient>,
+  ) {
+    const { createAuthorize } = await import("../../src/v241/authorize");
+    const authorize = createAuthorize({ loadOAuthConfig: async () => FIXTURE_OAUTH_CONFIG, exchangeCode: exchange, client });
+    return expectCodeMode(await authorize());
+  }
+
+  test("a new account is added without an outcome warning", async () => {
+    const client = createMockClient();
+    const authorization = await authorizeWith(createFakeExchange().exchange, client);
+    await authorization.callback(pasteFor(authorization, "c"));
+    expect(client.logs).toHaveLength(0);
+    expect((await readStorageFile(testDir)).accounts).toHaveLength(1);
+  });
+
+  test("duplicate-refresh-token: warns that the pool is unchanged and returns the credential", async () => {
+    const client = createMockClient();
+    const exchange = createFakeExchange().exchange;
+    const first = await authorizeWith(exchange, client);
+    await first.callback(pasteFor(first, "c1"));
+    const second = await authorizeWith(exchange, client);
+    const credential = await second.callback(pasteFor(second, "c2"));
+
+    expect(credential.refresh).toBe("fixture-refresh-token");
+    expect((await readStorageFile(testDir)).accounts).toHaveLength(1);
+    const outcome = client.logs.find((entry) => entry.extra?.reason === "duplicate-refresh-token");
+    expect(outcome?.level).toBe("warn");
+    expect(outcome?.message).toMatch(/already in the pool/);
+  });
+
+  test("credentials-replaced: logs that the same-email account was re-authenticated", async () => {
+    const client = createMockClient();
+    const first = await authorizeWith(createFakeExchange().exchange, client);
+    await first.callback(pasteFor(first, "c1"));
+    const rotatedExchange = async () => ({
+      access_token: "rotated-access-token",
+      refresh_token: "rotated-refresh-token",
+      expires_in: 3600,
+      account: { uuid: "fixture-account-uuid", email_address: "fixture@example.com" },
+    });
+    const second = await authorizeWith(rotatedExchange, client);
+    await second.callback(pasteFor(second, "c2"));
+
+    const storage = await readStorageFile(testDir);
+    expect(storage.accounts).toHaveLength(1);
+    expect(storage.accounts[0]!.refreshToken).toBe("rotated-refresh-token");
+    const outcome = client.logs.find((entry) => entry.extra?.reason === "credentials-replaced");
+    expect(outcome?.level).toBe("info");
+    expect(outcome?.message).toMatch(/re-authenticated/);
+  });
+
+  test("store-duplicate: warns that a concurrent add left the pool unchanged", async () => {
+    const client = createMockClient();
+    const authorization = await authorizeWith(createFakeExchange().exchange, client);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const insert = vi.spyOn(AccountStore.prototype, "addAccount").mockResolvedValue(false);
+    try {
+      await authorization.callback(pasteFor(authorization, "c"));
+    } finally {
+      insert.mockRestore();
+      consoleError.mockRestore();
+    }
+    const outcome = client.logs.find((entry) => entry.extra?.reason === "store-duplicate");
+    expect(outcome?.level).toBe("warn");
+    expect(outcome?.message).toMatch(/concurrently/);
   });
 });
 
@@ -290,29 +405,41 @@ describe("v241 refresh", () => {
     expect(storage.accounts[0]!.refreshToken).toBe("new-refresh-token");
   });
 
-  test("refresh of a credential missing from the pool still returns the refreshed mapping (fail-soft)", async () => {
+  test("refresh of a credential missing from the pool fails typed BEFORE rotating, naming the remediation and never the token", async () => {
     const { createRefresh } = await import("../../src/v241/authorize");
     const fake = createFakeRefresh();
 
     const refresh = createRefresh({ refreshTokenFn: fake.refreshTokenFn, client: createMockClient() });
-    const next = await refresh({
+    const failure = await refresh({
       type: "oauth",
       methodID: "claude-multi-auth",
       access: "orphan-access",
       refresh: "orphan-refresh-token",
       expires: 1,
-    });
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
 
-    expect(next.access).toBe("new-access-token");
-    expect(next.refresh).toBe("new-refresh-token");
-    const storage = await readStorageFile(testDir);
-    expect(storage.accounts).toHaveLength(0);
+    expect(failure).toBeInstanceOf(TokenRefreshError);
+    const message = (failure as Error).message;
+    expect(message).toMatch(/not in the account pool/);
+    expect(message).toMatch(/Remediation:/);
+    expect(message).not.toContain("orphan-refresh-token");
+    // The server-side refresh token is never consumed for a credential the pool cannot track.
+    expect(fake.calls).toHaveLength(0);
+    expect((await readStorageFileOrEmpty(testDir)).accounts).toHaveLength(0);
   });
 });
 
 describe("v241 refresh - classified refusal surface (P2 #2870)", () => {
   test("refresh error names the permanence class; the classified detail rides the app log", async () => {
     const { createRefresh } = await import("../../src/v241/authorize");
+    await new AccountStore().addAccount({
+      uuid: "uuid-1", email: "owner@example.com", planTier: "", refreshToken: "r",
+      accessToken: "a", expiresAt: 1, addedAt: 1, lastUsed: 1, enabled: true,
+      consecutiveAuthFailures: 0, isAuthDisabled: false,
+    });
     const refresh = createRefresh({
       // v1.0.5 contract: TokenRefreshResult failure branch carries only the
       // permanence class; the classified status + endpoint detail are logged
@@ -321,11 +448,44 @@ describe("v241 refresh - classified refusal surface (P2 #2870)", () => {
         ok: false,
         permanent: false,
       }),
-      client: { app: { log: async () => {} } } as never,
+      client: createMockClient(),
     });
     await expect(
       refresh({ type: "oauth", methodID: "claude-multi-auth", access: "a", refresh: "r", expires: Date.now() }),
     ).rejects.toThrow(/Token refresh failed \(class=transient\)/);
+  });
+});
+
+describe("v241 refresh - transient and permanent failures are distinct typed outcomes", () => {
+  test.each([
+    [false, 503, "transient"],
+    [true, 400, "permanent"],
+    [true, undefined, "permanent"],
+  ])("permanent=%s status=%s rejects as a TokenRefreshError with class=%s", async (permanent, status, expectedClass) => {
+    const store = new AccountStore();
+    await store.addAccount({
+      uuid: "uuid-1", email: "owner@example.com", planTier: "", refreshToken: "fixture-refresh-token",
+      accessToken: "old-access-token", expiresAt: 1, addedAt: 1, lastUsed: 1, enabled: true,
+      consecutiveAuthFailures: 0, isAuthDisabled: false,
+    });
+    const { createRefresh } = await import("../../src/v241/authorize");
+    const refresh = createRefresh({
+      refreshTokenFn: async () => ({ ok: false as const, permanent, ...(status !== undefined ? { status } : {}) }),
+      client: createMockClient(),
+    });
+
+    const failure = await refresh({
+      type: "oauth", methodID: "claude-multi-auth", access: "a", refresh: "fixture-refresh-token", expires: 1,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(TokenRefreshError);
+    expect((failure as Error).message).toContain(`class=${expectedClass}`);
+    expect((failure as Error).message).toMatch(/Remediation:/);
+    // The pool entry is untouched by a failed refresh.
+    expect((await readStorageFile(testDir)).accounts[0]!.accessToken).toBe("old-access-token");
   });
 });
 
@@ -351,11 +511,11 @@ describe("v241 authorize - pool expiry units convention pin (P2 #2870)", () => {
     const originalEnv = process.env.OPENCODE_CONFIG_DIR;
     process.env.OPENCODE_CONFIG_DIR = dir;
     try {
-      const authorize = createAuthorize({ exchangeCode, loadOAuthConfig } as never);
+      const authorize = createAuthorize({ exchangeCode, loadOAuthConfig, client: createMockClient() } as never);
       const authorization = await authorize();
       const credential = await (
         authorization as { callback: (code: string) => Promise<{ expires: number }> }
-      ).callback("pin-code");
+      ).callback(pasteFor(authorization, "pin-code"));
       // convention source: credential.expires is epoch ms = now + expires_in(seconds) * 1000
       expect(credential.expires).toBeGreaterThan(Date.now() + 28_000_000);
       expect(credential.expires).toBeLessThan(Date.now() + 29_500_000);
@@ -372,15 +532,18 @@ describe("v241 authorize - pool expiry units convention pin (P2 #2870)", () => {
   });
 });
 
-describe("v241 refresh - accountId is never a credential value (FIX 1, MAJOR #2870)", () => {
-  test("pool-miss refresh failure logs a non-credential accountId sentinel", async () => {
+describe("v241 refresh - accountId is never a credential value (MAJOR)", () => {
+  test("a refresh failure logs the pool uuid as accountId, never the refresh token", async () => {
     const { createRefresh } = await import("../../src/v241/authorize");
     const anthropicOAuth = await import("../../src/oauth/anthropic-oauth");
     const { refreshToken } = await import("../../src/oauth/token");
-    const { createMockClient } = await import("../helpers");
-    const vi = (await import("vitest")).vi;
     const REFRESH_TOKEN = "rt-live-fixture-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     const client = createMockClient();
+    await new AccountStore().addAccount({
+      uuid: "uuid-pooled", email: "owner@example.com", planTier: "", refreshToken: REFRESH_TOKEN,
+      accessToken: "old-access-token", expiresAt: 1, addedAt: 1, lastUsed: 1, enabled: true,
+      consecutiveAuthFailures: 0, isAuthDisabled: false,
+    });
     const spy = vi.spyOn(anthropicOAuth, "refreshWithOAuth").mockRejectedValue(
       new Error(
         `Anthropic token request failed. url=https://platform.claude.com/v1/oauth/token; details=Error: HTTP request failed. status=400; url=https://platform.claude.com/v1/oauth/token; body={"error":"invalid_grant"}`,
@@ -391,56 +554,52 @@ describe("v241 refresh - accountId is never a credential value (FIX 1, MAJOR #28
         refreshTokenFn: (rt, accountId, c) => refreshToken(rt, accountId, c),
         client,
       });
-      // credential ABSENT from the pool (fresh isolated store): exercises the fallback
-      await expect(
-        refresh({ type: "oauth", methodID: "claude-multi-auth", access: "a", refresh: REFRESH_TOKEN, expires: Date.now() }),
-      ).rejects.toThrow(/Token refresh failed/);
+      const failure = await refresh({
+        type: "oauth", methodID: "claude-multi-auth", access: "a", refresh: REFRESH_TOKEN, expires: Date.now(),
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(TokenRefreshError);
+      expect((failure as Error).message).toMatch(/Token refresh failed/);
+      expect((failure as Error).message).not.toContain(REFRESH_TOKEN);
       expect(client.logs.length).toBe(1);
       const serialized = JSON.stringify(client.logs[0]);
       expect(serialized).not.toContain(REFRESH_TOKEN);
-      expect(client.logs[0]?.extra).toMatchObject({ accountId: "unmapped" });
+      expect(client.logs[0]?.extra).toMatchObject({ accountId: "uuid-pooled" });
     } finally {
       spy.mockRestore();
     }
   });
 });
 
-describe("v241 authorize - no-refresh-token exchange is logged (FIX 7, #2870)", () => {
-  test("a refresh_token-less exchange emits a warn naming condition and consequence", async () => {
+describe("v241 authorize - an exchange without a refresh_token fails typed", () => {
+  test("the callback rejects, returns no credential, and leaves the pool untouched", async () => {
     const { createAuthorize } = await import("../../src/v241/authorize");
-    const { createMockClient } = await import("../helpers");
-    const client = createMockClient();
     const exchangeCode = async () => ({
       access_token: "at-fixture",
-      // no refresh_token: the pool write is skipped
+      // no refresh_token: the account could never be rotated or pooled
       expires_in: 3_600,
       account: { uuid: "acct-1", email_address: "norefresh@example.com" },
     });
-    const loadOAuthConfig = async () => ({
-      authorizeUrl: "https://claude.ai/oauth/authorize",
-      clientId: "fixture-client-id",
-      scopes: "user:profile",
-      source: "fixture" as const,
+    const authorize = createAuthorize({
+      exchangeCode,
+      loadOAuthConfig: async () => FIXTURE_OAUTH_CONFIG,
+      client: createMockClient(),
     });
-    const fs = await import("node:fs");
-    const os = await import("node:os");
-    const path = await import("node:path");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v241-norefresh-"));
-    const originalEnv = process.env.OPENCODE_CONFIG_DIR;
-    process.env.OPENCODE_CONFIG_DIR = dir;
-    try {
-      const authorize = createAuthorize({ exchangeCode, loadOAuthConfig, client } as never);
-      const authorization = await authorize();
-      await (authorization as { callback: (code: string) => Promise<unknown> }).callback("norefresh-code");
-      expect(client.logs.length).toBeGreaterThanOrEqual(1);
-      const line = JSON.stringify(client.logs[0]);
-      expect(client.logs[0]?.level).toBe("warn");
-      expect(line).toContain("refresh");
-      expect(line.toLowerCase()).toContain("pool");
-    } finally {
-      if (originalEnv === undefined) delete process.env.OPENCODE_CONFIG_DIR;
-      else process.env.OPENCODE_CONFIG_DIR = originalEnv;
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const authorization = expectCodeMode(await authorize());
+
+    const failure = await authorization.callback(pasteFor(authorization, "norefresh-code")).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(TokenExchangeError);
+    const message = (failure as Error).message;
+    expect(message).toContain("refresh_token");
+    expect(message.toLowerCase()).toContain("pool");
+    expect(message).toMatch(/Remediation:/);
+    expect(message).not.toContain("at-fixture");
+    expect((await readStorageFileOrEmpty(testDir)).accounts).toHaveLength(0);
   });
 });

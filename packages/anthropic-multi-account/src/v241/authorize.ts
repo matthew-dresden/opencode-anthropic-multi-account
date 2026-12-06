@@ -1,21 +1,22 @@
 import { AccountManager } from "../accounts/manager";
-import { ANTHROPIC_OAUTH_ADAPTER } from "../shared/constants";
 import { AccountStore } from "../accounts/store";
 import {
   buildAuthorizeUrl,
   detectOAuthConfig,
   exchangeCodeForTokens,
+  TokenExchangeError,
+  TokenRefreshError,
 } from "../oauth/anthropic-oauth";
 import { generatePKCE, generateState } from "../oauth/pkce";
 import { refreshToken } from "../oauth/token";
+import { deliverLogWithStderrFallback } from "../shared/log-delivery";
 import { METHOD_ID } from "./integration-registration";
-import type { AccountMetadataPatch } from "opencode-multi-account-core";
+import type { AccountMetadataPatch, AddAccountResult } from "opencode-multi-account-core";
 import type {
   PluginClient,
   TokenResponse,
   TokenRefreshResult,
 } from "../shared/types";
-import { createMinimalClient } from "../shared/utils";
 import type { CredentialOAuth, IntegrationOAuthAuthorization } from "./types";
 
 /**
@@ -34,33 +35,93 @@ export interface AuthorizeDeps {
     state: string;
     redirectUri: string;
   }) => Promise<TokenResponse>;
-  client?: PluginClient;
+  /** The log and auth-sync channel; required so no channel is a silent no-op. */
+  client: PluginClient;
 }
 
+const RE_LOGIN_REMEDIATION =
+  "re-run `opencode auth login`, choose Anthropic, then the \"Claude Multi-Auth\" method, approve access, "
+  + "and paste the code#state value exactly as the page displays it";
+
+type PasteRejection = "missing-separator" | "empty-code" | "empty-state" | "state-mismatch";
+
+const PASTE_REJECTION_DETAIL: Record<PasteRejection, string> = {
+  "missing-separator": "the pasted value has no # separator",
+  "empty-code": "the pasted value has an empty code before the # separator",
+  "empty-state": "the pasted value has an empty state after the # separator",
+  "state-mismatch": "the pasted state does not match the state of this login attempt",
+};
+
+/**
+ * Only the `code#state` form is accepted, and the state must equal the one this login
+ * attempt generated. The expected state is never echoed in the error text.
+ */
 function splitPastedCode(raw: string, expectedState: string): { code: string; state: string } {
+  const reject = (reason: PasteRejection): never => {
+    throw new TokenExchangeError(
+      `v241 authorize callback: the pasted authorization code is not acceptable (${PASTE_REJECTION_DETAIL[reason]}; the required form is code#state). `
+        + `Remediation: ${RE_LOGIN_REMEDIATION}.`,
+    );
+  };
+
   const value = raw.trim();
   const hashIndex = value.indexOf("#");
-  if (hashIndex === -1) {
-    return { code: value, state: expectedState };
-  }
+  if (hashIndex === -1) return reject("missing-separator");
 
   const code = value.slice(0, hashIndex);
   const state = value.slice(hashIndex + 1);
-  if (state && state !== expectedState) {
-    throw new Error(`OAuth state mismatch: expected the pasted code in code#state form for state ${expectedState}`);
-  }
-  return { code, state: state || expectedState };
+  if (code.length === 0) return reject("empty-code");
+  if (state.length === 0) return reject("empty-state");
+  if (state !== expectedState) return reject("state-mismatch");
+  return { code, state };
 }
 
 /**
- * Builds the v2.4.1 `authorize` handler. Reuses the fork's PKCE primitives and the
+ * Surfaces every AddAccountResult variant. The credential is valid in each non-added
+ * outcome (the pool already holds, or has just replaced, the same account), so the
+ * outcome is logged explicitly instead of failing the login; the switch is exhaustive,
+ * so a new library variant fails compilation here.
+ */
+async function reportAddAccountOutcome(client: PluginClient, result: AddAccountResult): Promise<void> {
+  if (result.added) return;
+  switch (result.reason) {
+    case "duplicate-refresh-token":
+      await deliverLogWithStderrFallback(client, {
+        level: "warn",
+        message: "The account is already in the pool (same refresh token); the pool is unchanged. Run the login again with a different Claude account to add another.",
+        extra: { reason: result.reason, existingUuid: result.existingUuid },
+      });
+      return;
+    case "credentials-replaced":
+      await deliverLogWithStderrFallback(client, {
+        level: "info",
+        message: "The pooled account for this email was re-authenticated; its stored credentials were replaced and no new account was added.",
+        extra: { reason: result.reason, existingUuid: result.existingUuid },
+      });
+      return;
+    case "store-duplicate":
+      await deliverLogWithStderrFallback(client, {
+        level: "warn",
+        message: "The account was added concurrently by another process; the pool is unchanged here and already holds it.",
+        extra: { reason: result.reason },
+      });
+      return;
+    default: {
+      const unreachable: never = result;
+      throw new TokenExchangeError(`v241 authorize callback: unhandled AddAccountResult ${JSON.stringify(unreachable)}`);
+    }
+  }
+}
+
+/**
+ * Builds the 2.4.x `authorize` handler. Reuses the fork's PKCE primitives and the
  * existing code-exchange routine; the exchanged account enters the pool store through
  * the fork's `AccountManager.addAccount` path (same route as the v1 auth UX).
  */
-export function createAuthorize(deps: AuthorizeDeps = {}): () => Promise<IntegrationOAuthAuthorization> {
+export function createAuthorize(deps: AuthorizeDeps): () => Promise<IntegrationOAuthAuthorization> {
   const loadOAuthConfig = deps.loadOAuthConfig ?? (async () => await detectOAuthConfig());
   const exchangeCode = deps.exchangeCode ?? exchangeCodeForTokens;
-  const client = deps.client ?? createMinimalClient();
+  const client = deps.client;
 
   return async function authorize(): Promise<IntegrationOAuthAuthorization> {
     const config = await loadOAuthConfig();
@@ -91,13 +152,20 @@ export function createAuthorize(deps: AuthorizeDeps = {}): () => Promise<Integra
           redirectUri: CODE_MODE_REDIRECT_URI,
         });
 
+        if (!tokens.refresh_token) {
+          throw new TokenExchangeError(
+            "v241 authorize callback: the token exchange returned no refresh_token, so the account cannot be rotated and was NOT added to the pool and no credential was returned. "
+              + `Remediation: ${RE_LOGIN_REMEDIATION}; if it persists, the Claude OAuth client in use is not approved to issue refresh tokens.`,
+          );
+        }
+
         const credential: CredentialOAuth = {
           type: "oauth",
-          // Required by the v2.4.1 Credential.OAuth schema; the host's auto-refresh
+          // Required by the 2.4.x Credential.OAuth schema; the host's auto-refresh
           // lookup keys on this value (core/src/integration.ts).
           methodID: METHOD_ID,
           access: tokens.access_token,
-          refresh: tokens.refresh_token ?? "",
+          refresh: tokens.refresh_token,
           // The fork stores epoch ms: now + expires_in (seconds) * 1000 (src/oauth/anthropic-oauth.ts loginWithOAuth).
           expires: Date.now() + tokens.expires_in * 1000,
         };
@@ -107,36 +175,20 @@ export function createAuthorize(deps: AuthorizeDeps = {}): () => Promise<Integra
         // The manager is created with empty auth: `initialize` seeds `currentAuth` as a
         // bare account on an empty store, which would dedupe the addAccount below and
         // lose the email/metadata (multi-account-core account-manager initialize L137-143).
-        if (credential.refresh) {
-          // (pool write follows)
-          const metadata: AccountMetadataPatch = {
-            accountId: tokens.account?.uuid,
-            accountUuid: tokens.account?.uuid,
-          };
-          const emptyAuth: CredentialOAuth = {
-            type: "oauth",
-            methodID: METHOD_ID,
-            refresh: "",
-            access: "",
-            expires: 0,
-          };
-          const store = new AccountStore();
-          const manager = await AccountManager.create(store, emptyAuth, client);
-          await manager.addAccount(credential, tokens.account?.email_address, metadata);
-        } else {
-          // FIX 7 (#2870): no-silent-failure - name the condition and the consequence.
-          await client.app
-            .log({
-              body: {
-                service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
-                level: "warn",
-                message:
-                  "Token exchange returned no refresh_token; the account was NOT added to the pool and cannot be rotated. Re-run the login with an approved client.",
-                extra: { accountId: tokens.account?.uuid ?? "unmapped" },
-              },
-            })
-            .catch(() => {});
-        }
+        const metadata: AccountMetadataPatch = {
+          accountId: tokens.account?.uuid,
+          accountUuid: tokens.account?.uuid,
+        };
+        const emptyAuth: CredentialOAuth = {
+          type: "oauth",
+          methodID: METHOD_ID,
+          refresh: "",
+          access: "",
+          expires: 0,
+        };
+        const manager = await AccountManager.create(new AccountStore(), emptyAuth, client);
+        const outcome = await manager.addAccount(credential, tokens.account?.email_address, metadata);
+        await reportAddAccountOutcome(client, outcome);
 
         return credential;
       },
@@ -151,47 +203,64 @@ export interface RefreshDeps {
     accountId: string,
     client: PluginClient,
   ) => Promise<TokenRefreshResult>;
-  client?: PluginClient;
+  /** The log and auth-sync channel; required so no channel is a silent no-op. */
+  client: PluginClient;
 }
 
 /**
- * Maps a v2.4.1 `Credential.OAuth` through the fork's refresh routine and updates the
- * matching pool store entry (fail-soft when the credential is not in the pool).
+ * Maps a 2.4.x `Credential.OAuth` through the fork's refresh routine and updates the
+ * matching pool store entry. A credential the pool cannot track fails typed BEFORE the
+ * refresh runs: refreshing would rotate the server-side refresh token while the pool
+ * kept the stale one, stranding the account.
  */
-export function createRefresh(deps: RefreshDeps = {}): (credential: CredentialOAuth) => Promise<CredentialOAuth> {
+export function createRefresh(deps: RefreshDeps): (credential: CredentialOAuth) => Promise<CredentialOAuth> {
   const refreshTokenFn = deps.refreshTokenFn ?? refreshToken;
-  const client = deps.client ?? createMinimalClient();
+  const client = deps.client;
 
   return async function refresh(credential: CredentialOAuth): Promise<CredentialOAuth> {
     const store = new AccountStore();
     const storage = await store.load();
     const existing = storage.accounts.find((account) => account.refreshToken === credential.refresh);
-    // FIX 1 (#2870 MAJOR): the accountId feeds the refresh log and the in-flight mutex
-    // key. NEVER fall back to a credential value - a pool miss (corrupt reset, restored
-    // auth.json) would otherwise persist the raw refresh token into logs on failure.
-    const accountId = existing?.uuid ?? "unmapped";
+    // The accountId feeds the refresh log and the in-flight mutex key: it is the pool
+    // uuid, NEVER a credential value (a raw refresh token would reach the logs).
+    if (!existing?.uuid) {
+      throw new TokenRefreshError(
+        "v241 refresh: the credential's refresh token is not in the account pool (the pool was reset, or the pool rotated its own copy), "
+          + "so no refresh was attempted and the stored refresh token was not consumed. "
+          + `Remediation: ${RE_LOGIN_REMEDIATION}.`,
+      );
+    }
+    const accountId = existing.uuid;
 
     const result = await refreshTokenFn(credential.refresh, accountId, client);
     if (!result.ok) {
-      // P2 #2870: the classified detail (status + endpoint message) is logged by the
-      // refresh routine itself (src/oauth/token.ts, fail-loud on the app channel) -
-      // the narrowed v1.0.5 TokenRefreshResult carries only the permanence class,
-      // so the host-facing error names the class and points at the log.
-      throw new Error(
-        `Token refresh failed (class=${result.permanent ? "permanent" : "transient"}); see the plugin app log for the classified status and endpoint detail.`,
+      // The classified detail (status + endpoint message) is logged by the refresh
+      // routine itself (src/oauth/token.ts, fail-loud on the app channel); the result
+      // carries only the permanence class, so the host-facing error names the class
+      // and points at the log.
+      const failureClass = result.permanent ? "permanent" : "transient";
+      throw new TokenRefreshError(
+        `Token refresh failed (class=${failureClass}); see the plugin app log for the classified status and endpoint detail. `
+          + (result.permanent
+            ? `Remediation: the refresh token is no longer accepted; ${RE_LOGIN_REMEDIATION}.`
+            : "Remediation: retry; a persistent transient failure means the token endpoint is unreachable."),
       );
     }
 
     const patch = result.patch;
-    if (existing?.uuid) {
-      await store.mutateAccount(existing.uuid, (account) => {
-        account.accessToken = patch.accessToken;
-        account.expiresAt = patch.expiresAt;
-        if (patch.refreshToken) {
-          account.refreshToken = patch.refreshToken;
-        }
-        account.consecutiveAuthFailures = 0;
-      });
+    const updated = await store.mutateAccount(accountId, (account) => {
+      account.accessToken = patch.accessToken;
+      account.expiresAt = patch.expiresAt;
+      if (patch.refreshToken) {
+        account.refreshToken = patch.refreshToken;
+      }
+      account.consecutiveAuthFailures = 0;
+    });
+    if (!updated) {
+      throw new TokenRefreshError(
+        "v241 refresh: the pool entry disappeared while the refresh was in flight, so the rotated refresh token could not be stored. "
+          + `Remediation: ${RE_LOGIN_REMEDIATION}.`,
+      );
     }
 
     return {

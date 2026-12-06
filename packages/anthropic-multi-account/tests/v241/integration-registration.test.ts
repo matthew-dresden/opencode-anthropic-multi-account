@@ -1,6 +1,6 @@
 import { describe, expect, test, vi, beforeEach, afterEach } from "vitest";
-import { setupTestEnv } from "../helpers";
-import type { IntegrationEditor, OAuthMethodRegistration, PluginContext } from "../../src/v241/types";
+import { createV241Ctx, setupTestEnv } from "../helpers";
+import type { OAuthMethodRegistration, PluginContext } from "../../src/v241/types";
 
 // v2.4.1 contract (opencode-plugin/plugin/src/effect/integration.ts + promise/adapter.ts):
 // `ctx.integration.transform((editor) => editor.method.update({ integrationID, method, authorize, refresh? }))`
@@ -15,24 +15,6 @@ function createRecordingEditor() {
       list: vi.fn(() => []),
     },
   };
-}
-
-function createMockCtx() {
-  const integrationTransformCbs: Array<(editor: IntegrationEditor) => void> = [];
-  const sessionHookCalls: Array<{ name: string; callback: unknown; options: unknown }> = [];
-  const ctx: PluginContext = {
-    integration: {
-      transform: vi.fn(async (callback: (editor: IntegrationEditor) => void) => {
-        integrationTransformCbs.push(callback);
-      }),
-    },
-    session: {
-      hook: vi.fn(async (name: string, callback: unknown, options?: unknown) => {
-        sessionHookCalls.push({ name, callback, options });
-      }),
-    },
-  } as PluginContext;
-  return { ctx, integrationTransformCbs, sessionHookCalls };
 }
 
 describe("registerIntegrationMethod", () => {
@@ -50,7 +32,7 @@ describe("registerIntegrationMethod", () => {
 
   test("registers the claude-multi-auth oauth method on the anthropic integration", async () => {
     const { registerIntegrationMethod } = await import("../../src/v241/integration-registration");
-    const { ctx, integrationTransformCbs } = createMockCtx();
+    const { ctx, integrationTransformCbs } = createV241Ctx();
     const deps = {
       authorize: vi.fn(async () => {
         throw new Error("authorize must only be invoked by the host");
@@ -85,7 +67,7 @@ describe("registerIntegrationMethod", () => {
     const definition = mod.default as { id: string; setup: (ctx: PluginContext) => Promise<unknown> };
     expect(definition.id).toBe("anthropic-multi-account");
 
-    const { ctx, integrationTransformCbs } = createMockCtx();
+    const { ctx, integrationTransformCbs } = createV241Ctx();
     await definition.setup(ctx);
 
     expect(integrationTransformCbs.length).toBe(1);

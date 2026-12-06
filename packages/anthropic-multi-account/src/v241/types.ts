@@ -1,8 +1,10 @@
+import type { PluginClient } from "../shared/types";
+
 /**
- * Structural types for the opencode v2.4.1 plugin host contract (AzDO #2863 PoC).
+ * Structural types for the opencode 2.4.x plugin host contract (verified against 2.4.5).
  *
- * Mirrored read-only from the v2.4.1 sources; this fork does not depend on the
- * v2.4.1 packages:
+ * Mirrored read-only from the host sources; this plugin does not depend on the
+ * host packages:
  * - opencode-core/src/plugin/module.ts: the default export must be `{ id, effect? } | { id, setup? }`.
  * - opencode-plugin/plugin/src/promise/integration.ts: integration editor and OAuth authorization shapes.
  * - opencode-plugin/plugin/src/promise/registration.ts: session hook options (`{ providerID }`).
@@ -10,11 +12,11 @@
  * - @opencode/schema/credential: `Credential.OAuth`.
  */
 
-/** opencode v2.4.1 `Credential.OAuth`; `expires` is epoch milliseconds. */
+/** opencode 2.4.x `Credential.OAuth`; `expires` is epoch milliseconds. */
 export interface CredentialOAuth {
   type: "oauth";
   /**
-   * Required by the v2.4.1 schema (@opencode/schema/credential.ts: `methodID` is part of
+   * Required by the 2.4.x schema (@opencode/schema/credential.ts: `methodID` is part of
    * Credential.OAuth) and by core's credential decode: the host brands the value with
    * `MethodID.make(value.methodID)` without validation, and every later row read decodes
    * via CredentialLegacy.Value, which throws when methodID is missing. The auto-refresh
@@ -33,7 +35,7 @@ export interface IntegrationOAuthMethod {
   label: string;
 }
 
-/** promise/integration.ts `IntegrationOAuthAuthorization`; the PoC uses "code" mode. */
+/** promise/integration.ts `IntegrationOAuthAuthorization`; this plugin uses "code" mode. */
 export type IntegrationOAuthAuthorization = {
   url: string;
   instructions: string;
@@ -111,8 +113,10 @@ export interface SessionDomain {
   ): Promise<unknown>;
 }
 
-/** Subset of the v2.4.1 promise plugin context (promise/adapter.ts `PromiseContext`). */
+/** Subset of the 2.4.x promise plugin context (promise/adapter.ts `PromiseContext`). */
 export interface PluginContext {
   integration: IntegrationDomain;
   session: SessionDomain;
+  /** The host client, when the context exposes one; the plane falls back to a stderr-backed client otherwise. */
+  client?: PluginClient;
 }

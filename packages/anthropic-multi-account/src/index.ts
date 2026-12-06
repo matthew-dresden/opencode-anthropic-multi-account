@@ -503,12 +503,14 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
 };
 
 /**
- * opencode v2.4.x default plugin definition (the production-proven v1.0.1 load
- * shape). The 2.4.5 loader validates exactly this shape on the module's default
- * export: `{ id: string, setup: function } | { id: string, effect: function }`,
+ * opencode 2.4.x default plugin definition (verified against 2.4.5), matching the
+ * load shape of the previously shipped distribution that exported
+ * `{ ClaudeMultiAuthPlugin, v241Definition as default }`. The 2.4.5 loader
+ * validates exactly this shape on the module's default export:
+ * `{ id: string, setup: function } | { id: string, effect: function }`,
  * and its promise adapter ignores v1-style hooks objects returned from `setup`
- * (only a returned function counts as cleanup) - so the v2.4.x plane wires
- * through the ctx domains, not the hooks object below.
+ * (only a returned function counts as cleanup) - so the 2.4.x plane wires
+ * through the ctx domains, not the hooks object returned above.
  *
  * The named `ClaudeMultiAuthPlugin` export above remains the runtime entry for
  * consumers on the pre-2.4 loader contract; the default definition is what

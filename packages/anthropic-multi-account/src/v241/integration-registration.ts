@@ -21,7 +21,7 @@ export interface IntegrationRegistrationDeps {
 }
 
 /**
- * Registers the plugin's OAuth connect method on the v2.4.1 "anthropic" integration
+ * Registers the plugin's OAuth connect method on the 2.4.x "anthropic" integration
  * (opencode-plugin/plugin/src/effect/integration.ts `IntegrationEditor.method.update`).
  * Reuses the authorize/refresh handlers built in authorize.ts on the fork's existing
  * PKCE/exchange/refresh machinery.
