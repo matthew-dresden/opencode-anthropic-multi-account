@@ -1674,6 +1674,73 @@ describe("gateway routing", () => {
     expect(second).toMatchObject({ status: "completed", output_text: "" });
   });
 
+  it("fails the virtual Claude stream when a non-empty SSE data frame is corrupt instead of completing truncated output (B-W7-139.5)", async () => {
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () =>
+        sseResponse([
+          "event: message_start",
+          'data: {"type":"message_start","message":{"id":"msg_corrupt","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[]}}',
+          "",
+          "event: content_block_start",
+          'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+          "",
+          "event: content_block_delta",
+          "data: {broken",
+          "",
+          "event: message_stop",
+          'data: {"type":"message_stop"}',
+          "",
+          "",
+        ]))],
+    });
+
+    const response = await gateway.fetch(codexBridgeRequest({ input: "hi" }));
+    const text = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(text).toContain("response.failed");
+    expect(text).toContain("Claude bridge stream carried a corrupt SSE data frame (7 bytes)");
+    expect(text).not.toContain("{broken");
+    expect(text).not.toContain("response.completed");
+  });
+
+  it("still completes the virtual Claude stream across every legitimate non-JSON SSE frame (the B-W7-139.5 guard)", async () => {
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () =>
+        sseResponse([
+          ": keepalive comment",
+          "",
+          "event: ping",
+          "data:",
+          "",
+          "event: message_start",
+          'data: {"type":"message_start","message":{"id":"msg_clean","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[]}}',
+          "",
+          "event: content_block_start",
+          'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+          "",
+          "event: content_block_delta",
+          'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"whole"}}',
+          "",
+          "event: message_stop",
+          'data: {"type":"message_stop"}',
+          "",
+          "data: [DONE]",
+          "",
+          "",
+        ]))],
+    });
+
+    const response = await gateway.fetch(codexBridgeRequest({ input: "hi" }));
+    const text = await response.text();
+
+    expect(text).toContain('"delta":"whole"');
+    expect(text).toContain("response.completed");
+    expect(text).not.toContain("response.failed");
+  });
+
   it("routes native Codex WebSocket upgrades to the Codex adapter", async () => {
     let seenContext: GatewayWebSocketContext | undefined;
     const codex = fakeProvider({
@@ -1855,6 +1922,10 @@ function codexBridgeRequest(body: Record<string, unknown>): Request {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "kyoli-claude/claude-sonnet-4-5", ...body }),
   });
+}
+
+function sseResponse(lines: string[]): Response {
+  return new Response(lines.join("\n"), { headers: { "content-type": "text/event-stream" } });
 }
 
 function fakeProvider(input: {

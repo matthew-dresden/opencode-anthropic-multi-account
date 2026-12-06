@@ -711,9 +711,27 @@ function convertAnthropicFrame(frame: string, state: StreamState): string[] {
   const data = readSseData(frame);
   if (!data || data === "[DONE]") return [];
 
-  const payload = readRecordFromJson(data);
-  if (!payload) return [];
   if (state.failed) return [];
+
+  const payload = readRecordFromJson(data);
+  if (!payload) {
+    // Fail typed (B-W7-139.5): a non-empty data frame that is not a JSON
+    // object is corruption. Dropping it would let a truncated or garbled
+    // stream complete at message_stop, so the stream fails here. Only the
+    // byte count is reported, never the frame content.
+    state.failed = true;
+    return [responsesEvent("response.failed", {
+      type: "response.failed",
+      response: {
+        ...finalizeResponse(state),
+        status: "failed",
+        error: normalizeBridgeFailure(
+          undefined,
+          `Claude bridge stream carried a corrupt SSE data frame (${new TextEncoder().encode(data).length} bytes) that is not a JSON object. Retry the request; if it persists, check the upstream connection for truncation or proxy interference.`,
+        ),
+      },
+    })];
+  }
 
   const type = readString(payload.type);
   if (type === "message_start") {
