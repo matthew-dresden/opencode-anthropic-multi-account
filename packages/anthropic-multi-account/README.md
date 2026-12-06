@@ -30,7 +30,7 @@ opencode auth login
 Choose Anthropic, then the method labelled **Claude Multi-Auth**. It runs in code mode:
 open the printed URL, approve access, and paste the displayed `code#state` value back
 into the prompt (both parts are required; the state must match this login attempt).
-Each run adds one account; run the same command again to add more. To skip the pickers:
+Each run adds at most one account (re-authenticating an existing account replaces its stored credentials instead); run the same command again to add more. To skip the pickers:
 `opencode auth login anthropic --method claude-multi-auth`.
 
 The interactive account-management menu (add, check quotas, manage accounts, load
@@ -52,8 +52,17 @@ to open the menu or add accounts.
   entry for hosts before 2.4.
 - The loader contract is enforced by `tests/default-export-schema.test.ts`, against the
   source module and against the built `dist/index.js`.
-- When the 2.4.x context exposes no host client, log lines and notices from the 2.4.x
-  plane go to stderr; a log whose host sink rejects is re-emitted to stderr.
+- When the 2.4.x context exposes no host client (`ctx.client` omitted), log lines and
+  notices from the 2.4.x plane go to the stderr-backed client; a log whose host sink
+  rejects is re-emitted to stderr.
+- A host `ctx.client` that is present but lacks `app.log`, `auth.set`, or
+  `tui.showToast` fails typed at setup (a `HostContractError` naming the missing channel;
+  see `resolveV241Client` in `src/v241/client.ts`) instead of degrading silently. Fix the
+  host, or omit `ctx.client` to use the stderr-backed client.
+- The pool's Bearer token is injected only for the `anthropic` provider on the https
+  Anthropic API origin (scheme, host and port of the detected OAuth config's
+  `baseApiUrl`); any other base URL keeps its own headers. A `baseApiUrl` that is not
+  an https URL fails typed instead of being trusted.
 
 ## Environment variables
 
