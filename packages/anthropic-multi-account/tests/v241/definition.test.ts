@@ -1,7 +1,10 @@
+import { promises as fs } from "node:fs";
+import { join } from "node:path";
+import { AuthMigrationReadError } from "opencode-multi-account-core";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { HostContractError } from "../../src/v241/errors";
 import { ANTHROPIC_OAUTH_ADAPTER } from "../../src/shared/constants";
-import { createMockClient, createV241Ctx, setupTestEnv } from "../helpers";
+import { createMockClient, createV241Ctx, readStorageFile, setupTestEnv } from "../helpers";
 
 // The exact contract opencode v2.4.x enforces on a plugin's default export (verified
 // against 2.4.5): the default export must be an OBJECT carrying a string `id` plus an
@@ -115,6 +118,22 @@ describe("v2.4.x plugin definition setup: the log and auth-sync channels are rea
     expect(client.logs).toHaveLength(1);
     expect(client.logs[0]!.level).toBe("error");
     expect(client.logs[0]!.message).toMatch(/list\(\)/);
+  });
+
+  test("a corrupt auth.json makes setup reject with the typed seed failure and leaves the pool store absent", async () => {
+    const env = await setupTestEnv();
+    cleanup = env.cleanup;
+    await fs.writeFile(join(env.dir, "auth.json"), "{ this is not json", "utf-8");
+    const { ctx } = createV241Ctx({ client: createMockClient() });
+
+    const failure = await definition.setup!(ctx).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(AuthMigrationReadError);
+    expect((failure as AuthMigrationReadError).reason).toBe("corrupt");
+    await expect(readStorageFile(env.dir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("a malformed ctx.client fails setup typed", async () => {
