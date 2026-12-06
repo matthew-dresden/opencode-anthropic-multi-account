@@ -31,6 +31,7 @@
         "$TURBO_ROOT$/packages/core/src/**/*",
         "$TURBO_ROOT$/packages/gateway/src/**/*",
         "$TURBO_ROOT$/packages/providers/claude-code/src/**/*",
+        "$TURBO_ROOT$/packages/providers/claude-code/tests/helpers/**/*",
         "$TURBO_ROOT$/packages/providers/codex-chatgpt/src/**/*"
       ]
     },

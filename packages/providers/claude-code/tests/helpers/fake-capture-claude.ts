@@ -1,77 +1,22 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { killIfAlive, readCapturePids } from "./process-liveness";
+import { createFakeChild, disposeFakeChild, type FakeChild, type FakeChildMode } from "./fake-child-tree";
 
-export type FakeClaudeMode =
-  | "exit-clean"
-  | "exit-error"
-  | "hang"
-  | "hang-ignore-sigterm";
+export type FakeClaudeMode = FakeChildMode;
 
-// A fake claude CLI (plain .js, spawned through process.execPath like a real
-// node-script binary). It publishes its own pid and the pid of a grandchild
-// that ignores SIGTERM (so only a group kill can reap it), then behaves as the
-// mode dictates. Pid files are written via rename so a reader never sees a
-// partial pid.
-const FAKE_CLAUDE_SCRIPT = `
-const { spawn } = require("node:child_process");
-const { renameSync, writeFileSync } = require("node:fs");
-const { join } = require("node:path");
-const dir = process.env.FAKE_CLAUDE_DIR;
-const mode = process.env.FAKE_CLAUDE_MODE;
-function publish(name, pid) {
-  const tmp = join(dir, name + ".tmp");
-  writeFileSync(tmp, String(pid));
-  renameSync(tmp, join(dir, name));
-}
-if (mode === "hang-ignore-sigterm") process.on("SIGTERM", () => {});
-const grandchild = spawn(
-  process.execPath,
-  ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
-  { stdio: "ignore" },
-);
-publish("grandchild.pid", grandchild.pid);
-publish("child.pid", process.pid);
-if (mode === "exit-clean") process.exit(0);
-if (mode === "exit-error") {
-  process.stderr.write("simulated claude failure\\n");
-  process.exit(3);
-}
-setInterval(() => {}, 1000);
-`;
+export type FakeClaude = FakeChild;
 
-export interface FakeClaude {
-  dir: string;
-  binaryPath: string;
-  /** Environment the capture child inherits: tells the fake where to publish and how to behave. */
-  env: Record<string, string>;
-}
-
+/**
+ * A fake claude CLI for the capture sites: the generic fake child (helpers/fake-child-tree)
+ * pointed at by KYOLI_CLAUDE_CODE_PATH, failing with claude's typed stderr in exit-error mode.
+ */
 export async function createFakeClaude(mode: FakeClaudeMode): Promise<FakeClaude> {
-  const dir = await mkdtemp(join(tmpdir(), "kyoli-fake-claude-"));
-  const binaryPath = join(dir, "fake-claude.js");
-  await writeFile(binaryPath, FAKE_CLAUDE_SCRIPT, "utf8");
-  return {
-    dir,
-    binaryPath,
-    env: {
-      KYOLI_CLAUDE_CODE_PATH: binaryPath,
-      FAKE_CLAUDE_DIR: dir,
-      FAKE_CLAUDE_MODE: mode,
-    },
-  };
+  const fake = await createFakeChild({
+    dirPrefix: "kyoli-fake-claude-",
+    fileName: "fake-claude.js",
+    // Not executable: the claude version probe must keep failing fast on it (EACCES) instead of running the hang modes.
+    executable: false,
+    runs: [{ mode, stderr: mode === "exit-error" ? "simulated claude failure\n" : undefined }],
+  });
+  return { ...fake, env: { ...fake.env, KYOLI_CLAUDE_CODE_PATH: fake.binaryPath } };
 }
 
-/** Removes the fake's directory and SIGKILLs any pid it published that a failing assertion left alive. */
-export async function disposeFakeClaude(fake: FakeClaude): Promise<void> {
-  try {
-    const pids = await readCapturePids(fake.dir);
-    if (pids) {
-      killIfAlive(pids.child);
-      killIfAlive(pids.grandchild);
-    }
-  } finally {
-    await rm(fake.dir, { recursive: true, force: true });
-  }
-}
+export const disposeFakeClaude = disposeFakeChild;
