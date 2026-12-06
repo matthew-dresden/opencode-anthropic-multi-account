@@ -100,6 +100,32 @@ class RunnerCredentialUnavailableError extends Error {
   }
 }
 
+class DashboardAssetReadError extends Error {
+  readonly component = "dashboard-asset";
+
+  constructor(
+    readonly filePath: string,
+    readonly code: string,
+  ) {
+    super(
+      `[kyoli-gam/gateway] dashboard asset read failed path=${escapeControlCharacters(filePath)} code=${code}: check that the file is readable by the gateway process (permissions, storage health) or rebuild the dashboard bundle.`,
+    );
+    this.name = "DashboardAssetReadError";
+  }
+}
+
+// The path comes from a percent-decoded request, so it is attacker-chosen.
+// JSON string escaping neutralizes C0 controls (newline, ESC); DEL, the C1
+// range, the Unicode line separators and the bidi override/isolate
+// characters (which reorder how a log line renders) are escaped on top so no
+// raw control or direction-override byte can reach a log line.
+function escapeControlCharacters(value: string): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 export interface Gateway {
   readonly config: GatewayConfig;
   fetch(request: Request): Promise<Response>;
@@ -677,7 +703,25 @@ async function handleDashboardRequest(
     );
   }
 
-  const isHead = request.method === "HEAD";
+  try {
+    return await serveDashboardAsset(url, dashboardAssetsDir, request.method === "HEAD");
+  } catch (error) {
+    // Fail typed (B-W7-139.1): an asset that exists but cannot be read is a
+    // server fault, never a "not found". The log line names the local file
+    // (escaped); the response names only the request path and the errno code.
+    if (error instanceof DashboardAssetReadError) {
+      console.error(error.message);
+      return dashboardAssetReadFailed(url.pathname, error.code);
+    }
+    throw error;
+  }
+}
+
+async function serveDashboardAsset(
+  url: URL,
+  dashboardAssetsDir: string | undefined,
+  isHead: boolean,
+): Promise<Response> {
   if (url.pathname === "/dashboard" || url.pathname === "/dashboard/") {
     return readDashboardAsset("index.html", dashboardAssetsDir, isHead, { cache: "no-store" });
   }
@@ -692,6 +736,23 @@ async function handleDashboardRequest(
 
   return readDashboardAsset("index.html", dashboardAssetsDir, isHead, { cache: "no-store" });
 }
+
+// Which read failures mean "no such asset" (404, no log) versus a server-side
+// fault (typed 500): the criterion is who chose the condition. These errnos
+// are properties of the CLIENT-CHOSEN path shape - missing (ENOENT), routed
+// through a file (ENOTDIR), over the name limit (ENAMETOOLONG), a symlink
+// loop (ELOOP), a directory (EISDIR), or an unusable name (EINVAL) - so any
+// request can trigger them and none says anything about server health. Every
+// other errno (EACCES, EPERM, EIO, EMFILE, ...) is a fault of the server's
+// own files or resources and fails loud.
+const DASHBOARD_ASSET_ABSENT_CODES: ReadonlySet<string> = new Set([
+  "ENOENT",
+  "ENOTDIR",
+  "ENAMETOOLONG",
+  "ELOOP",
+  "EISDIR",
+  "EINVAL",
+]);
 
 async function readDashboardAsset(
   relativePath: string,
@@ -710,11 +771,19 @@ async function readDashboardAsset(
           "content-type": contentTypeFor(filePath),
         },
       });
-    } catch {
-      continue;
+    } catch (error) {
+      const code = readErrnoCode(error);
+      if (code !== undefined && DASHBOARD_ASSET_ABSENT_CODES.has(code)) continue;
+      throw new DashboardAssetReadError(filePath, code ?? (error instanceof Error ? error.name : "UNKNOWN"));
     }
   }
   return dashboardNotFound();
+}
+
+function readErrnoCode(error: unknown): string | undefined {
+  return error instanceof Error && typeof (error as NodeJS.ErrnoException).code === "string"
+    ? (error as NodeJS.ErrnoException).code
+    : undefined;
 }
 
 function safeDecodeDashboardPath(value: string): string | undefined {
@@ -780,6 +849,18 @@ function dashboardNotFound(): Response {
       },
     },
     { status: 404 },
+  );
+}
+
+function dashboardAssetReadFailed(requestPath: string, code: string): Response {
+  return jsonResponse(
+    {
+      error: {
+        type: "dashboard_asset_read_failed",
+        message: `Dashboard asset ${requestPath} could not be read (${code}). Check the gateway logs for the failing file.`,
+      },
+    },
+    { status: 500 },
   );
 }
 
@@ -1421,16 +1502,21 @@ function createCodexUsageResponse(records: Awaited<ReturnType<AccountStore["list
     .map((account) => readRecord(account.metadata.cachedUsage) ?? readRecord(account.metadata.usage))
     .filter((usage): usage is Record<string, unknown> => Boolean(usage));
 
+  // Each window is summarized exactly once so an unreadable window logs one
+  // line per request, not one per consumer of the summary.
+  const fiveHour = summarizeUsageWindow(summaries, "five_hour");
+  const sevenDay = summarizeUsageWindow(summaries, "seven_day");
+  const sevenDaySonnet = summarizeUsageWindow(summaries, "seven_day_sonnet");
+
   return {
     object: "codex.usage",
     plan_type: readMostCommonPlan(records),
-    rate_limit: summarizeUsageWindow(summaries, "five_hour") ??
-      summarizeUsageWindow(summaries, "seven_day"),
+    rate_limit: fiveHour ?? sevenDay,
     credits: summarizeCredits(summaries),
     additional_rate_limits: [
-      createUsageWindowLimit("five_hour", summaries),
-      createUsageWindowLimit("seven_day", summaries),
-      createUsageWindowLimit("seven_day_sonnet", summaries),
+      createUsageWindowLimit("five_hour", fiveHour),
+      createUsageWindowLimit("seven_day", sevenDay),
+      createUsageWindowLimit("seven_day_sonnet", sevenDaySonnet),
     ].filter(Boolean),
     accounts: records.map((account) => ({
       id: account.id,
@@ -1453,8 +1539,7 @@ function readMostCommonPlan(records: Awaited<ReturnType<AccountStore["listByProv
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "unknown";
 }
 
-function createUsageWindowLimit(name: string, usages: Record<string, unknown>[]) {
-  const rateLimit = summarizeUsageWindow(usages, name);
+function createUsageWindowLimit(name: string, rateLimit: ReturnType<typeof summarizeUsageWindow>) {
   if (!rateLimit) return undefined;
   return {
     quota_key: name,
@@ -1474,7 +1559,17 @@ function summarizeUsageWindow(usages: Record<string, unknown>[], key: string) {
   const usedPercents = windows
     .map((window) => readOptionalNumber(String(window.utilization ?? window.used_percent)))
     .filter((value): value is number => typeof value === "number");
-  const maxUsedPercent = usedPercents.length > 0 ? Math.max(...usedPercents) : 0;
+  // Fail loud (B-W7-139.2): windows that exist but carry no readable
+  // utilization are UNKNOWN usage. Reporting them as used_percent 0 /
+  // allowed true would fabricate a healthy limit, so the limit is omitted
+  // (absent, exactly like a missing window) and the cause is logged.
+  if (usedPercents.length === 0) {
+    console.error(
+      `[kyoli-gam/gateway] usage window ${key} has no readable utilization: ${windows.length} window${windows.length === 1 ? "" : "s"} carried neither a numeric utilization nor used_percent; the limit is omitted from the usage response.`,
+    );
+    return undefined;
+  }
+  const maxUsedPercent = Math.max(...usedPercents);
   const resetAt = windows
     .map((window) => readString(window.reset_at) ?? readString(window.resetAt) ?? readString(window.resets_at) ?? readString(window.resetsAt))
     .filter((value): value is string => Boolean(value))
