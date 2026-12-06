@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { createMockClient, createV241Ctx, setupTestEnv, waitForStorage } from "../helpers";
+import { createMockClient, createV241Ctx, readStorageFile, setupTestEnv, waitForStorage } from "../helpers";
 import { AccountStore } from "../../src/accounts/store";
 import {
   FALLBACK,
@@ -215,6 +215,82 @@ describe("createPoolAccessors (default wiring against the real pool store)", () 
       expect(failed.consecutiveAuthFailures).toBe(1);
       expect(failed.rateLimitResetAt).toBeGreaterThan(Date.now());
       expect(storage.activeAccountUuid).toBe("uuid-2");
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+});
+
+describe("createPoolAccessors - rotateOnFailure outcomes", () => {
+  async function seedTwoAccountPool() {
+    const store = new AccountStore();
+    const base = {
+      planTier: "",
+      addedAt: 1,
+      lastUsed: 1,
+      enabled: true,
+      consecutiveAuthFailures: 0,
+      isAuthDisabled: false,
+    };
+    await store.addAccount({ ...base, uuid: "uuid-1", email: "one@example.com", refreshToken: "refresh-1", accessToken: "fixture-access-token", expiresAt: Date.now() + 3_600_000 });
+    await store.addAccount({ ...base, uuid: "uuid-2", email: "two@example.com", refreshToken: "refresh-2", accessToken: "fixture-access-token-2", expiresAt: Date.now() + 3_600_000 });
+    await store.setActiveUuid("uuid-1");
+  }
+
+  test("rotateOnFailure(429) rate-limits the active account and swaps without counting an auth failure", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedTwoAccountPool();
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const client = createMockClient();
+
+      await createPoolAccessors({ client }).rotateOnFailure(429);
+
+      const storage = await waitForStorage(testEnv.dir, (current) => current.activeAccountUuid !== "uuid-1");
+      const limited = storage.accounts.find((account) => account.uuid === "uuid-1")!;
+      expect(limited.rateLimitResetAt).toBeGreaterThan(Date.now());
+      expect(limited.consecutiveAuthFailures).toBe(0);
+      expect(storage.activeAccountUuid).toBe("uuid-2");
+      expect(client.logs).toHaveLength(0);
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test("rotateOnFailure with a status that is neither 401 nor 429 changes nothing", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedTwoAccountPool();
+      const before = await readStorageFile(testEnv.dir);
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const client = createMockClient();
+
+      await createPoolAccessors({ client }).rotateOnFailure(500);
+
+      expect(await readStorageFile(testEnv.dir)).toEqual(before);
+      expect(client.logs).toHaveLength(0);
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test.each([401, 429])("rotateOnFailure(%i) with no active account warns that no rotation happened", async (status) => {
+    const testEnv = await setupTestEnv();
+    try {
+      // An empty pool: no account is active, so there is nothing to mark or swap.
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const client = createMockClient();
+
+      await createPoolAccessors({ client }).rotateOnFailure(status);
+
+      expect(client.logs).toHaveLength(1);
+      const entry = client.logs[0]!;
+      expect(entry.level).toBe("warn");
+      expect(entry.message).toContain(String(status));
+      expect(entry.message).toMatch(/no active account/i);
+      expect(entry.message).toMatch(/no rotation happened/i);
+      expect(entry.extra).toMatchObject({ status });
+      await expect(readStorageFile(testEnv.dir)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await testEnv.cleanup();
     }
