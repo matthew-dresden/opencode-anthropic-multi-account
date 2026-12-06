@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MemoryAccountStore, MemoryRequestLogStore, StickyAccountPool } from "@kyoli-gam/core";
 import { createCodexChatGPTProvider } from "@kyoli-gam/provider-codex-chatgpt";
 import { createGateway } from "../src";
@@ -838,6 +838,111 @@ describe("admin accounts API", () => {
     expect(body.rate_limit.primary_window.used_percent).toBe(42);
     expect(body.credits.balance).toBe("10");
     expect(body.additional_rate_limits.map((limit) => limit.quota_key)).toContain("five_hour");
+  });
+
+  it("omits a usage window with no readable utilization instead of reporting a healthy 0 (B-W7-139.2)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: {
+        planType: "plus",
+        cachedUsage: {
+          five_hour: { reset_at: new Date(Date.now() + 60_000).toISOString() },
+          seven_day: { utilization: "11" },
+        },
+      },
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      const body = await response.json() as {
+        rate_limit?: { primary_window: { used_percent: number } };
+        additional_rate_limits: Array<{
+          quota_key: string;
+          rate_limit: { allowed: boolean; limit_reached: boolean; primary_window: { used_percent: number } };
+        }>;
+      };
+
+      expect(response.status).toBe(200);
+      // Unknown usage is represented as absent, never as healthy.
+      expect(body.additional_rate_limits.map((limit) => limit.quota_key)).toEqual(["seven_day"]);
+      expect(body.additional_rate_limits[0]?.rate_limit.primary_window.used_percent).toBe(11);
+      // One error-channel line naming the window key and the unreadable count.
+      const lines = errorLog.mock.calls.map((call) => String(call[0]));
+      const unreadable = lines.filter((line) => line.includes("five_hour"));
+      expect(unreadable).toHaveLength(1);
+      expect(unreadable[0]).toContain("no readable utilization");
+      expect(unreadable[0]).toContain("1 window");
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("does not report the top-level rate limit as healthy when the only window is unreadable (B-W7-139.2)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: {
+        cachedUsage: { five_hour: { reset_at: new Date(Date.now() + 60_000).toISOString() } },
+      },
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      const body = await response.json() as Record<string, unknown>;
+      expect(body.rate_limit).toBeUndefined();
+      expect(body.additional_rate_limits).toEqual([]);
+      expect(JSON.stringify(body)).not.toContain('"allowed":true');
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("still reports the real percent for windows that carry utilization or used_percent (B-W7-139.2 pin)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: {
+        cachedUsage: {
+          five_hour: { used_percent: 100 },
+          seven_day: { utilization: 0 },
+        },
+      },
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      const body = await response.json() as {
+        additional_rate_limits: Array<{
+          quota_key: string;
+          rate_limit: { allowed: boolean; limit_reached: boolean; primary_window: { used_percent: number } };
+        }>;
+      };
+      const byKey = new Map(body.additional_rate_limits.map((limit) => [limit.quota_key, limit.rate_limit]));
+      expect(byKey.get("five_hour")).toMatchObject({
+        allowed: false,
+        limit_reached: true,
+        primary_window: { used_percent: 100 },
+      });
+      // A genuine 0 is readable data and stays a healthy 0.
+      expect(byKey.get("seven_day")).toMatchObject({
+        allowed: true,
+        limit_reached: false,
+        primary_window: { used_percent: 0 },
+      });
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally {
+      errorLog.mockRestore();
+    }
   });
 
   it("resets expired rate-limit state in bulk", async () => {

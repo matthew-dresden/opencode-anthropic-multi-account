@@ -1478,16 +1478,21 @@ function createCodexUsageResponse(records: Awaited<ReturnType<AccountStore["list
     .map((account) => readRecord(account.metadata.cachedUsage) ?? readRecord(account.metadata.usage))
     .filter((usage): usage is Record<string, unknown> => Boolean(usage));
 
+  // Each window is summarized exactly once so an unreadable window logs one
+  // line per request, not one per consumer of the summary.
+  const fiveHour = summarizeUsageWindow(summaries, "five_hour");
+  const sevenDay = summarizeUsageWindow(summaries, "seven_day");
+  const sevenDaySonnet = summarizeUsageWindow(summaries, "seven_day_sonnet");
+
   return {
     object: "codex.usage",
     plan_type: readMostCommonPlan(records),
-    rate_limit: summarizeUsageWindow(summaries, "five_hour") ??
-      summarizeUsageWindow(summaries, "seven_day"),
+    rate_limit: fiveHour ?? sevenDay,
     credits: summarizeCredits(summaries),
     additional_rate_limits: [
-      createUsageWindowLimit("five_hour", summaries),
-      createUsageWindowLimit("seven_day", summaries),
-      createUsageWindowLimit("seven_day_sonnet", summaries),
+      createUsageWindowLimit("five_hour", fiveHour),
+      createUsageWindowLimit("seven_day", sevenDay),
+      createUsageWindowLimit("seven_day_sonnet", sevenDaySonnet),
     ].filter(Boolean),
     accounts: records.map((account) => ({
       id: account.id,
@@ -1510,8 +1515,7 @@ function readMostCommonPlan(records: Awaited<ReturnType<AccountStore["listByProv
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "unknown";
 }
 
-function createUsageWindowLimit(name: string, usages: Record<string, unknown>[]) {
-  const rateLimit = summarizeUsageWindow(usages, name);
+function createUsageWindowLimit(name: string, rateLimit: ReturnType<typeof summarizeUsageWindow>) {
   if (!rateLimit) return undefined;
   return {
     quota_key: name,
@@ -1531,7 +1535,17 @@ function summarizeUsageWindow(usages: Record<string, unknown>[], key: string) {
   const usedPercents = windows
     .map((window) => readOptionalNumber(String(window.utilization ?? window.used_percent)))
     .filter((value): value is number => typeof value === "number");
-  const maxUsedPercent = usedPercents.length > 0 ? Math.max(...usedPercents) : 0;
+  // Fail loud (B-W7-139.2): windows that exist but carry no readable
+  // utilization are UNKNOWN usage. Reporting them as used_percent 0 /
+  // allowed true would fabricate a healthy limit, so the limit is omitted
+  // (absent, exactly like a missing window) and the cause is logged.
+  if (usedPercents.length === 0) {
+    console.error(
+      `[kyoli-gam/gateway] usage window ${key} has no readable utilization: ${windows.length} window${windows.length === 1 ? "" : "s"} carried neither a numeric utilization nor used_percent; the limit is omitted from the usage response.`,
+    );
+    return undefined;
+  }
+  const maxUsedPercent = Math.max(...usedPercents);
   const resetAt = windows
     .map((window) => readString(window.reset_at) ?? readString(window.resetAt) ?? readString(window.resets_at) ?? readString(window.resetsAt))
     .filter((value): value is string => Boolean(value))
