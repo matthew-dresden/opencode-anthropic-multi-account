@@ -6,6 +6,7 @@ import { killIfAlive, readAllPublishedPids } from "./process-liveness";
 export type FakeChildMode =
   | "exit-clean"
   | "exit-error"
+  | "die-by-sigkill"
   | "hang"
   | "hang-ignore-sigterm";
 
@@ -79,6 +80,7 @@ if (spec.stdout) writeSync(1, spec.stdout);
 if (spec.stderr) writeSync(2, spec.stderr);
 if (spec.mode === "exit-clean") process.exit(0);
 if (spec.mode === "exit-error") process.exit(3);
+if (spec.mode === "die-by-sigkill") process.kill(process.pid, "SIGKILL");
 setInterval(() => {}, 1000);
 `;
 }

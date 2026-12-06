@@ -2,6 +2,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CAPTURE_KILL_GRACE_ENV, CaptureChildError } from "@kyoli-gam/provider-claude-code/capture-child";
+import { readAllPublishedPids } from "../../providers/claude-code/tests/helpers/process-liveness";
 import { ExecFileError, execFileWithTimeout, readExecErrorOutput } from "../src/exec-file";
 import { createFakeChildHarness, expectInvocationTreeGone, readTimeoutMs } from "./helpers/exec-child-harness";
 
@@ -21,6 +23,8 @@ const LARGE_OUTPUT_CHARS = 250_000;
 // never carry its run spec through the environment: every value in the env it
 // hands the child stays far below that cap.
 const ENV_VALUE_LIMIT_CHARS = 4_096;
+// 3 + 3 + 4 + 2 = 12 UTF-8 bytes per repeat, so ~1.2 MB of output.
+const MULTIBYTE_REPEATS = 100_000;
 
 const harness = createFakeChildHarness();
 let cwd: string;
@@ -103,17 +107,64 @@ describe("execFileWithTimeout", { timeout: TEST_TIMEOUT_MS }, () => {
     expect(oversized.map(([name, value]) => `${name} (${value.length} chars)`)).toEqual([]);
   });
 
-  it("keeps multi-byte characters intact in the captured output", async () => {
-    const text = "héllo wörld ✓ 日本語\n".repeat(2_000);
-    const fake = await harness.install([{ mode: "exit-clean", stdout: text }]);
+  it("keeps multi-byte characters intact when the output spans many pipe chunks", async () => {
+    // 3-byte and 4-byte characters, > 1 MB: far past one pipe read (64 KiB), so
+    // chunk boundaries fall inside characters. Decoding each chunk on its own
+    // would turn those into U+FFFD; decoding through the stream must not.
+    const text = "日✓😀é".repeat(MULTIBYTE_REPEATS);
+    const fake = await harness.install([{ mode: "exit-clean", stdout: text, stderr: text }]);
     const result = await run(fake.binaryPath, settleMs());
-    expect(result.stdout).toBe(text);
+    expect(result.stdout.length).toBe(text.length);
+    expect(result.stdout.includes("\uFFFD")).toBe(false);
+    expect(result.stdout === text).toBe(true);
+    expect(result.stderr === text).toBe(true);
+  });
+
+  it("rejects a child killed by a signal with the signal message and its captured output", async () => {
+    const fake = await harness.install([{ mode: "die-by-sigkill", stdout: "last-words\n" }]);
+    const error = await expectExecFileError(run(fake.binaryPath, settleMs()));
+    expect(error.message).toBe(`Command failed with signal SIGKILL: ${fake.binaryPath} --flag value`);
+    expect({ stdout: error.stdout, stderr: error.stderr }).toEqual({ stdout: "last-words\n", stderr: "" });
+    await expectInvocationTreeGone(fake);
   });
 
   it("runs the child in the requested working directory", async () => {
     const fake = await harness.install([{ mode: "exit-clean", cwdFiles: { "marker.txt": "here" } }]);
     await run(fake.binaryPath, settleMs());
     expect(await readFile(join(cwd, "marker.txt"), "utf8")).toBe("here");
+  });
+});
+
+describe("execFileWithTimeout with a malformed kill-grace env", { timeout: TEST_TIMEOUT_MS }, () => {
+  let savedGrace: string | undefined;
+
+  beforeEach(() => {
+    savedGrace = process.env[CAPTURE_KILL_GRACE_ENV];
+  });
+
+  afterEach(() => {
+    if (savedGrace === undefined) delete process.env[CAPTURE_KILL_GRACE_ENV];
+    else process.env[CAPTURE_KILL_GRACE_ENV] = savedGrace;
+  });
+
+  it.each(["abc", "", "-1", "1.5", "2147483648"])(
+    "fails typed before any child is spawned for %j",
+    async (malformed) => {
+      const fake = await harness.install([{ mode: "exit-clean", stdout: "must-not-run\n" }]);
+      process.env[CAPTURE_KILL_GRACE_ENV] = malformed;
+      const error = await expectExecFileError(run(fake.binaryPath, settleMs()));
+      expect(error.cause).toBeInstanceOf(CaptureChildError);
+      expect(error.message).toContain(CAPTURE_KILL_GRACE_ENV);
+      expect(error.message).toContain(`"${malformed}"`);
+      expect({ stdout: error.stdout, stderr: error.stderr }).toEqual({ stdout: "", stderr: "" });
+      expect(await readAllPublishedPids(fake.dir)).toEqual([]);
+    },
+  );
+
+  it("accepts the documented range, including zero", async () => {
+    const fake = await harness.install([{ mode: "exit-clean", stdout: "ran\n" }]);
+    process.env[CAPTURE_KILL_GRACE_ENV] = "0";
+    await expect(run(fake.binaryPath, settleMs())).resolves.toEqual({ stdout: "ran\n", stderr: "" });
   });
 });
 
