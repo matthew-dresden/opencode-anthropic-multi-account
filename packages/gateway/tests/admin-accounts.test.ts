@@ -875,7 +875,7 @@ describe("admin accounts API", () => {
       const unreadable = lines.filter((line) => line.includes("five_hour"));
       expect(unreadable).toHaveLength(1);
       expect(unreadable[0]).toContain("no readable utilization");
-      expect(unreadable[0]).toContain("1 window");
+      expect(unreadable[0]).toContain("1 window ");
     } finally {
       errorLog.mockRestore();
     }
@@ -928,7 +928,88 @@ describe("admin accounts API", () => {
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain("[kyoli-gam/gateway]");
       expect(lines[0]).toContain("five_hour");
-      expect(lines[0]).toContain("2 windows");
+      expect(lines[0]).toContain("2 windows ");
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("counts windows, not accounts, when an extra account lacks the window entirely (B-W7-139.2)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: { cachedUsage: { five_hour: { reset_at: new Date(Date.now() + 60_000).toISOString() } } },
+    });
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: { cachedUsage: { seven_day: { utilization: 5 } } },
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      expect(response.status).toBe(200);
+      const lines = errorLog.mock.calls.map((call) => String(call[0]));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("five_hour");
+      expect(lines[0]).toContain("1 window ");
+      expect(lines[0]).not.toContain("2 windows");
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("aggregates readable accounts by the maximum and rounds the reported percent (B-W7-139.2 pin)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: {
+        cachedUsage: {
+          five_hour: { utilization: 12.4 },
+          seven_day: { utilization: 99.6 },
+          seven_day_sonnet: { used_percent: 7.5 },
+        },
+      },
+    });
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: {
+        cachedUsage: {
+          five_hour: { utilization: 33.6 },
+          seven_day: { utilization: 20.2 },
+        },
+      },
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      const body = await response.json() as {
+        rate_limit: { primary_window: { used_percent: number } };
+        additional_rate_limits: Array<{
+          quota_key: string;
+          rate_limit: { allowed: boolean; limit_reached: boolean; primary_window: { used_percent: number } };
+        }>;
+      };
+      const byKey = new Map(body.additional_rate_limits.map((limit) => [limit.quota_key, limit.rate_limit]));
+      // max(12.4, 33.6) = 33.6 -> 34 (not the min 12, not unrounded 33.6)
+      expect(byKey.get("five_hour")?.primary_window.used_percent).toBe(34);
+      expect(body.rate_limit.primary_window.used_percent).toBe(34);
+      // 99.6 rounds to 100 for display yet is still below the limit: the
+      // allowed/limit_reached decision uses the unrounded value.
+      expect(byKey.get("seven_day")).toMatchObject({
+        allowed: true,
+        limit_reached: false,
+        primary_window: { used_percent: 100 },
+      });
+      expect(byKey.get("seven_day_sonnet")?.primary_window.used_percent).toBe(8);
+      expect(errorLog).not.toHaveBeenCalled();
     } finally {
       errorLog.mockRestore();
     }

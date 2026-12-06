@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo, Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -57,10 +57,9 @@ describe("gateway routing", () => {
     }
   });
 
-  it("answers an unreadable (EACCES) dashboard asset with a typed 500 naming the request path and errno, never a 404 (B-W7-139.1)", async () => {
+  it.each(["GET", "HEAD"])("answers an unreadable (EACCES) dashboard asset on %s with a typed 500 naming the request path and errno, never a 404 (B-W7-139.1)", async (method) => {
     const dashboardAssetsDir = await createDashboardFixture();
     const assetPath = join(dashboardAssetsDir, "assets", "denied.js");
-    await createUnreadableFile(assetPath);
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const gateway = createGateway({
       dashboardAssetsDir,
@@ -69,7 +68,8 @@ describe("gateway routing", () => {
     });
 
     try {
-      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/dashboard/assets/denied.js"));
+      await createUnreadableFile(assetPath);
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/dashboard/assets/denied.js", { method }));
       const text = await response.text();
       expect(response.status).toBe(500);
       const body = JSON.parse(text) as { error: { type: string; message: string } };
@@ -89,12 +89,21 @@ describe("gateway routing", () => {
     }
   });
 
-  it("logs an attacker-chosen asset name escaped, never as raw control bytes (B-W7-139.1 log injection)", async () => {
+  // Each row: the decoded request name carries one class of control or
+  // direction-override character; the file exists (and is unreadable) so the
+  // failure reaches the error log, where the character must appear only in
+  // its escaped form.
+  it.each([
+    ["newline, ESC and DEL", "x\nFAKE LOG LINE\u001b[31m\u007f.js", "x%0AFAKE%20LOG%20LINE%1B%5B31m%7F.js", ["\\n", "\\u001b", "\\u007f"]],
+    ["C1 next-line U+0085", "c1\u0085.js", "c1%C2%85.js", ["\\u0085"]],
+    ["C1 control-sequence-introducer U+009B", "c1\u009b.js", "c1%C2%9B.js", ["\\u009b"]],
+    ["line separator U+2028", "ls\u2028.js", "ls%E2%80%A8.js", ["\\u2028"]],
+    ["paragraph separator U+2029", "ps\u2029.js", "ps%E2%80%A9.js", ["\\u2029"]],
+    ["bidi override U+202E", "bo\u202e.js", "bo%E2%80%AE.js", ["\\u202e"]],
+    ["bidi isolate U+2066", "bi\u2066.js", "bi%E2%81%A6.js", ["\\u2066"]],
+    ["bidi isolate end U+2069", "be\u2069.js", "be%E2%81%A9.js", ["\\u2069"]],
+  ])("logs an attacker-chosen asset name escaped, never as raw control bytes: %s (B-W7-139.1 log injection)", async (_label, assetName, encodedName, escapedForms) => {
     const dashboardAssetsDir = await createDashboardFixture();
-    // The decoded request name carries a newline and an ESC; the file exists
-    // (and is unreadable) so the failure reaches the error log.
-    const assetName = "x\nFAKE LOG LINE\u001b[31m\u007f.js";
-    await createUnreadableFile(join(dashboardAssetsDir, "assets", assetName));
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const gateway = createGateway({
       dashboardAssetsDir,
@@ -103,14 +112,13 @@ describe("gateway routing", () => {
     });
 
     try {
-      const response = await gateway.fetch(
-        new Request("http://127.0.0.1:2021/dashboard/assets/x%0AFAKE%20LOG%20LINE%1B%5B31m%7F.js"),
-      );
+      await createUnreadableFile(join(dashboardAssetsDir, "assets", assetName));
+      const response = await gateway.fetch(new Request(`http://127.0.0.1:2021/dashboard/assets/${encodedName}`));
       expect(response.status).toBe(500);
       expect(errorLog).toHaveBeenCalledTimes(1);
       const logged = String(errorLog.mock.calls[0]?.[0]);
-      expect(logged).toContain("FAKE LOG LINE");
-      expect(logged).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+      expect(logged).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+      for (const escaped of escapedForms) expect(logged).toContain(escaped);
     } finally {
       errorLog.mockRestore();
       await rm(dashboardAssetsDir, { recursive: true, force: true });
@@ -120,11 +128,13 @@ describe("gateway routing", () => {
   it.each([
     ["a path segment over the filename limit (ENAMETOOLONG)", `${"a".repeat(300)}.js`],
     ["a real subdirectory (EISDIR)", "subdir"],
+    ["a symlink loop (ELOOP)", "loop"],
     ["a path routed through a regular file (ENOTDIR)", "app.js/nested.js"],
     ["a file that does not exist (ENOENT)", "missing.js"],
   ])("answers %s with a 404 and no error log (B-W7-139.1 client-addressable path shape)", async (_label, requestName) => {
     const dashboardAssetsDir = await createDashboardFixture();
     await mkdir(join(dashboardAssetsDir, "assets", "subdir"));
+    await symlink("loop", join(dashboardAssetsDir, "assets", "loop"));
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const gateway = createGateway({
       dashboardAssetsDir,

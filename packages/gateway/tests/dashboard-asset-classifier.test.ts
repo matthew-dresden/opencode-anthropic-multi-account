@@ -1,0 +1,86 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MemoryAccountStore } from "@kyoli-gam/core";
+
+// readFile is replaced for THIS file only, delegating to the real module
+// unless a row arms a controlled rejection. It reaches the failures that no
+// real filesystem fixture can produce portably (EINVAL, errors without an
+// errno code, non-Error rejections).
+const controlled = vi.hoisted(() => ({ rejection: undefined as { reason: unknown } | undefined }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const readFile = (async (...args: Parameters<typeof actual.readFile>) => {
+    if (controlled.rejection) throw controlled.rejection.reason;
+    return actual.readFile(...args);
+  }) as typeof actual.readFile;
+  return { ...actual, readFile, default: { ...actual, readFile } };
+});
+
+const { createGateway } = await import("../src");
+
+function errnoError(code: string): Error {
+  return Object.assign(new Error(`${code}: controlled`), { code });
+}
+
+async function fetchAsset(): Promise<{ response: Response; errorLog: ReturnType<typeof vi.spyOn> }> {
+  const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const gateway = createGateway({
+    dashboardAssetsDir: "/nonexistent-dashboard-root",
+    accounts: new MemoryAccountStore(),
+    providers: [],
+  });
+  const response = await gateway.fetch(new Request("http://127.0.0.1:2021/dashboard/assets/app.js"));
+  return { response, errorLog };
+}
+
+describe("dashboard asset read-failure classification (B-W7-139.1)", () => {
+  afterEach(() => {
+    controlled.rejection = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it("answers EINVAL (an unusable client-chosen name) with a 404 and no error log", async () => {
+    controlled.rejection = { reason: errnoError("EINVAL") };
+    const { response, errorLog } = await fetchAsset();
+    expect(response.status).toBe(404);
+    expect(((await response.json()) as { error: { type: string } }).error.type).toBe("not_found");
+    expect(errorLog).not.toHaveBeenCalled();
+  });
+
+  it.each(["EACCES", "EPERM", "EIO", "EMFILE"])("answers a server-side %s with a typed 500 carrying the errno code", async (code) => {
+    controlled.rejection = { reason: errnoError(code) };
+    const { response, errorLog } = await fetchAsset();
+    expect(response.status).toBe(500);
+    const body = (await response.json()) as { error: { type: string; message: string } };
+    expect(body.error.type).toBe("dashboard_asset_read_failed");
+    expect(body.error.message).toContain(`(${code})`);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(String(errorLog.mock.calls[0]?.[0])).toContain(`code=${code}`);
+  });
+
+  it("answers an error without an errno code with a typed 500 carrying the error name, never a 404", async () => {
+    controlled.rejection = { reason: new RangeError("controlled non-errno failure") };
+    const { response, errorLog } = await fetchAsset();
+    expect(response.status).toBe(500);
+    const body = (await response.json()) as { error: { type: string; message: string } };
+    expect(body.error.type).toBe("dashboard_asset_read_failed");
+    expect(body.error.message).toContain("(RangeError)");
+    expect(body.error.message).not.toContain("controlled non-errno failure");
+    expect(String(errorLog.mock.calls[0]?.[0])).toContain("code=RangeError");
+  });
+
+  it("answers a non-Error rejection with a typed 500 carrying UNKNOWN, never a 404", async () => {
+    controlled.rejection = { reason: "not an error object" };
+    const { response, errorLog } = await fetchAsset();
+    expect(response.status).toBe(500);
+    const body = (await response.json()) as { error: { message: string } };
+    expect(body.error.message).toContain("(UNKNOWN)");
+    expect(String(errorLog.mock.calls[0]?.[0])).toContain("code=UNKNOWN");
+  });
+
+  it("serves the asset through the real readFile when no rejection is armed (the mock delegates)", async () => {
+    const { response } = await fetchAsset();
+    // The root does not exist, so the delegated real readFile yields ENOENT -> 404.
+    expect(response.status).toBe(404);
+  });
+});

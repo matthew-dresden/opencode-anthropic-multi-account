@@ -116,11 +116,12 @@ class DashboardAssetReadError extends Error {
 
 // The path comes from a percent-decoded request, so it is attacker-chosen.
 // JSON string escaping neutralizes C0 controls (newline, ESC); DEL, the C1
-// range and the Unicode line separators are escaped on top so no raw control
-// byte can reach a log line.
+// range, the Unicode line separators and the bidi override/isolate
+// characters (which reorder how a log line renders) are escaped on top so no
+// raw control or direction-override byte can reach a log line.
 function escapeControlCharacters(value: string): string {
   return JSON.stringify(value).replace(
-    /[\u007f-\u009f\u2028\u2029]/g,
+    /[\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
     (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 }
