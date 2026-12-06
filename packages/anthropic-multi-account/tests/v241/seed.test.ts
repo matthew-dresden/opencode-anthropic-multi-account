@@ -1,9 +1,9 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { setupTestEnv } from "../helpers";
+import { readStorageFile, setupTestEnv } from "../helpers";
 import { AccountStore } from "../../src/accounts/store";
-import { ACCOUNTS_FILENAME } from "../../src/shared/constants";
+import { AuthMigrationReadError } from "opencode-multi-account-core";
 import type { StoredAccount } from "../../src/shared/types";
 
 // The pool is seeded from the stored opencode auth.json credential when the pool store
@@ -27,11 +27,6 @@ function makeAccount(uuid: string, refreshToken: string): StoredAccount {
   };
 }
 
-async function readStorage(dir: string) {
-  const raw = await fs.readFile(join(dir, ACCOUNTS_FILENAME), "utf-8");
-  return JSON.parse(raw) as { accounts: Array<{ uuid?: string; refreshToken: string }>; activeAccountUuid?: string };
-}
-
 describe("seedPoolFromStoredCredential", () => {
   test("seeds the pool store from the auth.json credential when the pool is empty", async () => {
     const testEnv = await setupTestEnv();
@@ -49,7 +44,7 @@ describe("seedPoolFromStoredCredential", () => {
       const seeded = await seedPoolFromStoredCredential(new AccountStore());
 
       expect(seeded).toBe(true);
-      const storage = await readStorage(testEnv.dir);
+      const storage = await readStorageFile(testEnv.dir);
       expect(storage.accounts).toHaveLength(1);
       expect(storage.accounts[0]!.refreshToken).toBe("authjson-refresh-token");
       expect(storage.activeAccountUuid).toBe(storage.accounts[0]!.uuid);
@@ -76,7 +71,7 @@ describe("seedPoolFromStoredCredential", () => {
       const seeded = await seedPoolFromStoredCredential(new AccountStore());
 
       expect(seeded).toBe(false);
-      const storage = await readStorage(testEnv.dir);
+      const storage = await readStorageFile(testEnv.dir);
       expect(storage.accounts).toHaveLength(1);
       expect(storage.accounts[0]!.refreshToken).toBe("pool-refresh-token");
       expect(storage.activeAccountUuid).toBe("existing-1");
@@ -92,7 +87,47 @@ describe("seedPoolFromStoredCredential", () => {
       const seeded = await seedPoolFromStoredCredential(new AccountStore());
 
       expect(seeded).toBe(false);
-      await expect(readStorage(testEnv.dir)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readStorageFile(testEnv.dir)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test.each([
+    ["not valid JSON", "{ this is not json", "corrupt"],
+    ["a JSON array instead of an object", "[]", "corrupt"],
+  ])("a corrupt auth.json (%s) fails typed and leaves the pool store absent", async (_label, content, reason) => {
+    const testEnv = await setupTestEnv();
+    try {
+      await fs.writeFile(join(testEnv.dir, "auth.json"), content, "utf-8");
+      const { seedPoolFromStoredCredential } = await import("../../src/v241/seed");
+
+      const failure = await seedPoolFromStoredCredential(new AccountStore()).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(AuthMigrationReadError);
+      expect((failure as AuthMigrationReadError).reason).toBe(reason);
+      await expect(readStorageFile(testEnv.dir)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test("an unreadable auth.json (a directory in its place) fails typed as unreadable", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await fs.mkdir(join(testEnv.dir, "auth.json"));
+      const { seedPoolFromStoredCredential } = await import("../../src/v241/seed");
+
+      const failure = await seedPoolFromStoredCredential(new AccountStore()).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(AuthMigrationReadError);
+      expect((failure as AuthMigrationReadError).reason).toBe("unreadable");
     } finally {
       await testEnv.cleanup();
     }
