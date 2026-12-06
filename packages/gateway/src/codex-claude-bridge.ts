@@ -902,6 +902,20 @@ function convertAnthropicMessageToResponsePayload(payload: unknown, model: strin
     response,
   };
 
+  if (!failure && !Array.isArray(message.content)) {
+    // Fail typed (B-W7-139.4): a message whose content is not an array is
+    // malformed, never an empty completed message. The failure names the type
+    // found, never the content itself. An upstream-reported failure keeps its
+    // own error and needs no content.
+    return {
+      ...response,
+      status: "failed",
+      error: normalizeBridgeFailure(
+        undefined,
+        `Claude bridge received an upstream message whose content is ${describeJsonType(message.content)}, expected an array of content blocks. Retry the request; if it persists, the upstream response format has changed.`,
+      ),
+    };
+  }
   const content = Array.isArray(message.content) ? message.content : [];
   for (const [index, part] of content.entries()) {
     const record = readRecord(part);
@@ -1063,6 +1077,12 @@ function readSseData(frame: string): string | undefined {
     .map((line) => line.slice(5).trimStart())
     .join("\n");
   return data.length > 0 ? data : undefined;
+}
+
+function describeJsonType(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  return typeof value === "undefined" ? "missing" : `a ${typeof value}`;
 }
 
 function readRecordFromJson(value: string): Record<string, unknown> | undefined {

@@ -1631,6 +1631,49 @@ describe("gateway routing", () => {
     });
   });
 
+  it("fails typed when the upstream Claude message content is not an array instead of completing an empty message (B-W7-139.4)", async () => {
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () =>
+        Response.json({
+          id: "msg_bad_content",
+          model: "claude-sonnet-4-5",
+          content: "oops",
+        }))],
+    });
+
+    const response = await gateway.fetch(codexBridgeRequest({ input: "hi", stream: false }));
+    const payload = (await response.json()) as {
+      status: string;
+      output_text: string;
+      error: { type: string; message: string };
+    };
+
+    expect(payload.status).toBe("failed");
+    expect(payload.output_text).toBe("");
+    expect(payload.error.type).toBe("upstream_error");
+    expect(payload.error.message).toContain("content");
+    expect(payload.error.message).toContain("string");
+    expect(payload.error.message).not.toContain("oops");
+  });
+
+  it("still completes upstream Claude messages whose content is an array, including an empty one (the B-W7-139.4 guard)", async () => {
+    const bodies = [
+      { id: "msg_ok", model: "claude-sonnet-4-5", content: [{ type: "text", text: "fine" }] },
+      { id: "msg_empty", model: "claude-sonnet-4-5", content: [] },
+    ];
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () => Response.json(bodies.shift()))],
+    });
+
+    const first = (await (await gateway.fetch(codexBridgeRequest({ input: "hi", stream: false }))).json()) as Record<string, unknown>;
+    const second = (await (await gateway.fetch(codexBridgeRequest({ input: "hi", stream: false }))).json()) as Record<string, unknown>;
+
+    expect(first).toMatchObject({ status: "completed", output_text: "fine" });
+    expect(second).toMatchObject({ status: "completed", output_text: "" });
+  });
+
   it("routes native Codex WebSocket upgrades to the Codex adapter", async () => {
     let seenContext: GatewayWebSocketContext | undefined;
     const codex = fakeProvider({
@@ -1787,6 +1830,31 @@ function deferred<T>(): {
     resolve = resolvePromise;
   });
   return { promise, resolve };
+}
+
+function claudeBridgeProvider(handle: (context: GatewayRequestContext) => Promise<Response>): ProviderAdapter {
+  return fakeProvider({
+    id: "claude-code",
+    routes: ["/v1/messages"],
+    models: [
+      {
+        id: "anthropic/claude-sonnet-4-5",
+        provider: "claude-code",
+        upstreamId: "claude-sonnet-4-5",
+        capabilities: ["messages", "streaming", "claude-code"],
+        aliases: ["claude-code/claude-sonnet-4-5"],
+      },
+    ],
+    handle,
+  });
+}
+
+function codexBridgeRequest(body: Record<string, unknown>): Request {
+  return new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "kyoli-claude/claude-sonnet-4-5", ...body }),
+  });
 }
 
 function fakeProvider(input: {
