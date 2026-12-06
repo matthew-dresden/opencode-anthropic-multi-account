@@ -13,6 +13,7 @@ export default defineConfig({
       "@kyoli-gam/provider-claude-code/fingerprint": `${root}packages/providers/claude-code/src/fingerprint-capture.ts`,
       "@kyoli-gam/provider-claude-code/scrub-template": `${root}packages/providers/claude-code/src/scrub-template.ts`,
       "@kyoli-gam/provider-claude-code/cli-version": `${root}packages/providers/claude-code/src/cli-version.ts`,
+      "@kyoli-gam/provider-claude-code/capture-child": `${root}packages/providers/claude-code/src/capture-child.ts`,
       "@kyoli-gam/provider-claude-code": `${root}packages/providers/claude-code/src/index.ts`,
       "@kyoli-gam/provider-codex-chatgpt/reset-credits": `${root}packages/providers/codex-chatgpt/src/reset-credits.ts`,
       "@kyoli-gam/provider-codex-chatgpt": `${root}packages/providers/codex-chatgpt/src/index.ts`,

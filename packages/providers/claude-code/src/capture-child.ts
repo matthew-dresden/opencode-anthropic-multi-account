@@ -2,14 +2,20 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_pr
 import { writeSync } from "node:fs";
 
 /**
- * Shared spawn + teardown for the throwaway `claude --print -p hi` capture
- * children (fingerprint capture and template drift check).
+ * Shared spawn + teardown for short-lived child processes: the throwaway
+ * `claude --print -p hi` capture children (fingerprint capture and template
+ * drift check) and, through the `capture-child` subpath export, the cli's
+ * opencode/codex smoke children.
  *
  * Contract: the returned promise settles only after the spawned child has
  * exited, and the child's whole process group (POSIX) / process tree
  * (Windows) is terminated on every path - clean exit, non-zero exit, timeout,
  * spawn error, and parent exit (`exit`, SIGINT, SIGTERM, SIGHUP). A caller's
- * `await` therefore means the capture child is gone.
+ * `await` therefore means the child and its descendants are gone.
+ *
+ * Output handling is chosen per call (`CaptureChildOptions.output`): the
+ * default keeps only a bounded stderr tail and ignores stdout (the claude
+ * capture sites); `"full"` buffers the complete stdout and stderr.
  */
 
 const COMPONENT = "provider-claude-code capture child";
@@ -37,12 +43,19 @@ export class CaptureChildError extends Error {
   }
 }
 
+/**
+ * - `"stderr-tail"` (default): stdout is ignored and `stderr` keeps only its last 4000 characters.
+ * - `"full"`: stdout and stderr are both piped and returned complete and untruncated.
+ */
+export type CaptureChildOutput = "stderr-tail" | "full";
+
 export interface CaptureChildOptions {
   command: string;
   args: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
+  output?: CaptureChildOutput;
   windowsHide?: boolean;
   windowsVerbatimArguments?: boolean;
 }
@@ -50,6 +63,8 @@ export interface CaptureChildOptions {
 export interface CaptureChildResult {
   code: number | null;
   signal: NodeJS.Signals | null;
+  /** Empty unless `output: "full"` was requested. */
+  stdout: string;
   stderr: string;
   timedOut: boolean;
 }
@@ -259,6 +274,7 @@ function unregisterLiveGroup(pid: number | undefined): void {
 export async function runCaptureChild(options: CaptureChildOptions): Promise<CaptureChildResult> {
   // Read before spawning so a malformed value fails with no child to reap.
   const graceMs = readCaptureKillGraceMs();
+  const output: CaptureChildOutput = options.output ?? "stderr-tail";
 
   // The handlers must be live BEFORE the child exists: once spawn() returns the
   // child can already be running, and a signal that lands before the handlers
@@ -273,7 +289,7 @@ export async function runCaptureChild(options: CaptureChildOptions): Promise<Cap
       child = spawn(options.command, options.args, {
         cwd: options.cwd,
         env: options.env,
-        stdio: ["ignore", "ignore", "pipe"],
+        stdio: ["ignore", output === "full" ? "pipe" : "ignore", "pipe"],
         // POSIX: own process group so the whole subtree can be signalled.
         // Windows: detaching opens a separate console and is not needed - the
         // tree is killed with taskkill /T.
@@ -290,6 +306,7 @@ export async function runCaptureChild(options: CaptureChildOptions): Promise<Cap
     }
 
     const pid = child.pid;
+    let stdoutText = "";
     let stderrText = "";
     let timedOut = false;
     let settled = false;
@@ -340,9 +357,18 @@ export async function runCaptureChild(options: CaptureChildOptions): Promise<Cap
       terminate();
     }, options.timeoutMs);
 
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      stderrText = `${stderrText}${chunk.toString("utf8")}`;
-      if (stderrText.length > STDERR_TAIL_CHARS) stderrText = stderrText.slice(-STDERR_TAIL_CHARS);
+    // Decoding through the stream keeps a multi-byte character that straddles
+    // two chunks intact.
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdoutText = `${stdoutText}${chunk}`;
+    });
+    child.stderr?.on("data", (chunk: string) => {
+      stderrText = `${stderrText}${chunk}`;
+      if (output === "stderr-tail" && stderrText.length > STDERR_TAIL_CHARS) {
+        stderrText = stderrText.slice(-STDERR_TAIL_CHARS);
+      }
     });
 
     child.once("error", (error) => {
@@ -360,7 +386,7 @@ export async function runCaptureChild(options: CaptureChildOptions): Promise<Cap
           reject(spawnFailure);
           return;
         }
-        resolve({ code, signal, stderr: stderrText, timedOut });
+        resolve({ code, signal, stdout: stdoutText, stderr: stderrText, timedOut });
       });
     });
   });
