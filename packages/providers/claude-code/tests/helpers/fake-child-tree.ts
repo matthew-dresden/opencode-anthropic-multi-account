@@ -21,9 +21,15 @@ export interface FakeChildRun {
 }
 
 export const FAKE_CHILD_DIR_ENV = "FAKE_CHILD_DIR";
-export const FAKE_CHILD_RUNS_ENV = "FAKE_CHILD_RUNS";
+/** Holds the PATH of the run-spec JSON file, never the specs themselves (see RUNS_FILE_NAME). */
+export const FAKE_CHILD_RUNS_FILE_ENV = "FAKE_CHILD_RUNS_FILE";
+// The run specs can carry very large stdout/stderr strings. They travel in a
+// file inside the fake's own directory, not in the environment: Linux rejects a
+// spawn with E2BIG when one env string exceeds MAX_ARG_STRLEN (131072 bytes),
+// which macOS does not enforce.
+const RUNS_FILE_NAME = "runs.json";
 /** The environment keys a fake child reads; tests that install a fake save and restore these. */
-export const FAKE_CHILD_ENV_KEYS = [FAKE_CHILD_DIR_ENV, FAKE_CHILD_RUNS_ENV] as const;
+export const FAKE_CHILD_ENV_KEYS = [FAKE_CHILD_DIR_ENV, FAKE_CHILD_RUNS_FILE_ENV] as const;
 
 // A fake child CLI: a node script that, when created executable, carries an
 // absolute-path shebang so it can be spawned directly as a command exactly like
@@ -39,10 +45,10 @@ function fakeChildScript(executable: boolean): string {
     throw new Error(`process.execPath (${process.execPath}) contains whitespace and cannot be used as a script shebang`);
   }
   return `${executable ? `#!${process.execPath}\n` : ""}const { spawn } = require("node:child_process");
-const { closeSync, openSync, renameSync, writeFileSync, writeSync } = require("node:fs");
+const { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } = require("node:fs");
 const { join } = require("node:path");
 const dir = process.env.${FAKE_CHILD_DIR_ENV};
-const runs = JSON.parse(process.env.${FAKE_CHILD_RUNS_ENV});
+const runs = JSON.parse(readFileSync(process.env.${FAKE_CHILD_RUNS_FILE_ENV}, "utf8"));
 let run = 1;
 for (;;) {
   try {
@@ -80,7 +86,7 @@ setInterval(() => {}, 1000);
 export interface FakeChild {
   dir: string;
   binaryPath: string;
-  /** Environment the spawned child inherits: tells the fake where to publish and how each invocation behaves. */
+  /** Environment the spawned child inherits: tells the fake where to publish and where its run specs file is (paths only, never the specs). */
   env: Record<string, string>;
 }
 
@@ -97,6 +103,8 @@ export async function createFakeChild(options: CreateFakeChildOptions): Promise<
   if (options.runs.length === 0) throw new Error("a fake child needs at least one run spec");
   const dir = await mkdtemp(join(tmpdir(), options.dirPrefix));
   const binaryPath = join(dir, options.fileName);
+  const runsFilePath = join(dir, RUNS_FILE_NAME);
+  await writeFile(runsFilePath, JSON.stringify(options.runs), "utf8");
   await writeFile(binaryPath, fakeChildScript(options.executable), "utf8");
   if (options.executable) await chmod(binaryPath, 0o755);
   return {
@@ -104,7 +112,7 @@ export async function createFakeChild(options: CreateFakeChildOptions): Promise<
     binaryPath,
     env: {
       [FAKE_CHILD_DIR_ENV]: dir,
-      [FAKE_CHILD_RUNS_ENV]: JSON.stringify(options.runs),
+      [FAKE_CHILD_RUNS_FILE_ENV]: runsFilePath,
     },
   };
 }

@@ -15,6 +15,12 @@ const DEFAULT_SETTLE_TIMEOUT_MS = 60_000;
 const TEST_TIMEOUT_MS = 120_000;
 // Well past the claude capture's 4000-character stderr tail, on both streams.
 const LARGE_OUTPUT_CHARS = 250_000;
+// Linux rejects a spawn with E2BIG when a single environment (or argv) string
+// exceeds MAX_ARG_STRLEN (131072 bytes); macOS has no such cap, so an oversized
+// value passes locally and fails only in CI. The fake child therefore must
+// never carry its run spec through the environment: every value in the env it
+// hands the child stays far below that cap.
+const ENV_VALUE_LIMIT_CHARS = 4_096;
 
 const harness = createFakeChildHarness();
 let cwd: string;
@@ -87,6 +93,14 @@ describe("execFileWithTimeout", { timeout: TEST_TIMEOUT_MS }, () => {
     expect(result.stdout).toBe(stdout);
     expect(result.stderr).toBe(stderr);
     await expectInvocationTreeGone(fake);
+  });
+
+  it("keeps large run specs out of the environment the fake child inherits", async () => {
+    const fake = await harness.install([
+      { mode: "exit-clean", stdout: "o".repeat(LARGE_OUTPUT_CHARS), stderr: "e".repeat(LARGE_OUTPUT_CHARS) },
+    ]);
+    const oversized = Object.entries(fake.env).filter(([, value]) => value.length >= ENV_VALUE_LIMIT_CHARS);
+    expect(oversized.map(([name, value]) => `${name} (${value.length} chars)`)).toEqual([]);
   });
 
   it("keeps multi-byte characters intact in the captured output", async () => {
