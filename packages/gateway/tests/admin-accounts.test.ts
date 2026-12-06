@@ -904,6 +904,69 @@ describe("admin accounts API", () => {
     }
   });
 
+  it("logs one line naming the key and the count when several accounts' windows are all unreadable (B-W7-139.2)", async () => {
+    const accounts = new MemoryAccountStore();
+    for (const planType of ["plus", "pro"]) {
+      await accounts.create({
+        provider: "codex",
+        kind: "oauth",
+        metadata: {
+          planType,
+          cachedUsage: { five_hour: { reset_at: new Date(Date.now() + 60_000).toISOString() } },
+        },
+      });
+    }
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      const body = await response.json() as { rate_limit?: unknown; additional_rate_limits: unknown[] };
+      expect(body.rate_limit).toBeUndefined();
+      expect(body.additional_rate_limits).toEqual([]);
+      const lines = errorLog.mock.calls.map((call) => String(call[0]));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("[kyoli-gam/gateway]");
+      expect(lines[0]).toContain("five_hour");
+      expect(lines[0]).toContain("2 windows");
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("reports the readable account's percent and stays silent when only some accounts' windows are unreadable (B-W7-139.2 pin)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: { cachedUsage: { five_hour: { utilization: 40 } } },
+    });
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: { cachedUsage: { five_hour: { reset_at: new Date(Date.now() + 60_000).toISOString() } } },
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      const body = await response.json() as {
+        rate_limit: { allowed: boolean; primary_window: { used_percent: number } };
+        additional_rate_limits: Array<{ quota_key: string; rate_limit: { primary_window: { used_percent: number } } }>;
+      };
+      expect(body.rate_limit.primary_window.used_percent).toBe(40);
+      expect(body.rate_limit.allowed).toBe(true);
+      expect(body.additional_rate_limits.map((limit) => [limit.quota_key, limit.rate_limit.primary_window.used_percent]))
+        .toEqual([["five_hour", 40]]);
+      // A window with a readable utilization is aggregate data; the partially
+      // unreadable account does not log (the all-unreadable case does).
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
   it("still reports the real percent for windows that carry utilization or used_percent (B-W7-139.2 pin)", async () => {
     const accounts = new MemoryAccountStore();
     await accounts.create({
