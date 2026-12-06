@@ -1,7 +1,7 @@
 # Secret-scanning enforcement (house rule: no secret-shaped material in
 # code or history, ever). Additive to ci.yml - do not merge the two.
 #
-# Two layers run in the one required job:
+# Two layers run in the one gitleaks job:
 #   1. Range scan: new findings only (the PR base or the pre-push head up to
 #      HEAD), unbaselined.
 #   2. Baselined full-history scan: scripts/security/scan-history.sh, the same

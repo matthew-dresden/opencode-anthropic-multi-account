@@ -7,7 +7,7 @@ Enforces the house rule: no secret-shaped material (real, test, or synthetic) in
 1. **Local hooks** (`githooks/`)
    - `pre-commit` scans staged changes.
    - `pre-push` runs `scripts/security/scan-history.sh`: the full history of every ref, against the reviewed baseline.
-2. **CI** (`.github/workflows/security.yml`, job `gitleaks secret scan (new findings)`, a required status check; gitleaks pinned to v8.30.1)
+2. **CI** (`.github/workflows/security.yml`, job `gitleaks secret scan (new findings)`; gitleaks pinned to v8.30.1). The job runs on every push and pull request. Marking it a required status check in branch protection is an owner setting that is not configured yet, so a red result on it does not by itself block a merge.
    - the range scan (new findings only, unbaselined), and
    - the same `scripts/security/scan-history.sh` as the hook (full history, all refs, baseline), so a missing local hook cannot skip the gate, and
    - these hook tests.
