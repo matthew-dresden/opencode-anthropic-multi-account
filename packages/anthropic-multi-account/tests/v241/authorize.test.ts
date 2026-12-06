@@ -2,7 +2,7 @@ import { beforeEach, afterEach, describe, expect, test } from "vitest";
 import { createMockClient, setupTestEnv } from "../helpers";
 import { AccountStore } from "../../src/accounts/store";
 import { ACCOUNTS_FILENAME } from "../../src/shared/constants";
-import type { CredentialOAuth } from "../../src/v241/types";
+import type { CredentialOAuth, IntegrationOAuthAuthorization } from "../../src/v241/types";
 
 // Authorize/refresh adapt the fork's existing PKCE + exchange + pool machinery to the
 // opencode v2.4.1 integration OAuth contract (opencode-plugin/plugin/src/promise/integration.ts):
@@ -59,7 +59,21 @@ function createFakeExchange() {
   return { calls, exchange };
 }
 
-async function readStorageFile(dir: string) {
+interface StoredAccount {
+  uuid?: string;
+  email?: string;
+  refreshToken: string;
+  accessToken?: string;
+  expiresAt?: number;
+  activeAccountUuid?: string;
+}
+
+interface StorageFile {
+  accounts: StoredAccount[];
+  activeAccountUuid?: string;
+}
+
+async function readStorageFile(dir: string): Promise<StorageFile> {
   const { promises: fs } = await import("node:fs");
   const { join } = await import("node:path");
   let raw: string;
@@ -67,21 +81,21 @@ async function readStorageFile(dir: string) {
     raw = await fs.readFile(join(dir, ACCOUNTS_FILENAME), "utf-8");
   } catch (error) {
     if ((error as { code?: string }).code === "ENOENT") {
-      return { accounts: [] as Array<{ uuid?: string }>, activeAccountUuid: undefined };
+      return { accounts: [], activeAccountUuid: undefined };
     }
     throw error;
   }
-  return JSON.parse(raw) as {
-    accounts: Array<{
-      uuid?: string;
-      email?: string;
-      refreshToken: string;
-      accessToken?: string;
-      expiresAt?: number;
-      activeAccountUuid?: string;
-    }>;
-    activeAccountUuid?: string;
-  };
+  return JSON.parse(raw) as StorageFile;
+}
+
+type CodeAuthorization = Extract<IntegrationOAuthAuthorization, { mode: "code" }>;
+
+/** Runtime guard: narrows the authorization union to the code-mode variant or fails the test. */
+function expectCodeMode(authorization: IntegrationOAuthAuthorization): CodeAuthorization {
+  if (authorization.mode !== "code") {
+    throw new Error(`expected a code-mode authorization, got mode "${authorization.mode}"`);
+  }
+  return authorization;
 }
 
 describe("v241 authorize", () => {
@@ -122,7 +136,7 @@ describe("v241 authorize", () => {
       client: createMockClient(),
     });
 
-    const authorization = await authorize();
+    const authorization = expectCodeMode(await authorize());
     // Guard: the callback writes the pool store; it must stay in the sandbox dir.
     expect(process.env.OPENCODE_CONFIG_DIR).toBe(testDir);
     const before = Date.now();
@@ -156,7 +170,7 @@ describe("v241 authorize", () => {
       client: createMockClient(),
     });
 
-    const authorization = await authorize();
+    const authorization = expectCodeMode(await authorize());
     const credential = await authorization.callback("fixture-code");
 
     // Reading the store under the sandbox dir and finding the account proves the
@@ -181,7 +195,7 @@ describe("v241 authorize", () => {
       client: createMockClient(),
     });
 
-    const authorization = await authorize();
+    const authorization = expectCodeMode(await authorize());
     const state = new URL(authorization.url).searchParams.get("state")!;
 
     const credential = await authorization.callback(`fixture-code#${state}`);

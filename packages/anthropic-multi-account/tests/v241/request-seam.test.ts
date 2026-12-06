@@ -180,7 +180,7 @@ describe("registerRequestSeam", () => {
   test("http.response handler triggers rotation on 401 and 429 only", async () => {
     const { registerRequestSeam } = await import("../../src/v241/request-seam");
     const { ctx, sessionHookCalls } = createMockCtx();
-    const rotateOnFailure = vi.fn(async () => {});
+    const rotateOnFailure = vi.fn(async (_status: number): Promise<void> => {});
 
     await registerRequestSeam(ctx, {
       getActiveAccessToken: async () => null,
