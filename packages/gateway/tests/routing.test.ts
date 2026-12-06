@@ -1,10 +1,10 @@
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   GatewayRequestContext,
   GatewayRoute,
@@ -53,6 +53,169 @@ describe("gateway routing", () => {
       expect(response.headers.get("cache-control")).toContain("immutable");
       expect(await response.text()).toBe("console.log('dashboard');");
     } finally {
+      await rm(dashboardAssetsDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["GET", "HEAD"])("answers an unreadable (EACCES) dashboard asset on %s with a typed 500 naming the request path and errno, never a 404 (B-W7-139.1)", async (method) => {
+    const dashboardAssetsDir = await createDashboardFixture();
+    const assetPath = join(dashboardAssetsDir, "assets", "denied.js");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({
+      dashboardAssetsDir,
+      accounts: new MemoryAccountStore(),
+      providers: [],
+    });
+
+    try {
+      await createUnreadableFile(assetPath);
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/dashboard/assets/denied.js", { method }));
+      const text = await response.text();
+      expect(response.status).toBe(500);
+      const body = JSON.parse(text) as { error: { type: string; message: string } };
+      expect(body.error.type).toBe("dashboard_asset_read_failed");
+      expect(body.error.message).toContain("/dashboard/assets/denied.js");
+      expect(body.error.message).toContain("EACCES");
+      expect(text).not.toContain(dashboardAssetsDir);
+      expect(text).not.toContain("    at ");
+      expect(errorLog).toHaveBeenCalledTimes(1);
+      const logged = String(errorLog.mock.calls[0]?.[0]);
+      expect(logged).toContain("[kyoli-gam/gateway] dashboard asset read failed");
+      expect(logged).toContain(JSON.stringify(assetPath));
+      expect(logged).toContain("EACCES");
+      expect(logged).toContain("check that the file is readable by the gateway process");
+    } finally {
+      errorLog.mockRestore();
+      await rm(dashboardAssetsDir, { recursive: true, force: true });
+    }
+  });
+
+  // Each row: the decoded request name carries one class of control or
+  // direction-override character; the file exists (and is unreadable) so the
+  // failure reaches the error log, where the character must appear only in
+  // its escaped form.
+  it.each([
+    ["newline, ESC and DEL", "x\nFAKE LOG LINE\u001b[31m\u007f.js", "x%0AFAKE%20LOG%20LINE%1B%5B31m%7F.js", ["\\n", "\\u001b", "\\u007f"]],
+    ["C1 next-line U+0085", "c1\u0085.js", "c1%C2%85.js", ["\\u0085"]],
+    ["C1 control-sequence-introducer U+009B", "c1\u009b.js", "c1%C2%9B.js", ["\\u009b"]],
+    ["line separator U+2028", "ls\u2028.js", "ls%E2%80%A8.js", ["\\u2028"]],
+    ["paragraph separator U+2029", "ps\u2029.js", "ps%E2%80%A9.js", ["\\u2029"]],
+    ["bidi override U+202E", "bo\u202e.js", "bo%E2%80%AE.js", ["\\u202e"]],
+    ["bidi isolate U+2066", "bi\u2066.js", "bi%E2%81%A6.js", ["\\u2066"]],
+    ["bidi isolate end U+2069", "be\u2069.js", "be%E2%81%A9.js", ["\\u2069"]],
+  ])("logs an attacker-chosen asset name escaped, never as raw control bytes: %s (B-W7-139.1 log injection)", async (_label, assetName, encodedName, escapedForms) => {
+    const dashboardAssetsDir = await createDashboardFixture();
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({
+      dashboardAssetsDir,
+      accounts: new MemoryAccountStore(),
+      providers: [],
+    });
+
+    try {
+      await createUnreadableFile(join(dashboardAssetsDir, "assets", assetName));
+      const response = await gateway.fetch(new Request(`http://127.0.0.1:2021/dashboard/assets/${encodedName}`));
+      expect(response.status).toBe(500);
+      expect(errorLog).toHaveBeenCalledTimes(1);
+      const logged = String(errorLog.mock.calls[0]?.[0]);
+      expect(logged).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+      for (const escaped of escapedForms) expect(logged).toContain(escaped);
+    } finally {
+      errorLog.mockRestore();
+      await rm(dashboardAssetsDir, { recursive: true, force: true });
+    }
+  });
+
+  // Range-edge rows for the escape sets: C0 (0x01-0x1f; 0x00 is rejected
+  // before the read), DEL+C1 (0x7f-0x9f), U+2028, U+2029, the bidi overrides
+  // (U+202A-U+202E) and the bidi isolates (U+2066-U+2069). First, last and an
+  // interior code point of each set must be escaped, every bidi code point
+  // individually. The just-outside-the-edge rows (which include unassigned
+  // code points no filesystem accepts as a file name) live in
+  // dashboard-asset-classifier.test.ts, where the read is controlled.
+  const escapedCodePoints = [
+    0x01, 0x0d, 0x1b, 0x1f,
+    0x7f, 0x80, 0x85, 0x9b, 0x9f,
+    0x2028, 0x2029,
+    0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+    0x2066, 0x2067, 0x2068, 0x2069,
+  ];
+  const hex = (codePoint: number) => `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
+
+  it.each(escapedCodePoints.map((codePoint) => [hex(codePoint), codePoint] as const))(
+    "escapes %s in the logged asset path (B-W7-139.1 range edge)",
+    async (_label, codePoint) => {
+      const character = String.fromCodePoint(codePoint);
+      const dashboardAssetsDir = await createDashboardFixture();
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const gateway = createGateway({ dashboardAssetsDir, accounts: new MemoryAccountStore(), providers: [] });
+
+      try {
+        await createUnreadableFile(join(dashboardAssetsDir, "assets", `e${character}.js`));
+        const response = await gateway.fetch(
+          new Request(`http://127.0.0.1:2021/dashboard/assets/e${encodeURIComponent(character)}.js`),
+        );
+        expect(response.status).toBe(500);
+        expect(errorLog).toHaveBeenCalledTimes(1);
+        const logged = String(errorLog.mock.calls[0]?.[0]);
+        expect(logged).not.toContain(character);
+        // C0 uses the JSON short or \u00XX form; everything else the \uXXXX form.
+        const expected = codePoint < 0x20
+          ? JSON.stringify(character).slice(1, -1)
+          : `\\u${codePoint.toString(16).padStart(4, "0")}`;
+        expect(logged).toContain(`e${expected}.js`);
+      } finally {
+        errorLog.mockRestore();
+        await rm(dashboardAssetsDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["GET", "HEAD"])("serves an existing asset on %s with its headers, and the body only on GET (B-W7-139.1)", async (method) => {
+    const dashboardAssetsDir = await createDashboardFixture();
+    const gateway = createGateway({ dashboardAssetsDir, accounts: new MemoryAccountStore(), providers: [] });
+
+    try {
+      for (const [path, contentType, cacheControl, body] of [
+        ["/dashboard/assets/app.js", "text/javascript", "public, max-age=31536000, immutable", "console.log('dashboard');"],
+        ["/dashboard", "text/html", "no-store", '<!doctype html><title>Kyoli Dashboard</title><div id="root"></div>'],
+      ] as const) {
+        const response = await gateway.fetch(new Request(`http://127.0.0.1:2021${path}`, { method }));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toContain(contentType);
+        expect(response.headers.get("cache-control")).toBe(cacheControl);
+        expect(await response.text()).toBe(method === "GET" ? body : "");
+      }
+    } finally {
+      await rm(dashboardAssetsDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["a path segment over the filename limit (ENAMETOOLONG)", `${"a".repeat(300)}.js`],
+    ["a real subdirectory (EISDIR)", "subdir"],
+    ["a symlink loop (ELOOP)", "loop"],
+    ["a path routed through a regular file (ENOTDIR)", "app.js/nested.js"],
+    ["a file that does not exist (ENOENT)", "missing.js"],
+  ])("answers %s with a 404 and no error log (B-W7-139.1 client-addressable path shape)", async (_label, requestName) => {
+    const dashboardAssetsDir = await createDashboardFixture();
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({
+      dashboardAssetsDir,
+      accounts: new MemoryAccountStore(),
+      providers: [],
+    });
+
+    try {
+      await mkdir(join(dashboardAssetsDir, "assets", "subdir"));
+      await symlink("loop", join(dashboardAssetsDir, "assets", "loop"));
+      const response = await gateway.fetch(new Request(`http://127.0.0.1:2021/dashboard/assets/${requestName}`));
+      expect(response.status).toBe(404);
+      const body = (await response.json()) as { error: { type: string } };
+      expect(body.error.type).toBe("not_found");
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally {
+      errorLog.mockRestore();
       await rm(dashboardAssetsDir, { recursive: true, force: true });
     }
   });
@@ -2572,6 +2735,27 @@ async function listen(server: Server): Promise<number> {
   await once(server, "listening");
   const address = server.address() as AddressInfo;
   return address.port;
+}
+
+// Creates a file this process cannot read (mode 0o000). The precondition
+// fails loudly instead of skipping: a process that is not denied (root, or a
+// filesystem without POSIX modes) would turn the EACCES rows into false
+// greens.
+async function createUnreadableFile(path: string): Promise<void> {
+  if (process.getuid?.() === 0) {
+    throw new Error(
+      "The EACCES dashboard asset rows cannot run as root (root reads mode-0o000 files); run the gateway tests as an unprivileged user.",
+    );
+  }
+  await writeFile(path, "unreadable", "utf8");
+  await chmod(path, 0o000);
+  const denied = await readFile(path).then(
+    () => undefined,
+    (error: NodeJS.ErrnoException) => error.code,
+  );
+  if (denied !== "EACCES") {
+    throw new Error(`Expected EACCES reading ${path} after chmod 0o000, got ${denied ?? "a successful read"}; the EACCES rows are invalid on this filesystem.`);
+  }
 }
 
 async function createDashboardFixture(): Promise<string> {
