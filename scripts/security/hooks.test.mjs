@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
@@ -22,6 +23,10 @@ const prePushHook = join(repoRoot, "githooks", "pre-push");
 const BASELINE_FILE = ".gitleaks-baseline.json";
 // gitleaks exits 1 when it reports findings.
 const LEAKS_FOUND_EXIT = 1;
+
+// Upper bound for the secret generation; exhausting it means the generator or
+// the gitleaks rule is broken, which must fail loudly.
+const MAX_GENERATION_ATTEMPTS = 1000;
 
 const created = [];
 
@@ -61,24 +66,25 @@ async function makeTempDir(label) {
   return dir;
 }
 
-function shannonEntropy(value) {
-  const counts = new Map();
-  for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);
-  let entropy = 0;
-  for (const count of counts.values()) {
-    const p = count / value.length;
-    entropy -= p * Math.log2(p);
-  }
-  return entropy;
-}
-
-// A fresh runtime-generated generic-api-key-shaped value. Regenerated until its
-// entropy is comfortably above the rule threshold so the finding is certain.
+// A fresh runtime-generated generic-api-key-shaped value. gitleaks' rule drops
+// some random values (stopword substrings), so each candidate is probed with
+// gitleaks itself and regenerated until it is certain to be reported.
 function generateSecretValue() {
-  for (;;) {
+  const probeDir = mkdtempSync(join(tmpdir(), "gate-test-probe-"));
+  created.push(probeDir);
+  const env = { PATH: process.env.PATH };
+  for (let attempt = 0; attempt < MAX_GENERATION_ATTEMPTS; attempt += 1) {
     const value = randomBytes(24).toString("base64url");
-    if (shannonEntropy(value) >= 4.2) return value;
+    writeFileSync(join(probeDir, "probe.conf"), secretLine(value));
+    const probe = run(
+      "gitleaks",
+      ["detect", "--source", probeDir, "--no-git", "--no-banner", "--redact"],
+      { cwd: probeDir, env },
+    );
+    if (probe.status === LEAKS_FOUND_EXIT) return value;
+    assert.equal(probe.status, 0, `gitleaks probe failed: ${probe.stderr}`);
   }
+  throw new Error(`no gitleaks-detectable secret value after ${MAX_GENERATION_ATTEMPTS} attempts`);
 }
 
 function secretLine(value) {
@@ -99,6 +105,41 @@ function commitFile(repo, relPath, content, message) {
     mustRun("git", ["add", relPath], repo.ctx);
     mustRun("git", ["commit", "--quiet", "-m", message], repo.ctx);
   });
+}
+
+// Commits a new finding on a ref that is not checked out afterwards, then
+// returns to main: "branch" leaves a side branch, "tag" leaves only a tag whose
+// commit is on no branch.
+async function commitOffMain(repo, kind, relPath, content) {
+  if (kind === "branch") {
+    mustRun("git", ["checkout", "--quiet", "-b", "side"], repo.ctx);
+  } else {
+    mustRun("git", ["checkout", "--quiet", "--detach"], repo.ctx);
+  }
+  await commitFile(repo, relPath, content, "off-main finding");
+  if (kind === "tag") mustRun("git", ["tag", "orphan-tag"], repo.ctx);
+  mustRun("git", ["checkout", "--quiet", "main"], repo.ctx);
+  const containing = mustRun("git", ["branch", "--contains", kind === "tag" ? "orphan-tag" : "side"], repo.ctx);
+  assert.equal(
+    containing.stdout.includes("main"),
+    false,
+    "the off-main commit must not be reachable from main",
+  );
+}
+
+// A PATH holding only sh and git (symlinks), so gitleaks is unreachable.
+async function pathWithoutGitleaks() {
+  const binDir = await makeTempDir("bin");
+  for (const tool of ["sh", "git"]) {
+    const resolved = mustRun("sh", ["-c", `command -v ${tool}`], {
+      cwd: binDir,
+      env: { PATH: process.env.PATH },
+    }).stdout.trim();
+    await symlink(resolved, join(binDir, tool));
+  }
+  const probe = run("sh", ["-c", "command -v gitleaks"], { cwd: binDir, env: { PATH: binDir } });
+  assert.notEqual(probe.status, 0, "gitleaks must be unreachable on the restricted PATH");
+  return binDir;
 }
 
 function generateBaseline(repo) {
@@ -156,16 +197,25 @@ describe("scan-history.sh", () => {
     await commitFile(repo, "other.conf", secretLine(fresh), "add another config");
     const result = scan(repo);
     assert.equal(result.status, LEAKS_FOUND_EXIT, output(result));
-    assert.match(output(result), /leaks found: 1/);
+    assert.match(output(result), /leaks found: 1\b/);
     assert.ok(!output(result).includes(fresh), "scan output must not contain the secret value");
+  });
+
+  it("blocks a baselined line that is changed in a new commit", async () => {
+    const { repo, value } = await makeBaselinedRepo("changed");
+    await commitFile(repo, "app.conf", `${secretLine(value).trimEnd()} # changed\n`, "change line");
+    const result = scan(repo);
+    assert.equal(result.status, LEAKS_FOUND_EXIT, output(result));
+    assert.match(output(result), /leaks found: 1\b/);
+    assert.ok(!output(result).includes(value), "scan output must not contain the secret value");
   });
 
   it("blocks the baselined string re-added on a different line and commit", async () => {
     const { repo, value } = await makeBaselinedRepo("re-added");
-    await commitFile(repo, "app.conf", `# changed\n${secretLine(value)}${secretLine(value)}`, "re-add line");
+    await commitFile(repo, "again.conf", `# header\n${secretLine(value)}`, "re-add line");
     const result = scan(repo);
     assert.equal(result.status, LEAKS_FOUND_EXIT, output(result));
-    assert.match(output(result), /leaks found: [1-9]/);
+    assert.match(output(result), /leaks found: 1\b/);
     assert.ok(!output(result).includes(value), "scan output must not contain the secret value");
   });
 
@@ -175,8 +225,32 @@ describe("scan-history.sh", () => {
     const result = scan(repo);
     assert.notEqual(result.status, 0, output(result));
     assert.ok(output(result).includes(BASELINE_FILE), output(result));
+    assert.match(output(result), /refusing to scan/);
     assert.doesNotMatch(output(result), /leaks found|commits scanned/, "gitleaks must not have run");
   });
+});
+
+describe("scan-history.sh regression pins", () => {
+  it("fails and names gitleaks when gitleaks is not on PATH", async () => {
+    const { repo } = await makeBaselinedRepo("no-gitleaks");
+    const binDir = await pathWithoutGitleaks();
+    const result = run(join(binDir, "sh"), [scanScript], { cwd: repo.dir, env: { ...repo.ctx.env, PATH: binDir } });
+    assert.notEqual(result.status, 0, output(result));
+    assert.match(output(result), /gitleaks is not on PATH/);
+    assert.doesNotMatch(output(result), /leaks found|commits scanned/, "gitleaks must not have run");
+  });
+
+  for (const kind of ["branch", "tag"]) {
+    it(`blocks a new finding that exists only on a non-checked-out ${kind}`, async () => {
+      const { repo } = await makeBaselinedRepo(`off-main-${kind}`);
+      const fresh = generateSecretValue();
+      await commitOffMain(repo, kind, "side.conf", secretLine(fresh));
+      const result = scan(repo);
+      assert.equal(result.status, LEAKS_FOUND_EXIT, output(result));
+      assert.match(output(result), /leaks found: 1\b/);
+      assert.ok(!output(result).includes(fresh), "scan output must not contain the secret value");
+    });
+  }
 });
 
 describe("githooks/pre-push", () => {
@@ -189,6 +263,7 @@ describe("githooks/pre-push", () => {
     await commitFile(repo, "other.conf", secretLine(fresh), "add another config");
     const blocked = run("sh", [prePushHook], repo.ctx);
     assert.equal(blocked.status, 1, output(blocked));
+    assert.match(output(blocked), /leaks found: 1\b/);
     assert.match(output(blocked), /PUSH BLOCKED/);
     assert.ok(!output(blocked).includes(fresh), "hook output must not contain the secret value");
   });
