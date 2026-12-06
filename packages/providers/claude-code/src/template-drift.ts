@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage } from "node:http";
 import { dirname } from "node:path";
 import {
@@ -20,6 +19,7 @@ import {
   createClaudeCaptureSpawn,
   withClaudeCaptureSettings,
 } from "./capture-environment";
+import { describeCaptureChildExit, runCaptureChild } from "./capture-child";
 
 export interface ClaudeCodeTemplateDriftReport {
   binaryPath?: string;
@@ -288,48 +288,28 @@ async function runClaudeCapture(
       ],
     );
 
-    await new Promise<void>((resolve, reject) => {
-      // B-W7-104: the drift-check spawn used to ignore both the exit
-      // code and the child's stderr ("ignore" stdio, unconditional resolve) -
-      // a crashed claude was reported as a successful capture. stderr is now
-      // piped, the close event's exit code/signal are read, and a failing
-      // child rejects with the code and an excerpt.
-      const child = spawn(invocation.command, invocation.args, {
-        cwd: dirname(settingsPath),
-        env: createClaudeCaptureEnv(baseUrl),
-        stdio: ["ignore", "ignore", "pipe"],
-        windowsHide: true,
-        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-      });
-
-      let stderrText = "";
-      child.stderr?.on("data", (chunk: Buffer | string) => {
-        stderrText = `${stderrText}${chunk.toString("utf8")}`;
-        if (stderrText.length > 4000) stderrText = stderrText.slice(-4000);
-      });
-
-      const timeout = setTimeout(() => {
-        child.kill("SIGKILL");
-        reject(new Error("capture timed out"));
-      }, timeoutMs);
-
-      child.once("error", (error) => {
-        clearTimeout(timeout);
-        reject(error);
-      });
-      child.once("close", (code, signal) => {
-        clearTimeout(timeout);
-        if (code !== 0 || signal) {
-          const excerpt = stderrText.trim().replace(/\s+/g, " ").slice(-400);
-          reject(new Error(
-            `the drift-check capture failed: the spawned claude exited ${signal ? `on signal ${signal}` : `with exit code ${code}`}`
-              + (excerpt ? `; stderr: ${excerpt}` : "; the spawned claude produced no stderr"),
-          ));
-          return;
-        }
-        resolve();
-      });
+    // B-W7-104: the drift-check spawn used to ignore both the exit code and
+    // the child's stderr ("ignore" stdio, unconditional resolve) - a crashed
+    // claude was reported as a successful capture. stderr is piped, the exit
+    // code/signal are read, and a failing child rejects with the code and an
+    // excerpt. B-W7-151: the shared runCaptureChild settles only after the
+    // child and its process group are gone.
+    const outcome = await runCaptureChild({
+      command: invocation.command,
+      args: invocation.args,
+      cwd: dirname(settingsPath),
+      env: createClaudeCaptureEnv(baseUrl),
+      timeoutMs,
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
+
+    if (outcome.timedOut) {
+      throw new Error("capture timed out");
+    }
+    if (outcome.code !== 0 || outcome.signal) {
+      throw new Error(`the drift-check capture failed: ${describeCaptureChildExit(outcome)}`);
+    }
   });
 }
 

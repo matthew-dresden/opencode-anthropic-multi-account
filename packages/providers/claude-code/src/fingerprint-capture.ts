@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage } from "node:http";
 import { basename, dirname, join } from "node:path";
 import {
@@ -34,6 +33,7 @@ import {
   createClaudeCaptureSpawn,
   withClaudeCaptureSettings,
 } from "./capture-environment";
+import { describeCaptureChildExit, runCaptureChild } from "./capture-child";
 
 const CURRENT_SCHEMA_VERSION = 2;
 const LIVE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -571,55 +571,32 @@ async function runClaudeCapture(params: {
       ],
     );
 
-    return await new Promise<{ stderr: string }>((resolve, reject) => {
-      // Fail typed (B-W7-08): stderr is captured and the close event's exit
-      // code/signal are read - a failing spawned claude rejects with the
-      // code and an excerpt instead of resolving like a success and leaving
-      // the stale bundled fingerprint silently in force. The clean-exit
-      // resolution carries the collected stderr (B-W7-102) so a clean exit
-      // that never reached the capture server can name what the child said.
-      const child = spawn(invocation.command, invocation.args, {
-        cwd: dirname(settingsPath),
-        env: createClaudeCaptureEnv(params.baseUrl),
-        stdio: ["ignore", "ignore", "pipe"],
-        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-      });
-
-      let stderrText = "";
-      child.stderr?.on("data", (chunk: Buffer | string) => {
-        stderrText = `${stderrText}${chunk.toString("utf8")}`;
-        if (stderrText.length > 4000) stderrText = stderrText.slice(-4000);
-      });
-
-      const timeout = setTimeout(() => {
-        child.kill("SIGKILL");
-        reject(
-          new Error(
-            `the claude fingerprint capture timed out after ${params.timeoutMs}ms and the spawned claude was killed`,
-          ),
-        );
-      }, params.timeoutMs);
-
-      child.once("error", (error) => {
-        clearTimeout(timeout);
-        reject(error);
-      });
-
-      child.once("close", (code, signal) => {
-        clearTimeout(timeout);
-        if (code !== 0 || signal) {
-          const excerpt = stderrText.trim().replace(/\s+/g, " ").slice(-400);
-          reject(
-            new Error(
-              `the claude fingerprint capture failed: the spawned claude exited ${signal ? `on signal ${signal}` : `with exit code ${code}`}`
-                + (excerpt ? `; stderr: ${excerpt}` : "; the spawned claude produced no stderr"),
-            ),
-          );
-          return;
-        }
-        resolve({ stderr: stderrText });
-      });
+    // Fail typed (B-W7-08): stderr is captured and the exit code/signal are
+    // read - a failing spawned claude rejects with the code and an excerpt
+    // instead of resolving like a success and leaving the stale bundled
+    // fingerprint silently in force. The clean-exit resolution carries the
+    // collected stderr (B-W7-102) so a clean exit that never reached the
+    // capture server can name what the child said. B-W7-151: the shared
+    // runCaptureChild settles only after the child and its process group are
+    // gone.
+    const outcome = await runCaptureChild({
+      command: invocation.command,
+      args: invocation.args,
+      cwd: dirname(settingsPath),
+      env: createClaudeCaptureEnv(params.baseUrl),
+      timeoutMs: params.timeoutMs,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
+
+    if (outcome.timedOut) {
+      throw new Error(
+        `the claude fingerprint capture timed out after ${params.timeoutMs}ms and the spawned claude was killed`,
+      );
+    }
+    if (outcome.code !== 0 || outcome.signal) {
+      throw new Error(`the claude fingerprint capture failed: ${describeCaptureChildExit(outcome)}`);
+    }
+    return { stderr: outcome.stderr };
   });
 }
 
