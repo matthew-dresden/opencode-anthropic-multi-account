@@ -61,16 +61,29 @@ KYOLI_CLAUDE_DRAIN_TIMEOUT_MS=300000
 KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS=2000
 ```
 
-`KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS` bounds how long the throwaway `claude --print -p hi`
+`KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS` bounds the grace the throwaway `claude --print -p hi`
 fingerprint-capture child (started by the live fingerprint refresh and the template-drift
-doctor check) may keep running after it is asked to stop. On POSIX the child runs in its own
-process group: when the capture finishes, fails, times out, or this process exits or receives
-SIGINT/SIGTERM/SIGHUP, the whole group gets SIGTERM and then SIGKILL once the grace elapses;
-a parent exit kills the group immediately. A capture call only settles after the child has
-exited. The value is a non-negative integer number of milliseconds (default `2000`); a
-malformed value fails the capture with a typed error instead of being ignored. On Windows the
-child's process tree is force-killed with `taskkill /T /F` (there is no graceful stage).
-A parent killed with SIGKILL cannot run any cleanup, so its capture child is not reaped.
+doctor check) gets between SIGTERM and SIGKILL when a capture times out. On POSIX the child
+runs in its own process group, and a capture call only settles after the child has exited.
+What happens to the group depends on the path:
+
+- **Timeout:** the group gets SIGTERM, then SIGKILL once the grace elapses. If the child exits
+  before then, anything it left in the group is SIGKILLed at that moment.
+- **Clean or non-zero exit:** once the child has exited, any descendants it left in the group
+  are SIGKILLed immediately (no grace).
+- **Spawn error after the child started:** the group is SIGKILLed immediately (no grace).
+- **This process exits, or receives SIGINT, SIGTERM or SIGHUP mid-capture:** every live capture
+  group is SIGKILLed immediately (no grace). For the three signals the signal is then
+  re-raised unless another listener handles it, so the process still ends as it would have.
+
+The value is a non-negative integer number of milliseconds (default `2000` when unset); a
+malformed value fails the capture with a typed error instead of being ignored. The same value
+also bounds how long the cleanup retries a signal the OS transiently refuses (macOS answers
+EPERM for a group that is mid fork or exit).
+
+On Windows the child's process tree is force-killed with `taskkill /T /F` (there is no
+graceful stage, so the grace does not apply). A parent killed with SIGKILL cannot run any
+cleanup, so its capture child is not reaped.
 
 Full `/v1/messages` generation is gated by `KYOLI_CLAUDE_ALLOW_LIVE_MESSAGES=1`.
 The default smoke check uses `/v1/messages/count_tokens`:
