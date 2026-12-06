@@ -1,5 +1,5 @@
 import { execFileSync, type ChildProcess } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 // Bounds for the bounded readiness polls below. Both are env-configurable so a
@@ -21,10 +21,20 @@ function readBound(name: string, fallback: number): number {
   return parsed;
 }
 
-export interface CapturePids {
+export interface ChildTreePids {
   child: number;
   grandchild: number;
 }
+
+/**
+ * Name of the pid file a fake child publishes for its Nth invocation (1-based).
+ * The fake child script (helpers/fake-child-tree.ts) writes the same names.
+ */
+export function pidFileName(kind: "child" | "grandchild", run: number): string {
+  return `${kind}.${run}.pid`;
+}
+
+const PID_FILE_PATTERN = /^(?:child|grandchild)\.\d+\.pid$/;
 
 // A zombie (Z), dead (X) or exiting (macOS E) process has been killed and only
 // awaits its reaper (init, for an orphan - which can lag on a loaded host); it
@@ -83,16 +93,31 @@ async function readPidFile(path: string): Promise<number | undefined> {
   }
 }
 
-/** The pids the fake claude has published so far; undefined until both exist. */
-export async function readCapturePids(dir: string): Promise<CapturePids | undefined> {
-  const child = await readPidFile(join(dir, "child.pid"));
-  const grandchild = await readPidFile(join(dir, "grandchild.pid"));
+/** The pids the fake child's Nth invocation has published so far; undefined until both exist. */
+export async function readChildTreePids(dir: string, run = 1): Promise<ChildTreePids | undefined> {
+  const child = await readPidFile(join(dir, pidFileName("child", run)));
+  const grandchild = await readPidFile(join(dir, pidFileName("grandchild", run)));
   return child !== undefined && grandchild !== undefined ? { child, grandchild } : undefined;
 }
 
-/** Waits until the fake claude has published its own pid and its grandchild's pid. */
-export async function waitForCapturePids(dir: string): Promise<CapturePids> {
-  return await pollUntil(() => readCapturePids(dir), readBound(READY_BOUND_ENV, DEFAULT_READY_BOUND_MS), () => `the fake claude never published its pid files in ${dir}`);
+/** Waits until the fake child's Nth invocation has published its own pid and its grandchild's pid. */
+export async function waitForChildTreePids(dir: string, run = 1): Promise<ChildTreePids> {
+  return await pollUntil(
+    () => readChildTreePids(dir, run),
+    readBound(READY_BOUND_ENV, DEFAULT_READY_BOUND_MS),
+    () => `the fake child (invocation ${run}) never published its pid files in ${dir}`,
+  );
+}
+
+/** Every pid any invocation of the fake child has published into `dir` (children and grandchildren). */
+export async function readAllPublishedPids(dir: string): Promise<number[]> {
+  const pids: number[] = [];
+  for (const name of await readdir(dir)) {
+    if (!PID_FILE_PATTERN.test(name)) continue;
+    const pid = await readPidFile(join(dir, name));
+    if (pid !== undefined) pids.push(pid);
+  }
+  return pids;
 }
 
 /** Resolves with the process's exit status; fails (naming `label()`) when it has not exited within the readiness bound. */
@@ -124,7 +149,7 @@ export async function waitForPidGone(pid: number, label: string): Promise<void> 
   await pollUntil(
     () => (isAlive(pid) ? undefined : true),
     readBound(GONE_BOUND_ENV, DEFAULT_GONE_BOUND_MS),
-    () => `${label} (pid ${pid}) is still running after the capture finished - the capture child leaked (ps: ${describeProcess(pid)})`,
+    () => `${label} (pid ${pid}) is still running after the call settled - the spawned child tree leaked (ps: ${describeProcess(pid)})`,
   );
 }
 
