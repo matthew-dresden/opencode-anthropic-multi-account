@@ -315,6 +315,12 @@ without calling ChatGPT/OpenAI or Anthropic.
 | Telemetry | None implemented. |
 | Live Claude generation | Disabled by default in Server Mode. |
 
+## Repository controls
+
+- **CODEOWNERS** (`.github/CODEOWNERS`): `@matthew-dresden` owns every path (`*`) and has explicit rules for the guarded paths: `.github/`, `.gitleaks.toml`, `.gitleaks-baseline.json`, `.gitleaksignore`, `githooks/`, `scripts/security/`, `package.json`, and `pnpm-lock.yaml`. These rules guard the security baseline, which may only change by reviewed pull request (see [`scripts/security/README.md`](./scripts/security/README.md), "Flat release tags"). A test (`tests/scripts/repo-controls.test.ts`) fails if an explicit rule names a path that no longer exists.
+- **Pull request template** (`.github/PULL_REQUEST_TEMPLATE.md`): the verdict gate. A PR stays draft until the code, test, doc, security, and changes-manifest judge verdicts all cover the current head. Any new commit voids prior verdicts. A merge needs a registered verdict-marker approval from an authorized actor plus green required checks, never green CI alone. The marker registry is declared by the repository owner, not by this repository.
+- **Required checks on `main`**: `typecheck`, `test`, `build`, `build-node-matrix (20)`, `build-node-matrix (22)`, `build-node-matrix (24)`, `actionlint`, and `analyze`. They come from `.github/workflows/ci.yml`, `actionlint.yml`, and `codeql.yml`.
+
 ## Legal
 
 These tools are for personal and internal development use. Respect provider quotas and
