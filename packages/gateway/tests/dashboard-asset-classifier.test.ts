@@ -22,14 +22,14 @@ function errnoError(code: string): Error {
   return Object.assign(new Error(`${code}: controlled`), { code });
 }
 
-async function fetchAsset(): Promise<{ response: Response; errorLog: ReturnType<typeof vi.spyOn> }> {
+async function fetchAsset(requestName = "app.js"): Promise<{ response: Response; errorLog: ReturnType<typeof vi.spyOn> }> {
   const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const gateway = createGateway({
     dashboardAssetsDir: "/nonexistent-dashboard-root",
     accounts: new MemoryAccountStore(),
     providers: [],
   });
-  const response = await gateway.fetch(new Request("http://127.0.0.1:2021/dashboard/assets/app.js"));
+  const response = await gateway.fetch(new Request(`http://127.0.0.1:2021/dashboard/assets/${requestName}`));
   return { response, errorLog };
 }
 
@@ -82,5 +82,29 @@ describe("dashboard asset read-failure classification (B-W7-139.1)", () => {
     const { response } = await fetchAsset();
     // The root does not exist, so the delegated real readFile yields ENOENT -> 404.
     expect(response.status).toBe(404);
+  });
+
+  // The code points just outside each escaped range edge must stay literal in
+  // the logged path (an over-wide escape would mangle legitimate names) while
+  // the line stays a single line. The read is controlled, so unassigned code
+  // points such as U+2065 (which no filesystem accepts as a name) are usable.
+  it.each([
+    ["U+0020 space, above the C0 set", 0x20],
+    ["U+007E tilde, below DEL", 0x7e],
+    ["U+00A0 no-break space, above C1", 0xa0],
+    ["U+2027 hyphenation point, below U+2028", 0x2027],
+    ["U+202F narrow no-break space, above the bidi overrides", 0x202f],
+    ["U+2065 unassigned, below the bidi isolates", 0x2065],
+    ["U+206A inhibit symmetric swapping, above the bidi isolates", 0x206a],
+  ])("leaves %s literal in the log and keeps the line single", async (_label, codePoint) => {
+    controlled.rejection = { reason: errnoError("EACCES") };
+    const character = String.fromCodePoint(codePoint);
+    const { response, errorLog } = await fetchAsset(`e${encodeURIComponent(character)}.js`);
+    expect(response.status).toBe(500);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    const logged = String(errorLog.mock.calls[0]?.[0]);
+    expect(logged).toContain(`e${character}.js`);
+    expect(logged).not.toContain(`\\u${codePoint.toString(16).padStart(4, "0")}`);
+    expect(logged).not.toMatch(/[\n\r]/);
   });
 });

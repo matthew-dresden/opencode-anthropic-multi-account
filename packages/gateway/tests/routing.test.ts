@@ -83,6 +83,7 @@ describe("gateway routing", () => {
       expect(logged).toContain("[kyoli-gam/gateway] dashboard asset read failed");
       expect(logged).toContain(JSON.stringify(assetPath));
       expect(logged).toContain("EACCES");
+      expect(logged).toContain("check that the file is readable by the gateway process");
     } finally {
       errorLog.mockRestore();
       await rm(dashboardAssetsDir, { recursive: true, force: true });
@@ -125,6 +126,71 @@ describe("gateway routing", () => {
     }
   });
 
+  // Range-edge rows for the escape sets: C0 (0x01-0x1f; 0x00 is rejected
+  // before the read), DEL+C1 (0x7f-0x9f), U+2028, U+2029, the bidi overrides
+  // (U+202A-U+202E) and the bidi isolates (U+2066-U+2069). First, last and an
+  // interior code point of each set must be escaped, every bidi code point
+  // individually. The just-outside-the-edge rows (which include unassigned
+  // code points no filesystem accepts as a file name) live in
+  // dashboard-asset-classifier.test.ts, where the read is controlled.
+  const escapedCodePoints = [
+    0x01, 0x0d, 0x1b, 0x1f,
+    0x7f, 0x80, 0x85, 0x9b, 0x9f,
+    0x2028, 0x2029,
+    0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+    0x2066, 0x2067, 0x2068, 0x2069,
+  ];
+  const hex = (codePoint: number) => `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
+
+  it.each(escapedCodePoints.map((codePoint) => [hex(codePoint), codePoint] as const))(
+    "escapes %s in the logged asset path (B-W7-139.1 range edge)",
+    async (_label, codePoint) => {
+      const character = String.fromCodePoint(codePoint);
+      const dashboardAssetsDir = await createDashboardFixture();
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const gateway = createGateway({ dashboardAssetsDir, accounts: new MemoryAccountStore(), providers: [] });
+
+      try {
+        await createUnreadableFile(join(dashboardAssetsDir, "assets", `e${character}.js`));
+        const response = await gateway.fetch(
+          new Request(`http://127.0.0.1:2021/dashboard/assets/e${encodeURIComponent(character)}.js`),
+        );
+        expect(response.status).toBe(500);
+        expect(errorLog).toHaveBeenCalledTimes(1);
+        const logged = String(errorLog.mock.calls[0]?.[0]);
+        expect(logged).not.toContain(character);
+        // C0 uses the JSON short or \u00XX form; everything else the \uXXXX form.
+        const expected = codePoint < 0x20
+          ? JSON.stringify(character).slice(1, -1)
+          : `\\u${codePoint.toString(16).padStart(4, "0")}`;
+        expect(logged).toContain(`e${expected}.js`);
+      } finally {
+        errorLog.mockRestore();
+        await rm(dashboardAssetsDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["GET", "HEAD"])("serves an existing asset on %s with its headers, and the body only on GET (B-W7-139.1)", async (method) => {
+    const dashboardAssetsDir = await createDashboardFixture();
+    const gateway = createGateway({ dashboardAssetsDir, accounts: new MemoryAccountStore(), providers: [] });
+
+    try {
+      for (const [path, contentType, cacheControl, body] of [
+        ["/dashboard/assets/app.js", "text/javascript", "public, max-age=31536000, immutable", "console.log('dashboard');"],
+        ["/dashboard", "text/html", "no-store", '<!doctype html><title>Kyoli Dashboard</title><div id="root"></div>'],
+      ] as const) {
+        const response = await gateway.fetch(new Request(`http://127.0.0.1:2021${path}`, { method }));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toContain(contentType);
+        expect(response.headers.get("cache-control")).toBe(cacheControl);
+        expect(await response.text()).toBe(method === "GET" ? body : "");
+      }
+    } finally {
+      await rm(dashboardAssetsDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ["a path segment over the filename limit (ENAMETOOLONG)", `${"a".repeat(300)}.js`],
     ["a real subdirectory (EISDIR)", "subdir"],
@@ -133,8 +199,6 @@ describe("gateway routing", () => {
     ["a file that does not exist (ENOENT)", "missing.js"],
   ])("answers %s with a 404 and no error log (B-W7-139.1 client-addressable path shape)", async (_label, requestName) => {
     const dashboardAssetsDir = await createDashboardFixture();
-    await mkdir(join(dashboardAssetsDir, "assets", "subdir"));
-    await symlink("loop", join(dashboardAssetsDir, "assets", "loop"));
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const gateway = createGateway({
       dashboardAssetsDir,
@@ -143,6 +207,8 @@ describe("gateway routing", () => {
     });
 
     try {
+      await mkdir(join(dashboardAssetsDir, "assets", "subdir"));
+      await symlink("loop", join(dashboardAssetsDir, "assets", "loop"));
       const response = await gateway.fetch(new Request(`http://127.0.0.1:2021/dashboard/assets/${requestName}`));
       expect(response.status).toBe(404);
       const body = (await response.json()) as { error: { type: string } };
