@@ -20,8 +20,11 @@ Remediation:
     runtime.
   - Test crypto material: generate at runtime inside the test (see
     tests/module/http-client.test.ts for the generate-at-runtime pattern).
-  - If material already landed in history, history must be rewritten
-    (git filter-repo); see scripts/security/README.md.
+  - If material already landed in history, do not rewrite it yourself:
+    purging history (git filter-repo) is only for real secrets and only as
+    an owner decision. The baseline (.gitleaks-baseline.json) may only be
+    extended with an owner-approved finding class, in a reviewed baseline
+    commit; see scripts/security/README.md.
 MSG
   exit 1
 fi
