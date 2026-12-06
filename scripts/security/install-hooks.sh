@@ -5,11 +5,12 @@
 set -e
 
 # The hooks plane is a development concern. Inside npm install/publish the
-# tree is a packed or cloned copy without a .git directory, and demanding
+# tree is a packed or cloned copy without a .git entry, and demanding
 # gitleaks there makes every consumer bootstrap a scanner it does not
-# need. Install the hooks only in the dev checkout context.
-if [ ! -d .git ]; then
-  echo "install-hooks: no .git directory (the packed/install context); the hooks plane is skipped"
+# need. Install the hooks only in the dev checkout context. In a git worktree
+# .git is a file, not a directory, so test for existence.
+if [ ! -e .git ]; then
+  echo "install-hooks: no .git entry (the packed/install context); the hooks plane is skipped"
   exit 0
 fi
 
@@ -24,3 +25,4 @@ fi
 
 git config core.hooksPath githooks
 echo "Hooks installed (core.hooksPath=githooks); gitleaks $(gitleaks version) detected."
+echo "Scope: core.hooksPath was written to $(git rev-parse --git-common-dir)/config, which is shared across all worktrees of this repository."

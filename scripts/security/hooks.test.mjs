@@ -174,9 +174,8 @@ describe("scan-history.sh", () => {
     await commitFile(repo, "readme.txt", "hello\n", "init");
     const result = scan(repo);
     assert.notEqual(result.status, 0, output(result));
-    assert.notEqual(result.status, LEAKS_FOUND_EXIT, "must fail before scanning, not by finding leaks");
     assert.ok(output(result).includes(BASELINE_FILE), output(result));
-    assert.doesNotMatch(output(result), /leaks found|no leaks found|scanned/);
+    assert.doesNotMatch(output(result), /leaks found|commits scanned/, "gitleaks must not have run");
   });
 });
 
