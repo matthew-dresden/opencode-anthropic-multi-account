@@ -53,7 +53,15 @@ Then review `git diff .gitleaks-baseline.json`: every added entry must belong to
 
 ### Flat release tags
 
-The driver cuts flat release commits (tags `v1.0.x`; `dist/index.js` in an orphan commit). Those commits carry the two approved classes again, as findings in new commits. Their findings must be added to the baseline by a reviewed baseline-extension commit **before** the next scan passes: until then the pre-push hook and the CI scan fail on the new tag commit.
+The driver cuts flat release commits (tags `v1.0.x`; `dist/index.js` in an orphan commit). Those commits carry the two approved classes again, as findings in new commits, and baseline entries are pinned to the commit hash, author, and date. In order:
+
+1. Create the flat commit and tag locally, and never amend or rewrite them afterwards: rewriting changes the hash, author, or date and invalidates their baseline entries.
+2. Regenerate the baseline per "Regenerate and review".
+3. Review that every added entry belongs to an owner-approved class.
+4. Land the baseline commit by PR.
+5. Push the tag.
+
+Step 4 precedes step 5 because `security.yml` triggers on branch pushes and pull requests, not tag pushes. At tag-push time the pre-push hook is the only check. CI then fails on the next branch or PR run after the tag commit exists, until the baseline-extension commit has landed.
 
 ## Tests
 
