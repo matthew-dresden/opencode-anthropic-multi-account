@@ -1,6 +1,8 @@
-import { describe, expect, test, afterEach } from "vitest";
-import * as mod from "../dist/index.js";
-import { setupTestEnv } from "./helpers";
+import { describe, expect, test, vi } from "vitest";
+import * as sourceModule from "../src/index";
+import { INTEGRATION_ID, METHOD_ID } from "../src/v241/integration-registration";
+import type { IntegrationEditor, OAuthMethodRegistration } from "../src/v241/types";
+import { createV241Ctx, setupTestEnv } from "./helpers";
 
 /**
  * opencode v2.4.5 plugin module schema (byte-verified from the shipping binary,
@@ -13,87 +15,130 @@ import { setupTestEnv } from "./helpers";
  *   "Plugin must export a default definition with an id and an effect or setup
  *    function. (cause: SchemaError(Missing key at [\"default\"]))"
  *
- * The v1.0.4/v1.0.5 distributions dropped the default definition that the
- * production-proven v1.0.1 flat dist exported
+ * The 1.0.4/1.0.5 distributions dropped the default definition that the previously
+ * shipped distribution exported
  * (`export { ClaudeMultiAuthPlugin, v241Definition as default }`), which is the
- * exact load failure observed in opencode.log under v2.4.5. These tests pin the
- * contract against the BUILT dist (the artifact opencode actually imports via
- * package main `./dist/index.js`).
+ * exact load failure observed in opencode.log under v2.4.5.
  *
  * The promise adapter ignores v1-style hooks objects returned from `setup` (only
  * a returned function is treated as cleanup), so the definition's setup must wire
  * the plugin through the ctx domains (integration methods, session hooks).
+ *
+ * Two planes are pinned:
+ *  - the SOURCE module (always present, typechecked): the loader-contract
+ *    assertions;
+ *  - ONE assertion block against the BUILT bundle (the artifact opencode actually
+ *    imports via package main `./dist/index.js`), because the original break was
+ *    in the shipped bundle. The bundle is resolved at runtime so `tsc` does not
+ *    need it; a missing bundle fails loudly (see loadBundle).
  */
 
-describe("opencode 2.4.5 plugin default-export schema contract", () => {
-  afterEach(async () => {});
+interface PluginDefinition {
+  id: string;
+  setup: (ctx: unknown) => Promise<unknown>;
+}
 
-  test("the built dist exports a default definition carrying a string id", () => {
-    expect(mod.default, "dist/index.js must export a default definition").toBeDefined();
-    expect(mod.default).not.toBeNull();
-    expect(typeof mod.default).toBe("object");
-    expect(typeof (mod.default as { id: unknown }).id).toBe("string");
-    expect((mod.default as { id: string }).id.length).toBeGreaterThan(0);
+const BUNDLE_URL = new URL("../dist/index.js", import.meta.url).href;
+
+async function loadBundle(url: string): Promise<Record<string, unknown>> {
+  try {
+    return (await import(/* @vite-ignore */ url)) as Record<string, unknown>;
+  } catch (cause) {
+    throw new Error(
+      `The built bundle could not be loaded from ${url}. `
+        + "Run the package build first (`pnpm --filter opencode-anthropic-multi-account build`, "
+        + "or `pnpm turbo run test --filter=opencode-anthropic-multi-account`, which builds before testing).",
+      { cause },
+    );
+  }
+}
+
+describe("opencode 2.4.5 plugin default-export schema contract (source module)", () => {
+  test("the module exports a default definition carrying a string id", () => {
+    const definition = sourceModule.default as unknown as { id: unknown } | undefined;
+    expect(definition, "src/index.ts must export a default definition").toBeDefined();
+    expect(definition).not.toBeNull();
+    expect(typeof definition).toBe("object");
+    expect(typeof definition?.id).toBe("string");
+    expect((definition?.id as string).length).toBeGreaterThan(0);
   });
 
   test("the default definition carries a setup or effect function", () => {
-    const definition = mod.default as { id?: unknown; setup?: unknown; effect?: unknown };
+    const definition = sourceModule.default as unknown as { setup?: unknown; effect?: unknown };
     expect(
       typeof definition.setup === "function" || typeof definition.effect === "function",
       "default definition must have a setup or effect function (opencode 2.4.5 schema)",
     ).toBe(true);
   });
 
-  test("the default definition keeps the production-proven v1.0.1 plugin id", () => {
-    const definition = mod.default as { id?: unknown };
+  test("the default definition keeps the previously shipped plugin id", () => {
+    const definition = sourceModule.default as unknown as { id?: unknown };
     expect(definition.id).toBe("anthropic-multi-account");
   });
 
-  test("the v1.0.5 runtime entry point stays exported (named ClaudeMultiAuthPlugin)", () => {
-    expect(typeof mod.ClaudeMultiAuthPlugin).toBe("function");
+  test("the pre-2.4 runtime entry point stays exported (named ClaudeMultiAuthPlugin)", () => {
+    expect(typeof sourceModule.ClaudeMultiAuthPlugin).toBe("function");
   });
 });
 
-describe("default definition setup wires the plugin through ctx domains", () => {
+describe("default definition setup wires the plugin through ctx domains (source module)", () => {
   test("setup registers the OAuth integration method and the request seam hooks", async () => {
     const env = await setupTestEnv();
     try {
-      const definition = mod.default as {
-        id: string;
-        setup: (ctx: unknown) => Promise<unknown>;
-      };
-      expect(typeof definition.setup).toBe("function");
+      const definition = sourceModule.default as unknown as PluginDefinition;
+      const { ctx, integrationTransformCbs, sessionHookCalls } = createV241Ctx();
 
-      const transformed: Array<(editor: unknown) => void> = [];
-      const hooks: Array<{ name: string; options?: { providerID?: string } }> = [];
+      await definition.setup(ctx);
 
-      const stubCtx = {
-        integration: {
-          transform: async (callback: (editor: unknown) => void) => {
-            transformed.push(callback);
-          },
-        },
-        session: {
-          hook: async (name: string, _callback: unknown, options?: { providerID?: string }) => {
-            hooks.push({ name, options });
-          },
-        },
-      };
-
-      await definition.setup(stubCtx);
-
-      // OAuth connect method registered on the "anthropic" integration.
-      expect(transformed.length).toBe(1);
-      expect(typeof transformed[0]).toBe("function");
-
-      // Request seam: model.request + http.response hooks on the plugin's provider.
-      const hookNames = hooks.map((entry) => entry.name).sort();
+      expect(integrationTransformCbs).toHaveLength(1);
+      const hookNames = sessionHookCalls.map((entry) => entry.name).sort();
       expect(hookNames).toEqual(["http.response", "model.request"]);
-      for (const entry of hooks) {
-        expect(entry.options?.providerID).toBe("anthropic");
+      for (const entry of sessionHookCalls) {
+        expect(entry.options?.providerID).toBe(INTEGRATION_ID);
       }
     } finally {
       await env.cleanup();
     }
+  });
+});
+
+describe("built bundle (dist/index.js) carries the loader contract", () => {
+  test("default definition has a string id plus a setup function, and setup registers the OAuth method through the transform callback", async () => {
+    const bundle = await loadBundle(BUNDLE_URL);
+    const definition = bundle.default as PluginDefinition | undefined;
+    expect(definition, "dist/index.js must export a default definition").toBeDefined();
+    expect(typeof definition?.id).toBe("string");
+    expect(definition?.id).toBe("anthropic-multi-account");
+    expect(typeof definition?.setup).toBe("function");
+    expect(typeof bundle.ClaudeMultiAuthPlugin).toBe("function");
+
+    const env = await setupTestEnv();
+    try {
+      const { ctx, integrationTransformCbs, sessionHookCalls } = createV241Ctx();
+      await definition!.setup(ctx);
+
+      expect(integrationTransformCbs).toHaveLength(1);
+      expect(sessionHookCalls.map((entry) => entry.name).sort()).toEqual(["http.response", "model.request"]);
+
+      // Invoke the registered callback: the registration only exists once the host runs it.
+      const editor = {
+        method: { update: vi.fn(), remove: vi.fn(), list: vi.fn(() => []) },
+      } satisfies IntegrationEditor;
+      integrationTransformCbs[0]!(editor);
+
+      expect(editor.method.update).toHaveBeenCalledTimes(1);
+      const registration = editor.method.update.mock.calls[0]![0] as OAuthMethodRegistration;
+      expect(registration.integrationID).toBe(INTEGRATION_ID);
+      expect(registration.method.id).toBe(METHOD_ID);
+      expect(registration.integrationID).toBe("anthropic");
+      expect(registration.method.id).toBe("claude-multi-auth");
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test("a missing bundle fails with an actionable build instruction instead of skipping", async () => {
+    const missing = new URL("../dist/does-not-exist.js", import.meta.url).href;
+    await expect(loadBundle(missing)).rejects.toThrow(/Run the package build first/);
   });
 });

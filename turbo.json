@@ -68,6 +68,9 @@
     },
     "test": {
       "dependsOn": ["^build"]
+    },
+    "opencode-anthropic-multi-account#test": {
+      "dependsOn": ["^build", "build"]
     }
   }
 }
