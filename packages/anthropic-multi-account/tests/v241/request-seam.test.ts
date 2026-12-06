@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createMockClient, createV241Ctx, readStorageFile, setupTestEnv, waitForStorage } from "../helpers";
+import { CorruptStorageError } from "opencode-multi-account-core";
 import { AccountStore } from "../../src/accounts/store";
 import {
   FALLBACK,
@@ -494,7 +495,13 @@ describe("request seam failure paths surface (never swallowed)", () => {
       await fs.writeFile(join(env.dir, ACCOUNTS_FILENAME), "{ this is not json", "utf-8");
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const accessors = createPoolAccessors({ client: createMockClient() });
-      await expect(call(accessors as never)).rejects.toBeInstanceOf(Error);
+      await expect(call(accessors as never)).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof CorruptStorageError
+          && error.reason === "parse"
+          && error.path === join(env.dir, ACCOUNTS_FILENAME),
+        "a CorruptStorageError (reason parse) for the pool store path",
+      );
     } finally {
       await env.cleanup();
     }
@@ -507,7 +514,10 @@ describe("request seam failure paths surface (never swallowed)", () => {
       await fs.writeFile(storePath, "{ this is not json", "utf-8");
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const accessors = createPoolAccessors({ client: createMockClient() });
-      await expect(accessors.getActiveAccessToken()).rejects.toBeInstanceOf(Error);
+      await expect(accessors.getActiveAccessToken()).rejects.toSatisfy(
+        (error: unknown) => error instanceof CorruptStorageError && error.reason === "parse" && error.path === storePath,
+        "a CorruptStorageError (reason parse) for the pool store path",
+      );
 
       await fs.rm(storePath);
       const store = new AccountStore();
