@@ -419,13 +419,34 @@ function convertResponsesInput(input: unknown):
       continue;
     }
     if (type === "function_call") {
+      const callId = readString(record.call_id) ?? readString(record.id);
+      const name = readString(record.name) ?? "tool";
+      const toolInput = parseToolArguments(record.arguments);
+      if (!toolInput.ok) {
+        // Fail typed (B-W7-139.6): arguments that are not a JSON object are
+        // rejected with a typed invalid_request naming the call and the tool,
+        // never replaced by {} (which would run the tool with no arguments).
+        // The raw arguments are never echoed.
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              error: {
+                type: "invalid_request",
+                message: `Claude bridge function_call arguments are not a valid JSON object (call_id ${callId ?? "<none>"}, tool ${name}). Send the arguments as a JSON object string, e.g. "{}" for a call without arguments.`,
+              },
+            },
+            { status: 400 },
+          ),
+        };
+      }
       messages.push({
         role: "assistant",
         content: [{
           type: "tool_use",
-          id: readString(record.call_id) ?? readString(record.id) ?? `call_${randomUUID()}`,
-          name: readString(record.name) ?? "tool",
-          input: parseToolArguments(record.arguments),
+          id: callId ?? `call_${randomUUID()}`,
+          name,
+          input: toolInput.input,
         }],
       });
       continue;
@@ -1116,13 +1137,20 @@ function stringifyToolOutput(value: unknown): string {
   return JSON.stringify(value ?? "");
 }
 
-function parseToolArguments(value: unknown): Record<string, unknown> {
-  if (typeof value !== "string") return readRecord(value) ?? {};
-  try {
-    return readRecord(JSON.parse(value)) ?? {};
-  } catch {
-    return {};
+function parseToolArguments(value: unknown):
+  | { ok: true; input: Record<string, unknown> }
+  | { ok: false } {
+  // A no-argument call legitimately carries absent or empty arguments (the
+  // bridge itself emits "{}" for an empty argument stream).
+  if (value === undefined || (typeof value === "string" && value.trim().length === 0)) {
+    return { ok: true, input: {} };
   }
+  if (typeof value !== "string") {
+    const record = readRecord(value);
+    return record ? { ok: true, input: record } : { ok: false };
+  }
+  const record = readRecordFromJson(value);
+  return record ? { ok: true, input: record } : { ok: false };
 }
 
 function readRecord(value: unknown): Record<string, unknown> | undefined {

@@ -1741,6 +1741,61 @@ describe("gateway routing", () => {
     expect(text).not.toContain("response.failed");
   });
 
+  it("rejects bridged tool-call arguments that are not a JSON object and never sends a substituted empty input upstream (B-W7-139.6)", async () => {
+    let providerCalled = false;
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () => {
+        providerCalled = true;
+        return Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [{ type: "text", text: "ran" }] });
+      })],
+    });
+    const badArguments = ["{not json", "[1,2]", '"str"', "42", "null", 7, null];
+
+    for (const args of badArguments) {
+      const response = await gateway.fetch(codexBridgeRequest({
+        input: [
+          { role: "user", content: [{ type: "input_text", text: "go" }] },
+          { type: "function_call", call_id: "call_bad_1", name: "shell_command", arguments: args },
+        ],
+        stream: false,
+      }));
+
+      expect(response.status, `expected 400 for arguments ${JSON.stringify(args)}`).toBe(400);
+      const payload = (await response.json()) as { error: { type: string; message: string } };
+      expect(payload.error.type).toBe("invalid_request");
+      expect(payload.error.message).toContain("call_bad_1");
+      expect(payload.error.message).toContain("shell_command");
+      expect(payload.error.message).not.toContain("not json");
+    }
+    expect(providerCalled).toBe(false);
+  });
+
+  it("still bridges valid, empty, and absent tool-call arguments upstream (the B-W7-139.6 guard)", async () => {
+    const seenInputs: unknown[] = [];
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async (context) => {
+        const messages = (context.body as { messages: Array<{ content: Array<Record<string, unknown>> }> }).messages;
+        seenInputs.push(messages.flatMap((message) => message.content).find((block) => block.type === "tool_use")?.input);
+        return Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [{ type: "text", text: "ran" }] });
+      })],
+    });
+
+    for (const args of ['{"cmd":"ls"}', "{}", "", undefined]) {
+      const response = await gateway.fetch(codexBridgeRequest({
+        input: [
+          { role: "user", content: [{ type: "input_text", text: "go" }] },
+          { type: "function_call", call_id: "call_ok_1", name: "shell_command", arguments: args },
+        ],
+        stream: false,
+      }));
+      expect(response.status).toBe(200);
+    }
+
+    expect(seenInputs).toEqual([{ cmd: "ls" }, {}, {}, {}]);
+  });
+
   it("routes native Codex WebSocket upgrades to the Codex adapter", async () => {
     let seenContext: GatewayWebSocketContext | undefined;
     const codex = fakeProvider({
