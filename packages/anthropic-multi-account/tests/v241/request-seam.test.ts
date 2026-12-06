@@ -289,6 +289,12 @@ describe("model.request - provider and base URL gating (the Bearer token never l
     ["a foreign base URL", { baseURL: "https://evil.example/v1" }],
     ["a look-alike host that merely contains the anthropic host", { baseURL: `${ALLOWED_BASE_API_URL}.evil.example/v1` }],
     ["a malformed base URL", { baseURL: "not a url" }],
+    ["the same host over http (scheme downgrade)", { baseURL: `${ALLOWED_BASE_API_URL.replace("https:", "http:")}/v1` }],
+    ["the same host on an alternate port", { baseURL: `${ALLOWED_BASE_API_URL}:8443/v1` }],
+    ["userinfo that makes the anthropic host a credential and another host the target", { baseURL: `${ALLOWED_BASE_API_URL}@evil.example/v1` }],
+    ["the anthropic host with a trailing dot", { baseURL: `${ALLOWED_BASE_API_URL}./v1` }],
+    ["a punycode homograph of the anthropic host (Cyrillic a)", { baseURL: ALLOWED_BASE_API_URL.replace("https://a", "https://\u0430") + "/v1" }],
+    ["an alternate scheme with the same host", { baseURL: ALLOWED_BASE_API_URL.replace("https:", "wss:") }],
   ] as Array<[string, Partial<ModelRequestEvent>]>)("does not touch headers or fetch a token for %s", async (_label, overrides) => {
     const { handler, getActiveAccessToken } = await makeHandler();
     const event = makeEvent(overrides);
@@ -302,7 +308,9 @@ describe("model.request - provider and base URL gating (the Bearer token never l
 
   test.each([
     ["no base URL", undefined],
-    ["the anthropic host base URL", `${ALLOWED_BASE_API_URL}/v1`],
+    ["the anthropic origin base URL with a path", `${ALLOWED_BASE_API_URL}/v1`],
+    ["the anthropic origin base URL without a path", ALLOWED_BASE_API_URL],
+    ["the anthropic origin with the explicit default https port", `${ALLOWED_BASE_API_URL}:443/v1`],
   ])("injects the Bearer token for %s", async (_label, baseURL) => {
     const { handler } = await makeHandler();
     const event = makeEvent({ baseURL });
@@ -340,15 +348,36 @@ describe("model.request - provider and base URL gating (the Bearer token never l
     }
   });
 
-  test("an unparsable detected baseApiUrl fails typed instead of allowing every host", async () => {
+  test.each([
+    ["an unparsable", "not a url", /not a valid URL/],
+    ["a non-https (http)", "http://api.fixture-anthropic.example", /must use https/],
+    ["a non-https (ws)", "ws://api.fixture-anthropic.example", /must use https/],
+  ])("%s detected baseApiUrl fails typed instead of trusting any origin", async (_label, configured, detail) => {
     const { createModelRequestHandler } = await import("../../src/v241/request-seam");
+    const { HostContractError } = await import("../../src/v241/errors");
+    const getActiveAccessToken = vi.fn(async () => "fixture-access-token");
     const handler = createModelRequestHandler({
-      getActiveAccessToken: async () => "fixture-access-token",
-      resolveBaseApiUrl: async () => "not a url",
+      getActiveAccessToken,
+      resolveBaseApiUrl: async () => configured,
     });
-    await expect(handler(makeEvent({ baseURL: "https://x.example" }))).rejects.toMatchObject({
-      name: "HostContractError",
-    });
+    const event = makeEvent({ baseURL: "https://x.example" });
+    const before = { ...event.headers };
+
+    const failure = await handler(event).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(HostContractError);
+    const typed = failure as InstanceType<typeof HostContractError>;
+    expect(typed.component).toBe("v241 request seam");
+    expect(typed.input).toMatch(detail);
+    expect(typed.remediation).toMatch(/baseApiUrl/);
+    // The error text carries no credential material and never echoes the configured URL.
+    expect(typed.message).not.toContain("fixture-access-token");
+    expect(typed.message).not.toContain(configured);
+    expect(getActiveAccessToken).not.toHaveBeenCalled();
+    expect(event.headers).toEqual(before);
   });
 });
 
