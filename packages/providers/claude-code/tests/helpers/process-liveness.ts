@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -25,12 +26,34 @@ export interface CapturePids {
   grandchild: number;
 }
 
+// A zombie (state Z) has already exited and only awaits its reaper (init, for
+// an orphan - which can lag on a loaded host); it is not a running process.
+function isZombie(pid: number): boolean {
+  const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+  return state.startsWith("Z");
+}
+
+function describeProcess(pid: number): string {
+  try {
+    return execFileSync("ps", ["-o", "pid=,ppid=,pgid=,stat=,command=", "-p", String(pid)], { encoding: "utf8" }).trim().slice(0, 160);
+  } catch (error) {
+    return `ps failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/** True while the pid is a running (non-zombie) process. */
 export function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
+  }
+  try {
+    return !isZombie(pid);
+  } catch (error) {
+    // ps exits 1 when the pid vanished between the two probes: gone.
+    if (error instanceof Error && "status" in error && error.status === 1) return false;
     throw error;
   }
 }
@@ -76,7 +99,7 @@ export async function waitForPidGone(pid: number, label: string): Promise<void> 
   await pollUntil(
     () => (isAlive(pid) ? undefined : true),
     readBound(GONE_BOUND_ENV, DEFAULT_GONE_BOUND_MS),
-    () => `${label} (pid ${pid}) is still running after the capture finished - the capture child leaked`,
+    () => `${label} (pid ${pid}) is still running after the capture finished - the capture child leaked (ps: ${describeProcess(pid)})`,
   );
 }
 

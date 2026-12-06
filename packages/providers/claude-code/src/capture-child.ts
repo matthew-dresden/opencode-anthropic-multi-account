@@ -1,0 +1,345 @@
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+
+/**
+ * Shared spawn + teardown for the throwaway `claude --print -p hi` capture
+ * children (fingerprint capture and template drift check).
+ *
+ * Contract: the returned promise settles only after the spawned child has
+ * exited, and the child's whole process group (POSIX) / process tree
+ * (Windows) is terminated on every path - clean exit, non-zero exit, timeout,
+ * spawn error, and parent exit (`exit`, SIGINT, SIGTERM, SIGHUP). A caller's
+ * `await` therefore means the capture child is gone.
+ */
+
+const COMPONENT = "provider-claude-code capture child";
+
+export const CAPTURE_KILL_GRACE_ENV = "KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS";
+
+// Used only when CAPTURE_KILL_GRACE_ENV is unset; a set-but-malformed value
+// fails typed instead of falling back to this.
+const DEFAULT_CAPTURE_KILL_GRACE_MS = 2_000;
+
+// setTimeout fires immediately (with a warning) above this bound.
+const MAX_TIMER_MS = 2_147_483_647;
+
+const STDERR_TAIL_CHARS = 4000;
+const STDERR_EXCERPT_CHARS = 400;
+
+const PARENT_EXIT_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+type ParentExitSignal = (typeof PARENT_EXIT_SIGNALS)[number];
+
+export class CaptureChildError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "CaptureChildError";
+  }
+}
+
+export interface CaptureChildOptions {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  timeoutMs: number;
+  windowsHide?: boolean;
+  windowsVerbatimArguments?: boolean;
+}
+
+export interface CaptureChildResult {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stderr: string;
+  timedOut: boolean;
+}
+
+/**
+ * The shared tail of every typed capture failure that follows an abnormal
+ * child exit: the exit code or signal, plus a stderr excerpt when there is one.
+ */
+export function describeCaptureChildExit(outcome: CaptureChildResult): string {
+  const excerpt = outcome.stderr.trim().replace(/\s+/g, " ").slice(-STDERR_EXCERPT_CHARS);
+  return `the spawned claude exited ${outcome.signal ? `on signal ${outcome.signal}` : `with exit code ${outcome.code}`}`
+    + (excerpt ? `; stderr: ${excerpt}` : "; the spawned claude produced no stderr");
+}
+
+/**
+ * Grace between SIGTERM and SIGKILL of the capture child's process group.
+ * Unset uses the default; a set value that is not a non-negative integer
+ * number of milliseconds fails typed.
+ */
+export function readCaptureKillGraceMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env[CAPTURE_KILL_GRACE_ENV];
+  if (raw === undefined) return DEFAULT_CAPTURE_KILL_GRACE_MS;
+  const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(parsed) || parsed > MAX_TIMER_MS) {
+    throw new CaptureChildError(
+      `${COMPONENT}: ${CAPTURE_KILL_GRACE_ENV}="${raw}" is not a non-negative integer number of milliseconds (at most ${MAX_TIMER_MS}) - set it to a value like 2000, or unset it to use the default ${DEFAULT_CAPTURE_KILL_GRACE_MS}`,
+    );
+  }
+  return parsed;
+}
+
+function isMissingProcessError(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ESRCH";
+}
+
+function isPermissionError(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "EPERM";
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// True while the group still has a member that is not a zombie. A zombie has
+// already exited and only awaits its reaper.
+function groupHasLiveMembers(pgid: number): boolean {
+  let table: string;
+  try {
+    table = execFileSync("ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
+  } catch (cause) {
+    throw new CaptureChildError(
+      `${COMPONENT}: could not list processes to inspect the group of pid ${pgid}: ${describeError(cause)} - the capture child may still be running; terminate it manually`,
+      { cause },
+    );
+  }
+  return table.split("\n").some((line) => {
+    const [group, state] = line.trim().split(/\s+/);
+    return Number(group) === pgid && state !== undefined && !state.startsWith("Z");
+  });
+}
+
+// Signals the capture child's process group. The child is spawned detached
+// (its own group, pgid === pid), so `-pid` reaches the child and every
+// descendant. An already-gone group (ESRCH) is the goal state, not a failure.
+//
+// macOS (and some BSDs) answer EPERM instead of ESRCH for a group that holds
+// only zombies, and transiently while a member is mid fork/exec - the capture
+// child spawning its own helpers hits exactly that window. The group belongs
+// to this user's own child, so EPERM is never a real permission problem here:
+// it is retried (each retry first inspects the group) until the group has no
+// live member or `boundMs` elapses, in which case it fails typed.
+function signalGroup(pid: number, signal: NodeJS.Signals, boundMs: number): void {
+  if (process.platform === "win32") {
+    killWindowsTree(pid);
+    return;
+  }
+  const deadline = Date.now() + boundMs;
+  for (;;) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch (cause) {
+      if (isMissingProcessError(cause)) return;
+      if (!isPermissionError(cause)) {
+        throw new CaptureChildError(
+          `${COMPONENT}: could not send ${signal} to the process group of pid ${pid}: ${describeError(cause)} - the capture child may still be running; terminate it manually`,
+          { cause },
+        );
+      }
+      if (!groupHasLiveMembers(pid)) return;
+      if (Date.now() >= deadline) {
+        throw new CaptureChildError(
+          `${COMPONENT}: ${signal} to the process group of pid ${pid} kept failing with EPERM for ${boundMs}ms (bound: ${CAPTURE_KILL_GRACE_ENV}) while the group still has live members - the capture child may still be running; terminate it manually`,
+          { cause },
+        );
+      }
+    }
+  }
+}
+
+// Windows has no process groups or graceful console termination: the whole
+// tree is force-killed. taskkill exits 128 when the pid is already gone.
+function killWindowsTree(pid: number): void {
+  const result = spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (result.error) {
+    throw new CaptureChildError(
+      `${COMPONENT}: taskkill could not be run for pid ${pid}: ${result.error.message} - the capture child may still be running; terminate it manually`,
+      { cause: result.error },
+    );
+  }
+  if (result.status !== 0 && result.status !== 128) {
+    throw new CaptureChildError(
+      `${COMPONENT}: taskkill /T /F for pid ${pid} exited with status ${String(result.status)}: ${result.stderr.trim()} - the capture child may still be running; terminate it manually`,
+    );
+  }
+}
+
+// pid (== pgid) -> the kill bound read for that capture.
+const liveCaptureGroups = new Map<number, number>();
+let parentExitHandlersInstalled = false;
+
+function killLiveGroupsSync(): void {
+  const failures: Error[] = [];
+  for (const [pid, graceMs] of liveCaptureGroups) {
+    try {
+      signalGroup(pid, "SIGKILL", graceMs);
+    } catch (cause) {
+      failures.push(cause instanceof Error ? cause : new Error(String(cause)));
+    }
+  }
+  liveCaptureGroups.clear();
+  if (failures.length > 0) {
+    throw new CaptureChildError(
+      `${COMPONENT}: parent-exit cleanup failed for ${failures.length} capture group(s): ${failures.map((failure) => failure.message).join("; ")}`,
+    );
+  }
+}
+
+function onParentExit(): void {
+  killLiveGroupsSync();
+}
+
+const signalHandlers = new Map<ParentExitSignal, () => void>();
+
+function createSignalHandler(signal: ParentExitSignal): () => void {
+  return () => {
+    try {
+      killLiveGroupsSync();
+    } finally {
+      // A signal listener replaces the default terminate-on-signal action.
+      // Drop ours; when nobody else handles the signal, re-raise it so the
+      // process still terminates as it would have without this module.
+      uninstallParentExitHandlers();
+      if (process.listenerCount(signal) === 0) {
+        process.kill(process.pid, signal);
+      }
+    }
+  };
+}
+
+function installParentExitHandlers(): void {
+  if (parentExitHandlersInstalled) return;
+  parentExitHandlersInstalled = true;
+  process.on("exit", onParentExit);
+  for (const signal of PARENT_EXIT_SIGNALS) {
+    const handler = createSignalHandler(signal);
+    signalHandlers.set(signal, handler);
+    process.on(signal, handler);
+  }
+}
+
+function uninstallParentExitHandlers(): void {
+  if (!parentExitHandlersInstalled) return;
+  parentExitHandlersInstalled = false;
+  process.off("exit", onParentExit);
+  for (const [signal, handler] of signalHandlers) {
+    process.off(signal, handler);
+  }
+  signalHandlers.clear();
+}
+
+function registerLiveGroup(pid: number, graceMs: number): void {
+  liveCaptureGroups.set(pid, graceMs);
+  installParentExitHandlers();
+}
+
+function unregisterLiveGroup(pid: number): void {
+  liveCaptureGroups.delete(pid);
+  if (liveCaptureGroups.size === 0) uninstallParentExitHandlers();
+}
+
+/**
+ * Spawns the capture child in its own process group and resolves with its
+ * exit outcome after it has exited and its group has been terminated.
+ * Rejects (typed) on a spawn failure, a malformed grace env value, or a
+ * termination failure. A timeout resolves with `timedOut: true`; the caller
+ * owns the message for it.
+ */
+export async function runCaptureChild(options: CaptureChildOptions): Promise<CaptureChildResult> {
+  // Read before spawning so a malformed value fails with no child to reap.
+  const graceMs = readCaptureKillGraceMs();
+
+  return await new Promise<CaptureChildResult>((resolve, reject) => {
+    const child = spawn(options.command, options.args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "ignore", "pipe"],
+      // POSIX: own process group so the whole subtree can be signalled.
+      // Windows: detaching opens a separate console and is not needed - the
+      // tree is killed with taskkill /T.
+      detached: process.platform !== "win32",
+      windowsHide: options.windowsHide,
+      windowsVerbatimArguments: options.windowsVerbatimArguments,
+    });
+
+    const pid = child.pid;
+    let stderrText = "";
+    let timedOut = false;
+    let settled = false;
+    let terminationFailure: Error | undefined;
+    let spawnFailure: Error | undefined;
+    let graceTimer: NodeJS.Timeout | undefined;
+
+    let timeoutTimer: NodeJS.Timeout | undefined;
+
+    const finish = (settle: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      clearTimeout(graceTimer);
+      if (pid !== undefined) unregisterLiveGroup(pid);
+      settle();
+    };
+
+    const guardedSignalGroup = (signal: NodeJS.Signals): void => {
+      if (pid === undefined) return;
+      try {
+        signalGroup(pid, signal, graceMs);
+      } catch (cause) {
+        terminationFailure = cause instanceof Error ? cause : new Error(String(cause));
+        // Termination itself failed, so no close event can be guaranteed:
+        // surface the failure now rather than hanging the caller.
+        finish(() => reject(terminationFailure));
+      }
+    };
+
+    // SIGTERM the group, then SIGKILL whatever remains once the bounded grace
+    // elapses (or earlier, when the child exits and leaves stragglers).
+    const terminate = (): void => {
+      if (graceTimer !== undefined || settled) return;
+      guardedSignalGroup("SIGTERM");
+      graceTimer = setTimeout(() => guardedSignalGroup("SIGKILL"), graceMs);
+    };
+
+    if (pid === undefined) {
+      // Spawn failed (ENOENT, EACCES, ...): there is no child and no group.
+      child.once("error", (error) => finish(() => reject(error)));
+      return;
+    }
+
+    registerLiveGroup(pid, graceMs);
+    timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      terminate();
+    }, options.timeoutMs);
+
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderrText = `${stderrText}${chunk.toString("utf8")}`;
+      if (stderrText.length > STDERR_TAIL_CHARS) stderrText = stderrText.slice(-STDERR_TAIL_CHARS);
+    });
+
+    child.once("error", (error) => {
+      spawnFailure = error;
+      guardedSignalGroup("SIGKILL");
+    });
+
+    // The leader is gone; descendants (which may hold stderr open and delay
+    // the close event) are killed so the close event can follow.
+    child.once("exit", () => guardedSignalGroup("SIGKILL"));
+
+    child.once("close", (code, signal) => {
+      finish(() => {
+        if (spawnFailure) {
+          reject(spawnFailure);
+          return;
+        }
+        resolve({ code, signal, stderr: stderrText, timedOut });
+      });
+    });
+  });
+}
