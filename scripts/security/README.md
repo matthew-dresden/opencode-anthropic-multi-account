@@ -2,7 +2,75 @@
 
 Enforces the house rule: no secret-shaped material (real, test, or synthetic) in code or git history, ever. Real credentials are fetched from AWS SSM at runtime; test crypto material is generated at runtime.
 
-- Install: `scripts/security/install-hooks.sh` (requires gitleaks on PATH).
-- `githooks/pre-commit` scans staged changes; `githooks/pre-push` scans full history.
-- CI (`.github/workflows/security.yml`) runs `gitleaks detect` on every push and PR (gitleaks pinned to v8.30.1).
-- A finding blocks the operation: remove the material (or purge history with `git filter-repo`) and use runtime generation instead.
+## Layers
+
+1. **Local hooks** (`githooks/`)
+   - `pre-commit` scans staged changes.
+   - `pre-push` runs `scripts/security/scan-history.sh`: the full history of every ref, against the reviewed baseline.
+2. **CI** (`.github/workflows/security.yml`, job `gitleaks secret scan (new findings)`; gitleaks pinned to v8.30.1). The job runs on every push and pull request. Marking it a required status check in branch protection is an owner setting that is not configured yet, so a red result on it does not by itself block a merge.
+   - the range scan (new findings only, unbaselined), and
+   - the same `scripts/security/scan-history.sh` as the hook (full history, all refs, baseline), so a missing local hook cannot skip the gate, and
+   - these hook tests.
+3. **GitHub side**: secret scanning and push protection are enabled on the repository.
+
+`scan-history.sh` is the single shared command. It needs gitleaks on PATH and `.gitleaks-baseline.json` at the repo root; it fails fast (no scan) if either is missing. It runs `gitleaks detect --redact --verbose --baseline-path .gitleaks-baseline.json` over the whole history.
+
+## Install the hooks
+
+From a clone or from a git worktree, run from the checkout root:
+
+```sh
+scripts/security/install-hooks.sh
+```
+
+It sets `core.hooksPath=githooks` in the repository's shared git config (`<git-common-dir>/config`). That config is **shared by every worktree** of the repository, so installing once covers them all. Outside a git checkout (a packed or installed copy without `.git`) the script skips and exits 0.
+
+## The baseline policy
+
+`.gitleaks-baseline.json` holds the reviewed findings that the scan tolerates. It exists only because history and release tags are immutable and consumed by pinned provenance, and they contain two owner-approved false-positive classes (approval recorded 2026-12-03, Azure DevOps #2930):
+
+- the public Claude Code OAuth client ID constant, and
+- the Anthropic beta feature-flag header strings (for example the `oauth-...,interleaved-thinking-...` lists).
+
+Rules:
+
+- A new finding anywhere in history, including a changed or re-added line of a baselined string, blocks. Remove it from the change.
+- Extend the baseline **only** with an owner-approved finding class, in a reviewed baseline commit. Never to silence a new finding.
+- Purging history (`git filter-repo`) is only for real secrets and only as an owner decision.
+- A failing scan is never bypassed: no `--no-verify`, no config weakening, no allowlist or ignore additions to make it pass.
+
+Baseline matching compares the rule, file, commit, author, dates, message, entropy, and line/column ranges (and the match and secret only without `--redact`). The baseline must therefore be generated with `--redact`, and the scan runs with `--redact`.
+
+### Regenerate and review
+
+From the repo root, with the pinned gitleaks (v8.30.1) on PATH and without passing a baseline:
+
+```sh
+gitleaks detect --source . --redact --no-banner --report-format json --report-path .gitleaks-baseline.json
+```
+
+The command exits 1 when findings exist; that is expected, since the findings are what the file records. Then review `git diff .gitleaks-baseline.json`: compare entries, not raw JSON order (the order can differ between runs), and every added entry must belong to an owner-approved class. Commit the baseline change on its own for review.
+
+Every scan (the baselined scan, the CI range scan, and the regenerate command) also reads the pre-existing, owner-ruled exemptions in `.gitleaks.toml` (the path-scoped allowlist for the synthetic auth-test canaries) and `.gitleaksignore`. The baseline itself carries only git metadata that is already public in the immutable history (commit author names and emails, commit messages), with the matched values redacted.
+
+### Flat release tags
+
+The driver cuts flat release commits (tags `v1.0.x`; `dist/index.js` in an orphan commit). Those commits carry the two approved classes again, as findings in new commits, and baseline entries are pinned to the commit hash, author, and date. In order:
+
+1. Create the flat commit and tag locally, and never amend or rewrite them afterwards: rewriting changes the hash, author, or date and invalidates their baseline entries.
+2. Regenerate the baseline per "Regenerate and review".
+3. Review that every added entry belongs to an owner-approved class.
+4. Land the baseline commit by PR.
+5. Push the tag.
+
+Step 4 precedes step 5 because `security.yml` triggers on branch pushes and pull requests, not tag pushes. At tag-push time the pre-push hook is the only check. CI then fails on the next branch or PR run after the tag commit exists, until the baseline-extension commit has landed.
+
+## Tests
+
+```sh
+node --test "scripts/security/*.test.mjs"
+```
+
+Needs gitleaks and git on PATH; no other dependencies. (Node 22 takes globs, not a bare directory.) Each test builds a throwaway repo under the OS temp dir and generates all secret-shaped material at runtime; none is written in the source. They cover the shared scan (baselined passes; new, changed, and re-added findings block; findings only on side branches or tag-only commits block; a missing baseline or missing gitleaks fails fast), the real `githooks/pre-push` (blocks on a new finding and when the baseline is missing), and `install-hooks.sh` (from a clone, a worktree, and a directory without `.git`; fails without setting `core.hooksPath` when gitleaks is not on PATH).
+
+Whether the committed baseline makes the real history scan clean is not a unit test: CI runs `scan-history.sh` on the real repository.
