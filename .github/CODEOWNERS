@@ -2,8 +2,10 @@
 # default comes first and the explicit rules below it take precedence.
 * @matthew-dresden
 
-# The security baseline and its scanner configuration change only by a reviewed
-# pull request (see scripts/security/README.md, "Flat release tags").
+# Security baseline and scanner configuration. The owner is requested for review
+# on changes to these paths (see scripts/security/README.md, "Flat release tags").
+# CODEOWNERS blocks a merge only when branch protection enables "Require review
+# from Code Owners", a repository setting this file does not change.
 /.gitleaks.toml @matthew-dresden
 /.gitleaks-baseline.json @matthew-dresden
 /.gitleaksignore @matthew-dresden
@@ -16,3 +18,9 @@
 # Dependency manifest and lockfile.
 /package.json @matthew-dresden
 /pnpm-lock.yaml @matthew-dresden
+
+# Workspace, build pipeline, release changesets, and the remaining scripts.
+/pnpm-workspace.yaml @matthew-dresden
+/turbo.json @matthew-dresden
+/.changeset/ @matthew-dresden
+/scripts/ @matthew-dresden

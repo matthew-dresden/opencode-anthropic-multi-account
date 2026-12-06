@@ -22,6 +22,10 @@ const guardedPaths = [
   "/scripts/security/",
   "/package.json",
   "/pnpm-lock.yaml",
+  "/pnpm-workspace.yaml",
+  "/turbo.json",
+  "/.changeset/",
+  "/scripts/",
 ];
 
 const fillInLabels = ["Head sha:", "CI run (exact head):", "Panel started:", "Judge session ids:"];
@@ -40,6 +44,24 @@ function parseCodeowners(): Rule[] {
       const [pattern = "", ...owners] = line.split(/\s+/);
       return { pattern, owners };
     });
+}
+
+/** Returns the body of the `## heading` section up to the next `## ` heading. */
+function section(markdown: string, heading: string): string {
+  const lines = markdown.split("\n");
+  const start = lines.findIndex((line) => line.trim() === `## ${heading}`);
+  if (start === -1) return "";
+  const end = lines.findIndex((line, index) => index > start && line.startsWith("## "));
+  return lines.slice(start + 1, end === -1 ? undefined : end).join("\n");
+}
+
+/** Returns the checklist item (first line plus indented continuation lines) matching `opener`. */
+function bullet(block: string, opener: RegExp): string {
+  const lines = block.split("\n");
+  const start = lines.findIndex((line) => opener.test(line));
+  if (start === -1) return "";
+  const end = lines.findIndex((line, index) => index > start && !/^\s+\S/.test(line));
+  return lines.slice(start, end === -1 ? undefined : end).join("\n");
 }
 
 /** Normalizes a CODEOWNERS pattern to the repo-relative path it names. */
@@ -64,8 +86,10 @@ describe("CODEOWNERS routes every path, and the guarded baseline paths explicitl
     }
   });
 
-  test("a default rule for * exists", () => {
-    expect(parseCodeowners().filter((rule) => rule.pattern === "*")).toHaveLength(1);
+  test("the default rule for * exists once and is the first rule, because the last match wins", () => {
+    const rules = parseCodeowners();
+    expect(rules.filter((rule) => rule.pattern === "*")).toHaveLength(1);
+    expect(rules[0]?.pattern).toBe("*");
   });
 
   test.each(guardedPaths)("guarded path %s has an explicit rule", (guarded) => {
@@ -82,7 +106,8 @@ describe("CODEOWNERS routes every path, and the guarded baseline paths explicitl
 });
 
 describe("pull request template carries the verdict gate", () => {
-  const template = existsSync(templatePath) ? readFileSync(templatePath, "utf8") : "";
+  /** Read per test, unconditionally, so a missing template fails with a clear ENOENT. */
+  const readTemplate = () => readFileSync(templatePath, "utf8");
 
   test("the file exists", () => {
     expect(existsSync(templatePath)).toBe(true);
@@ -91,36 +116,78 @@ describe("pull request template carries the verdict gate", () => {
   test.each(["## Summary", "## Verification", "## Changes manifest", "## Verdict gate"])(
     "has the %s section",
     (heading) => {
-      expect(template).toContain(heading);
+      expect(readTemplate()).toContain(heading);
     },
   );
 
-  test("states that the PR stays draft until all five judge verdicts cover the current head", () => {
-    expect(template).toMatch(/draft/i);
-    for (const judge of ["code", "test", "doc", "security", "changes-manifest"]) {
-      expect(template.toLowerCase()).toContain(judge);
-    }
-    expect(template).toMatch(/current head/i);
+  test.each(["code", "test", "doc", "security", "changes-manifest"])(
+    "the stays-draft item of the Verdict gate names the %s judge",
+    (judge) => {
+      const draftItem = bullet(section(readTemplate(), "Verdict gate"), /stays draft/i);
+      expect(draftItem).not.toBe("");
+      expect(draftItem).toMatch(new RegExp(`(?<![\\w-])${judge}(?![\\w-])`, "i"));
+    },
+  );
+
+  test("the stays-draft item says all five verdicts must cover the current head", () => {
+    const draftItem = bullet(section(readTemplate(), "Verdict gate"), /stays draft/i);
+    expect(draftItem).toMatch(/\bdraft\b/i);
+    expect(draftItem).toMatch(/all five/i);
+    expect(draftItem).toMatch(/current head/i);
   });
 
   test("states that any new commit voids prior verdicts", () => {
-    expect(template).toMatch(/new commit voids/i);
+    expect(readTemplate()).toMatch(/new commit voids/i);
   });
 
   test("states that a merge needs a registered verdict-marker approval plus green required checks, never green CI alone", () => {
-    expect(template).toMatch(/verdict-marker approval/i);
-    expect(template).toMatch(/authorized actor/i);
-    expect(template).toMatch(/required checks/i);
-    expect(template).toMatch(/never green CI alone/i);
-    expect(template).toContain("the repository's declared verdict-marker registry");
+    expect(readTemplate()).toMatch(/verdict-marker approval/i);
+    expect(readTemplate()).toMatch(/authorized actor/i);
+    expect(readTemplate()).toMatch(/required checks/i);
+    expect(readTemplate()).toMatch(/never green CI alone/i);
+    expect(readTemplate()).toContain("the repository's declared verdict-marker registry");
   });
 
   test.each(fillInLabels)("has the fill-in label %s", (label) => {
-    expect(template).toContain(label);
+    expect(readTemplate()).toContain(label);
   });
 
   test("does not invent a marker syntax", () => {
+    const template = readTemplate();
     expect(template).not.toBe("");
     expect(template).not.toContain("<!--");
+  });
+});
+
+describe("README documents the repository controls without overstating them", () => {
+  const readmeSection = () =>
+    section(readFileSync(join(repoRoot, "README.md"), "utf8"), "Repository controls");
+
+  test("has a Repository controls section", () => {
+    expect(readmeSection()).not.toBe("");
+  });
+
+  test.each(guardedPaths)("lists the guarded path %s", (guarded) => {
+    expect(readmeSection()).toContain(`\`${guarded.replace(/^\//, "")}\``);
+  });
+
+  test("says CODEOWNERS blocks a merge only when branch protection requires code-owner review", () => {
+    const text = readmeSection();
+    expect(text).toContain("Require review from Code Owners");
+    expect(text).toMatch(/branch protection/i);
+  });
+
+  test("does not claim the baseline can only change by reviewed pull request", () => {
+    expect(readmeSection()).not.toMatch(/may only change by reviewed pull request/i);
+  });
+
+  test("names the full path of this test file", () => {
+    expect(readmeSection()).toContain(
+      "packages/anthropic-multi-account/tests/scripts/repo-controls.test.ts",
+    );
+  });
+
+  test("says the required checks are configured in the repository's branch protection settings", () => {
+    expect(readmeSection()).toMatch(/configured in the repository's branch protection \(settings\)/);
   });
 });
