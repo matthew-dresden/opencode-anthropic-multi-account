@@ -135,6 +135,13 @@ kyoli doctor codex --load --session-mode unique --selection-strategy round-robin
 kyoli doctor opencode --run
 ```
 
+The child processes these checks start (the `opencode` run behind `doctor opencode --run`
+and `doctor codex --e2e`, and the Codex CLI behind `--codex-cli` / `--codex-cli-tools`) run in
+their own process group. A check only reports after its child has exited, and on a timeout, a
+failure or a clean exit the child's whole process group is terminated, so a descendant it
+left behind does not keep running. `KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS` (default 2000) bounds
+the SIGTERM-to-SIGKILL grace on a timeout.
+
 `doctor codex --sdk` runs OpenAI SDK smoke checks when the `openai` npm package is
 installed in the current environment. Without that package the doctor reports a
 failure and exits non-zero instead of passing the run silently.
