@@ -315,6 +315,12 @@ without calling ChatGPT/OpenAI or Anthropic.
 | Telemetry | None implemented. |
 | Live Claude generation | Disabled by default in Server Mode. |
 
+## Repository controls
+
+- **CODEOWNERS** (`.github/CODEOWNERS`): `@matthew-dresden` owns every path (`*`) and has explicit rules for these guarded paths: `.github/`, `.gitleaks.toml`, `.gitleaks-baseline.json`, `.gitleaksignore`, `githooks/`, `scripts/security/`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `turbo.json`, `.changeset/`, and `scripts/`. CODEOWNERS routes changes to these paths to the owner and requests the owner's review; the reviewed-baseline policy is in [`scripts/security/README.md`](./scripts/security/README.md), "Flat release tags". It blocks a merge only when branch protection enables "Require review from Code Owners", a repository setting that this change does not make. A test (`packages/anthropic-multi-account/tests/scripts/repo-controls.test.ts`) fails if an explicit rule names a path that no longer exists.
+- **Pull request template** (`.github/PULL_REQUEST_TEMPLATE.md`): the verdict gate. A PR stays draft until the code, test, doc, security, and changes-manifest judge verdicts all cover the current head. Any new commit voids prior verdicts. A merge needs a registered verdict-marker approval from an authorized actor plus green required checks, never green CI alone. The marker registry is declared by the repository owner, not by this repository.
+- **Required checks on `main`**: `typecheck`, `test`, `build`, `build-node-matrix (20)`, `build-node-matrix (22)`, `build-node-matrix (24)`, `actionlint`, and `analyze`. They come from `.github/workflows/ci.yml`, `actionlint.yml`, and `codeql.yml`. The requirement is configured in the repository's branch protection (settings), not by those files.
+
 ## Legal
 
 These tools are for personal and internal development use. Respect provider quotas and
