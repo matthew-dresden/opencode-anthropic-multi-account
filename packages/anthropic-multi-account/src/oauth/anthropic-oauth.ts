@@ -148,7 +148,10 @@ function resolveStoredClaudeIdentity(tokens: TokenResponse): Pick<StoredAccount,
   };
 }
 
-function buildAuthorizeUrl(params: {
+// Exported for the v2.4.1 plugin definition (src/v241/authorize.ts) - the
+// 2.4.x loader registers OAuth methods through ctx domains instead of the
+// v1 hooks plane, and its authorize handler needs the PKCE URL builder.
+export function buildAuthorizeUrl(params: {
   authorizeUrl: string;
   clientId: string;
   scopes: string;
@@ -211,7 +214,8 @@ async function postTokenEndpoint(
 
 const CODE_EXCHANGE_TIMEOUT_MS = 30_000;
 
-async function exchangeCodeForTokens(params: {
+// Exported for the v2.4.1 plugin definition (src/v241/authorize.ts).
+export async function exchangeCodeForTokens(params: {
   code: string;
   codeVerifier: string;
   state: string;
