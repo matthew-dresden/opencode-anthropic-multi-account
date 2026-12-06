@@ -100,6 +100,20 @@ class RunnerCredentialUnavailableError extends Error {
   }
 }
 
+class DashboardAssetReadError extends Error {
+  readonly component = "dashboard-asset";
+
+  constructor(
+    readonly filePath: string,
+    readonly code: string,
+  ) {
+    super(
+      `[dashboard-asset] could not read ${filePath}: ${code}. Check that the file exists as a regular file and that the gateway process can read it, or rebuild the dashboard bundle.`,
+    );
+    this.name = "DashboardAssetReadError";
+  }
+}
+
 export interface Gateway {
   readonly config: GatewayConfig;
   fetch(request: Request): Promise<Response>;
@@ -677,7 +691,25 @@ async function handleDashboardRequest(
     );
   }
 
-  const isHead = request.method === "HEAD";
+  try {
+    return await serveDashboardAsset(url, dashboardAssetsDir, request.method === "HEAD");
+  } catch (error) {
+    // Fail typed (B-W7-139.1): an asset that exists but cannot be read is a
+    // server fault, never a "not found". The log line names the local file;
+    // the response names only the request path and the errno code.
+    if (error instanceof DashboardAssetReadError) {
+      console.error(error.message);
+      return dashboardAssetReadFailed(url.pathname, error.code);
+    }
+    throw error;
+  }
+}
+
+async function serveDashboardAsset(
+  url: URL,
+  dashboardAssetsDir: string | undefined,
+  isHead: boolean,
+): Promise<Response> {
   if (url.pathname === "/dashboard" || url.pathname === "/dashboard/") {
     return readDashboardAsset("index.html", dashboardAssetsDir, isHead, { cache: "no-store" });
   }
@@ -692,6 +724,11 @@ async function handleDashboardRequest(
 
   return readDashboardAsset("index.html", dashboardAssetsDir, isHead, { cache: "no-store" });
 }
+
+// A path that is absent in this root (ENOENT) or routes through a regular
+// file as if it were a directory (ENOTDIR) is genuinely "not here": try the
+// next root. Every other read failure (EACCES, EISDIR, EIO, ...) is real.
+const DASHBOARD_ASSET_ABSENT_CODES = new Set(["ENOENT", "ENOTDIR"]);
 
 async function readDashboardAsset(
   relativePath: string,
@@ -710,11 +747,19 @@ async function readDashboardAsset(
           "content-type": contentTypeFor(filePath),
         },
       });
-    } catch {
-      continue;
+    } catch (error) {
+      const code = readErrnoCode(error);
+      if (code !== undefined && DASHBOARD_ASSET_ABSENT_CODES.has(code)) continue;
+      throw new DashboardAssetReadError(filePath, code ?? (error instanceof Error ? error.name : "UNKNOWN"));
     }
   }
   return dashboardNotFound();
+}
+
+function readErrnoCode(error: unknown): string | undefined {
+  return error instanceof Error && typeof (error as NodeJS.ErrnoException).code === "string"
+    ? (error as NodeJS.ErrnoException).code
+    : undefined;
 }
 
 function safeDecodeDashboardPath(value: string): string | undefined {
@@ -780,6 +825,18 @@ function dashboardNotFound(): Response {
       },
     },
     { status: 404 },
+  );
+}
+
+function dashboardAssetReadFailed(requestPath: string, code: string): Response {
+  return jsonResponse(
+    {
+      error: {
+        type: "dashboard_asset_read_failed",
+        message: `Dashboard asset ${requestPath} could not be read (${code}). Check the gateway logs for the failing file.`,
+      },
+    },
+    { status: 500 },
   );
 }
 

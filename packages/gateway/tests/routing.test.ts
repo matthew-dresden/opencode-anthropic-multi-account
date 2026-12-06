@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   GatewayRequestContext,
   GatewayRoute,
@@ -52,6 +52,73 @@ describe("gateway routing", () => {
       expect(response.headers.get("content-type")).toContain("text/javascript");
       expect(response.headers.get("cache-control")).toContain("immutable");
       expect(await response.text()).toBe("console.log('dashboard');");
+    } finally {
+      await rm(dashboardAssetsDir, { recursive: true, force: true });
+    }
+  });
+
+  it("answers an unreadable dashboard asset with a typed 500 naming the path and errno, never a 404 (B-W7-139.1)", async () => {
+    const dashboardAssetsDir = await createDashboardFixture();
+    // A directory where the file should be: readFile fails with EISDIR
+    // regardless of the uid running the suite (chmod would not under root).
+    await mkdir(join(dashboardAssetsDir, "assets", "broken.js"));
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({
+      dashboardAssetsDir,
+      accounts: new MemoryAccountStore(),
+      providers: [],
+    });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/dashboard/assets/broken.js"));
+      const text = await response.text();
+      expect(response.status).toBe(500);
+      const body = JSON.parse(text) as { error: { type: string; message: string } };
+      expect(body.error.type).toBe("dashboard_asset_read_failed");
+      expect(body.error.message).toContain("/dashboard/assets/broken.js");
+      expect(body.error.message).toContain("EISDIR");
+      expect(text).not.toContain(dashboardAssetsDir);
+      expect(text).not.toContain("    at ");
+      expect(errorLog).toHaveBeenCalledTimes(1);
+      const logged = String(errorLog.mock.calls[0]?.[0]);
+      expect(logged).toContain("[dashboard-asset]");
+      expect(logged).toContain(join(dashboardAssetsDir, "assets", "broken.js"));
+      expect(logged).toContain("EISDIR");
+    } finally {
+      errorLog.mockRestore();
+      await rm(dashboardAssetsDir, { recursive: true, force: true });
+    }
+  });
+
+  it("still answers a genuinely missing dashboard asset with a 404 (B-W7-139.1 pin)", async () => {
+    const dashboardAssetsDir = await createDashboardFixture();
+    const gateway = createGateway({
+      dashboardAssetsDir,
+      accounts: new MemoryAccountStore(),
+      providers: [],
+    });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/dashboard/assets/missing.js"));
+      expect(response.status).toBe(404);
+      const body = (await response.json()) as { error: { type: string } };
+      expect(body.error.type).toBe("not_found");
+    } finally {
+      await rm(dashboardAssetsDir, { recursive: true, force: true });
+    }
+  });
+
+  it("treats a path routed through a regular file as missing, not a read failure (B-W7-139.1 pin)", async () => {
+    const dashboardAssetsDir = await createDashboardFixture();
+    const gateway = createGateway({
+      dashboardAssetsDir,
+      accounts: new MemoryAccountStore(),
+      providers: [],
+    });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/dashboard/assets/app.js/nested.js"));
+      expect(response.status).toBe(404);
     } finally {
       await rm(dashboardAssetsDir, { recursive: true, force: true });
     }
