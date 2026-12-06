@@ -151,7 +151,7 @@ describe.each(SITES)("$name reaps its capture child", { timeout: TEST_TIMEOUT_MS
 // The parent process is a real node process running the production capture
 // site through tsx; the test ends it mid-capture and asserts the capture
 // children died with it.
-type ParentEnd = "exit" | "SIGTERM" | "SIGINT";
+type ParentEnd = "exit" | "SIGTERM" | "SIGINT" | "SIGHUP";
 
 async function runParentThenEnd(site: CaptureSite, end: ParentEnd): Promise<FakeClaude> {
   const fake = await installFake("hang");
@@ -228,7 +228,7 @@ if (process.env.PARENT_END === "exit") {
 }
 
 describe.each(SITES)("$name reaps its capture child when the parent process ends mid-capture", (site) => {
-  it.each(["exit", "SIGTERM", "SIGINT"] as const)("on parent %s", { timeout: TEST_TIMEOUT_MS }, async (end) => {
+  it.each(["exit", "SIGTERM", "SIGINT", "SIGHUP"] as const)("on parent %s", { timeout: TEST_TIMEOUT_MS }, async (end) => {
     const fake = await runParentThenEnd(site, end);
     const pids = await waitForCapturePids(fake.dir);
     expect(isAlive(pids.child)).toBe(false);
