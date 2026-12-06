@@ -29,6 +29,13 @@ export interface StickySessionRegistry {
   listStickySessions(): StickySessionRecord[];
   deleteStickySession(key: string): boolean;
   clearStickySessions(): number;
+  /**
+   * Deletes the valid expired sticky sessions in scope and returns how many
+   * were deleted. If any in-scope row has a non-canonical `updated_at` (not an
+   * ISO-8601 `Date.toISOString()` value), those rows are left in place and,
+   * after the valid expired rows are purged, a StickySessionCorruptError is
+   * thrown naming the first corrupt key. Both stores behave this way.
+   */
   purgeStickySessions(input?: StickySessionPurgeInput): number;
 }
 
@@ -37,6 +44,13 @@ export interface StickySessionStore extends StickySessionRegistry {
   upsertStickySession(input: StickySessionUpsertInput): StickySessionRecord;
 }
 
+/**
+ * Scope of a purge: rows whose `updated_at` is at or before `now -
+ * maxAgeSeconds` (default 7 days; negative values clamp to 0) and that match
+ * every filter given. Only in-scope rows are inspected, so a corrupt
+ * `updated_at` outside the filters does not fail the purge (see
+ * StickySessionRegistry.purgeStickySessions).
+ */
 export interface StickySessionPurgeInput {
   maxAgeSeconds?: number;
   provider?: ProviderId;
