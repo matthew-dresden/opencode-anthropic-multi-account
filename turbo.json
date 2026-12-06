@@ -7,6 +7,8 @@
       "outputs": ["dist/**"]
     },
     "opencode-anthropic-multi-account#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/providers/claude-code/src/**/*"
@@ -68,6 +70,9 @@
     },
     "test": {
       "dependsOn": ["^build"]
+    },
+    "opencode-anthropic-multi-account#test": {
+      "dependsOn": ["^build", "build"]
     }
   }
 }

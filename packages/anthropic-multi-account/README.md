@@ -19,14 +19,49 @@ Add the plugin to `~/.config/opencode/opencode.json`:
 
 If `plugin` already exists, append this package to the existing array.
 
-Then use OpenCode's normal auth flow:
+Then log in with OpenCode's normal auth flow.
+
+On opencode 2.4.x or later:
 
 ```bash
 opencode auth login
 ```
 
-Choose the Claude/Anthropic multi-auth OAuth method. Run the same command again to add
-more Claude accounts or open the account management menu.
+Choose Anthropic, then the method labelled **Claude Multi-Auth**. It runs in code mode:
+open the printed URL, approve access, and paste the displayed `code#state` value back
+into the prompt (both parts are required; the state must match this login attempt).
+Each run adds one account; run the same command again to add more. To skip the pickers:
+`opencode auth login anthropic --method claude-multi-auth`.
+
+The interactive account-management menu (add, check quotas, manage accounts, load
+balancing, delete all) exists only on opencode before 2.4, where the method is labelled
+**Claude Pro/Max (Multi-Auth)**; run `opencode auth login` there and choose that method
+to open the menu or add accounts.
+
+## Host compatibility
+
+- **opencode 2.4.x and later** (verified against 2.4.5) requires the plugin module's
+  default export to be `{ id: string, setup: fn }` or `{ id: string, effect: fn }`;
+  a module without it fails to load with "Plugin must export a default definition with
+  an id and an effect or setup function".
+- `setup` must register through the context domains (`ctx.integration.transform` for the
+  login method, `ctx.session.hook` for the request and rotation seams), because hooks
+  objects returned from `setup` are ignored by the 2.4.x adapter.
+- This package's default export is `v241Definition` (id `anthropic-multi-account`, defined
+  in `src/v241/definition.ts`). The named `ClaudeMultiAuthPlugin` export remains the
+  entry for hosts before 2.4.
+- The loader contract is enforced by `tests/default-export-schema.test.ts`, against the
+  source module and against the built `dist/index.js`.
+- When the 2.4.x context exposes no host client, log lines and notices from the 2.4.x
+  plane go to stderr; a log whose host sink rejects is re-emitted to stderr.
+
+## Environment variables
+
+| Variable | Purpose |
+|---|---|
+| `CLAUDE_MULTI_ACCOUNT_TRACE_PLUGIN` | Set to `1` to print load-time trace lines (`module loaded`, `plugin function called`) to stderr when diagnosing why the plugin does not load. Unset by default. |
+
+The effort pin variables are described under "Claude Code effort".
 
 ## What it does
 
@@ -79,13 +114,18 @@ No-live contract:
 pnpm --filter opencode-anthropic-multi-account test:contract:native
 ```
 
-Full package checks:
+Full package checks, in this order:
 
 ```bash
 pnpm --filter opencode-anthropic-multi-account typecheck
-pnpm --filter opencode-anthropic-multi-account test
 pnpm --filter opencode-anthropic-multi-account build
+pnpm --filter opencode-anthropic-multi-account test
 ```
+
+The bundle contract test loads `dist/index.js`, so `test` needs a prior `build`. From the
+repository root, `pnpm turbo run test --filter=opencode-anthropic-multi-account` builds
+the package first (a task-specific dependency in `turbo.json`); a bare
+`pnpm --filter ... test` does not, and the test fails with a message telling you to build.
 
 Opt-in live acceptance:
 
