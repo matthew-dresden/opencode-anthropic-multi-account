@@ -8,6 +8,7 @@ import {
   SQLiteAccountStore,
   SQLiteRequestLogStore,
   SQLiteStickySessionStore,
+  StickySessionCorruptError,
   captureRateLimitRevision,
   createAccountRefreshUpdate,
 } from "../src";
@@ -1426,5 +1427,138 @@ describe("SQLiteStickySessionStore", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe("purge with a corrupt updated_at (B-W7-139)", () => {
+    const STICKY_INPUT = {
+      provider: "codex",
+      kind: "oauth",
+      sessionKey: "session",
+      accountId: "account-a",
+    } as const;
+
+    function openStore(): { store: SQLiteStickySessionStore; dbPath: string; cleanup: () => void } {
+      const dir = mkdtempSync(join(tmpdir(), "kyoli-sticky-"));
+      const dbPath = join(dir, "kyoli.db");
+      return {
+        store: new SQLiteStickySessionStore(dbPath),
+        dbPath,
+        cleanup: () => rmSync(dir, { recursive: true, force: true }),
+      };
+    }
+
+    function setUpdatedAt(dbPath: string, key: string, updatedAt: string): void {
+      const raw = new Database(dbPath);
+      try {
+        raw.query("update sticky_sessions set updated_at = ? where key = ?").run(updatedAt, key);
+      } finally {
+        raw.close();
+      }
+    }
+
+    function purgeError(store: SQLiteStickySessionStore, input: Parameters<typeof store.purgeStickySessions>[0]): unknown {
+      try {
+        store.purgeStickySessions(input);
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    }
+
+    it("throws StickySessionCorruptError naming the key instead of pinning the row forever", () => {
+      const { store, dbPath, cleanup } = openStore();
+      try {
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:corrupt" });
+        setUpdatedAt(dbPath, "codex:oauth:corrupt", "garbage");
+
+        expect(() => store.purgeStickySessions({ maxAgeSeconds: 0 })).toThrow(
+          StickySessionCorruptError,
+        );
+        const error = purgeError(store, { maxAgeSeconds: 0 }) as StickySessionCorruptError;
+        expect(error.component).toBe("sticky-sessions");
+        expect(error.key).toBe("codex:oauth:corrupt");
+        expect(error.updatedAt).toBe("garbage");
+        expect(error.message).toContain("codex:oauth:corrupt");
+        expect(error.message).toContain("garbage");
+        expect(error.message).toMatch(/delete or repair/);
+        // The corrupt row is left in place for the operator to inspect.
+        expect(store.getStickySession("codex:oauth:corrupt")?.updatedAt).toBe("garbage");
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("purges the valid expired rows first, keeps fresh rows, then throws for the corrupt row", () => {
+      const { store, dbPath, cleanup } = openStore();
+      try {
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:expired" });
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:fresh" });
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:corrupt" });
+        setUpdatedAt(dbPath, "codex:oauth:expired", "2020-01-01T00:00:00.000Z");
+        setUpdatedAt(dbPath, "codex:oauth:corrupt", "garbage");
+
+        const error = purgeError(store, { maxAgeSeconds: 3600 });
+        expect(error).toBeInstanceOf(StickySessionCorruptError);
+        expect((error as StickySessionCorruptError).key).toBe("codex:oauth:corrupt");
+        expect((error as StickySessionCorruptError).purged).toBe(1);
+        expect(
+          store
+            .listStickySessions()
+            .map((session) => session.key)
+            .sort(),
+        ).toEqual(["codex:oauth:corrupt", "codex:oauth:fresh"]);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("treats a non-canonical date text as corrupt even when it sorts below the cutoff", () => {
+      const { store, dbPath, cleanup } = openStore();
+      try {
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:loose" });
+        setUpdatedAt(dbPath, "codex:oauth:loose", "2020-01-01");
+
+        const error = purgeError(store, { maxAgeSeconds: 0 });
+        expect(error).toBeInstanceOf(StickySessionCorruptError);
+        expect((error as StickySessionCorruptError).key).toBe("codex:oauth:loose");
+        expect(store.getStickySession("codex:oauth:loose")).toBeDefined();
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("bounds the corrupt value in the error", () => {
+      const { store, dbPath, cleanup } = openStore();
+      try {
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:long" });
+        setUpdatedAt(dbPath, "codex:oauth:long", `x${"y".repeat(5000)}`);
+
+        const error = purgeError(store, { maxAgeSeconds: 0 }) as StickySessionCorruptError;
+        expect(error).toBeInstanceOf(StickySessionCorruptError);
+        expect(error.updatedAt.length).toBeLessThan(200);
+        expect(error.updatedAt.startsWith("xyyy")).toBe(true);
+        expect(error.message.length).toBeLessThan(600);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("only inspects rows inside the purge scope", () => {
+      const { store, dbPath, cleanup } = openStore();
+      try {
+        store.upsertStickySession({ ...STICKY_INPUT, key: "codex:oauth:in-scope" });
+        store.upsertStickySession({
+          ...STICKY_INPUT,
+          provider: "claude-code",
+          key: "claude:oauth:out-of-scope",
+        });
+        setUpdatedAt(dbPath, "claude:oauth:out-of-scope", "garbage");
+
+        expect(store.purgeStickySessions({ maxAgeSeconds: 0, provider: "codex" })).toBe(1);
+        expect(store.getStickySession("claude:oauth:out-of-scope")?.updatedAt).toBe("garbage");
+      } finally {
+        cleanup();
+      }
+    });
   });
 });
