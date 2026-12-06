@@ -107,4 +107,21 @@ describe("dashboard asset read-failure classification (B-W7-139.1)", () => {
     expect(logged).not.toContain(`\\u${codePoint.toString(16).padStart(4, "0")}`);
     expect(logged).not.toMatch(/[\n\r]/);
   });
+
+  // Every occurrence must be escaped, not just the first: a path carrying
+  // several characters from the extra-escape set (DEL/C1, U+2028/2029, bidi)
+  // must not keep any of them raw in the log line (log injection).
+  it("escapes every occurrence of repeated control and direction characters in the logged path", async () => {
+    controlled.rejection = { reason: errnoError("EACCES") };
+    const name = "a\u202e\u202eb\u2028\u2028c\u0085\u0085\u2067\u2067.js";
+    const { response, errorLog } = await fetchAsset(encodeURIComponent(name));
+    expect(response.status).toBe(500);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    const logged = String(errorLog.mock.calls[0]?.[0]);
+    expect(logged).not.toMatch(/[\u0080-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+    for (const escaped of ["\\u202e", "\\u2028", "\\u0085", "\\u2067"]) {
+      expect(logged.split(escaped).length - 1).toBe(2);
+    }
+    expect(logged).toContain("a\\u202e\\u202eb\\u2028\\u2028c\\u0085\\u0085\\u2067\\u2067.js");
+  });
 });
