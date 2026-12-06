@@ -19,7 +19,8 @@ Remediation:
   - Real credentials: fetch from AWS SSM Parameter Store / Secrets Manager at
     runtime.
   - Test crypto material: generate at runtime inside the test (see
-    tests/module/http-client.test.ts for the generate-at-runtime pattern).
+    scripts/security/hooks.test.mjs: its generateSecretValue helper
+    generates the material at runtime).
   - If material already landed in history, do not rewrite it yourself:
     purging history (git filter-repo) is only for real secrets and only as
     an owner decision. The baseline (.gitleaks-baseline.json) may only be
