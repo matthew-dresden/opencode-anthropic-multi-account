@@ -49,7 +49,9 @@ From the repo root, with the pinned gitleaks (v8.30.1) on PATH and without passi
 gitleaks detect --source . --redact --no-banner --report-format json --report-path .gitleaks-baseline.json
 ```
 
-Then review `git diff .gitleaks-baseline.json`: every added entry must belong to an owner-approved class. Commit the baseline change on its own for review.
+The command exits 1 when findings exist; that is expected, since the findings are what the file records. Then review `git diff .gitleaks-baseline.json`: compare entries, not raw JSON order (the order can differ between runs), and every added entry must belong to an owner-approved class. Commit the baseline change on its own for review.
+
+Every scan (the baselined scan, the CI range scan, and the regenerate command) also reads the pre-existing, owner-ruled exemptions in `.gitleaks.toml` (the path-scoped allowlist for the synthetic auth-test canaries) and `.gitleaksignore`. The baseline itself carries only git metadata that is already public in the immutable history (commit author names and emails, commit messages), with the matched values redacted.
 
 ### Flat release tags
 
