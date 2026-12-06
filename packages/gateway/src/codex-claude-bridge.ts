@@ -11,6 +11,9 @@ import { jsonResponse } from "@kyoli-gam/core";
 
 const VIRTUAL_CODEX_CLAUDE_PREFIX = "kyoli-claude/";
 const DEFAULT_CLAUDE_MAX_TOKENS = 4096;
+// Client-supplied identifiers echoed in failure messages are bounded so a
+// hostile or corrupt request cannot inflate the response.
+const MAX_ECHOED_IDENTIFIER_LENGTH = 128;
 const COMPACT_INSTRUCTIONS =
   "Summarize the conversation so a coding agent can continue with the same goals, decisions, files, commands, and unresolved issues. Keep it concise and operational.";
 
@@ -419,13 +422,34 @@ function convertResponsesInput(input: unknown):
       continue;
     }
     if (type === "function_call") {
+      const callId = readString(record.call_id) ?? readString(record.id);
+      const name = readString(record.name) ?? "tool";
+      const toolInput = parseToolArguments(record.arguments);
+      if (!toolInput.ok) {
+        // Fail typed (B-W7-139.6): arguments that are not a JSON object are
+        // rejected with a typed invalid_request naming the call and the tool,
+        // never replaced by {} (which would run the tool with no arguments).
+        // The raw arguments are never echoed.
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              error: {
+                type: "invalid_request",
+                message: `Claude bridge function_call arguments are not a valid JSON object (call_id ${callId === undefined ? "<none>" : boundIdentifier(callId)}, tool ${boundIdentifier(name)}). Send the arguments as a JSON object string, e.g. "{}" for a call without arguments. This item may be a truncated earlier tool call replayed from the conversation history.`,
+              },
+            },
+            { status: 400 },
+          ),
+        };
+      }
       messages.push({
         role: "assistant",
         content: [{
           type: "tool_use",
-          id: readString(record.call_id) ?? readString(record.id) ?? `call_${randomUUID()}`,
-          name: readString(record.name) ?? "tool",
-          input: parseToolArguments(record.arguments),
+          id: callId ?? `call_${randomUUID()}`,
+          name,
+          input: toolInput.input,
         }],
       });
       continue;
@@ -631,6 +655,12 @@ function convertAnthropicStreamToResponsesStream(upstream: Response, model: stri
           buffer += decoder.decode();
           const finalEvents = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state));
           for (const event of finalEvents.frames) controller.enqueue(encoder.encode(event));
+          // An unterminated final frame is still a frame: a comment-only or
+          // whitespace tail carries no data and is ignored, a valid one is
+          // processed, and a truncated one fails the stream as corrupt.
+          for (const event of convertAnthropicFrame(finalEvents.remainder, state)) {
+            controller.enqueue(encoder.encode(event));
+          }
           if (!state.failed && state.messageStopped) {
             controller.enqueue(encoder.encode(responsesEvent("response.completed", {
               type: "response.completed",
@@ -638,16 +668,9 @@ function convertAnthropicStreamToResponsesStream(upstream: Response, model: stri
             })));
           } else if (!state.failed) {
             state.failed = true;
-            controller.enqueue(encoder.encode(responsesEvent("response.failed", {
-              type: "response.failed",
-              response: {
-                ...finalizeResponse(state),
-                status: "failed",
-                error: {
-                  type: "upstream_error",
-                  message: "Claude bridge stream ended before message_stop.",
-                },
-              },
+            controller.enqueue(encoder.encode(failedResponseEvent(state, {
+              type: "upstream_error",
+              message: "Claude bridge stream ended before message_stop.",
             })));
           }
           controller.close();
@@ -711,9 +734,20 @@ function convertAnthropicFrame(frame: string, state: StreamState): string[] {
   const data = readSseData(frame);
   if (!data || data === "[DONE]") return [];
 
-  const payload = readRecordFromJson(data);
-  if (!payload) return [];
   if (state.failed) return [];
+
+  const payload = readRecordFromJson(data);
+  if (!payload) {
+    // Fail typed (B-W7-139.5): a non-empty data frame that is not a JSON
+    // object is corruption. Dropping it would let a truncated or garbled
+    // stream complete at message_stop, so the stream fails here. Only the
+    // byte count is reported, never the frame content.
+    state.failed = true;
+    return [failedResponseEvent(state, normalizeBridgeFailure(
+      undefined,
+      `Claude bridge stream carried a corrupt SSE data frame (${new TextEncoder().encode(data).length} bytes) that is not a JSON object. Retry the request; if it persists, check the upstream connection for truncation or proxy interference.`,
+    ))];
+  }
 
   const type = readString(payload.type);
   if (type === "message_start") {
@@ -742,14 +776,7 @@ function convertAnthropicFrame(frame: string, state: StreamState): string[] {
   }
   if (type === "error") {
     state.failed = true;
-    return [responsesEvent("response.failed", {
-      type: "response.failed",
-      response: {
-        ...finalizeResponse(state),
-        status: "failed",
-        error: normalizeBridgeFailure(payload.error, "Claude bridge stream failed."),
-      },
-    })];
+    return [failedResponseEvent(state, normalizeBridgeFailure(payload.error, "Claude bridge stream failed."))];
   }
   return [];
 }
@@ -764,16 +791,21 @@ function startContentBlock(
     const callId = readString(block.id) ?? `call_${randomUUID()}`;
     const name = readString(block.name) ?? "tool";
     const itemIndex = state.outputItems.length;
+    // Anthropic always sends input:{} at content_block_start and streams the
+    // real arguments as input_json_delta fragments, so an empty input must not
+    // seed the accumulated text (it would prefix the fragments with "{}").
+    const seedInput = readRecord(block.input);
+    const hasSeed = seedInput !== undefined && Object.keys(seedInput).length > 0;
     const item = {
       id: callId,
       type: "function_call",
       call_id: callId,
       name,
-      arguments: JSON.stringify(readRecord(block.input) ?? {}),
+      arguments: JSON.stringify(seedInput ?? {}),
     };
     state.outputItems.push(item);
     state.contentBlocks.set(index, {
-      argumentsText: typeof item.arguments === "string" ? item.arguments : "",
+      argumentsText: hasSeed ? item.arguments : "",
       callId,
       index,
       itemIndex,
@@ -902,6 +934,20 @@ function convertAnthropicMessageToResponsePayload(payload: unknown, model: strin
     response,
   };
 
+  if (!failure && !Array.isArray(message.content)) {
+    // Fail typed (B-W7-139.4): a message whose content is not an array is
+    // malformed, never an empty completed message. The failure names the type
+    // found, never the content itself. An upstream-reported failure keeps its
+    // own error and needs no content.
+    return {
+      ...response,
+      status: "failed",
+      error: normalizeBridgeFailure(
+        undefined,
+        `Claude bridge received an upstream message whose content is ${describeJsonType(message.content)}, expected an array of content blocks. Retry the request; if it persists, the upstream response format has changed.`,
+      ),
+    };
+  }
   const content = Array.isArray(message.content) ? message.content : [];
   for (const [index, part] of content.entries()) {
     const record = readRecord(part);
@@ -1043,6 +1089,13 @@ function appendAssistantText(state: StreamState, text: string): void {
   if (item) item.status = "completed";
 }
 
+function failedResponseEvent(state: StreamState, error: Record<string, unknown>): string {
+  return responsesEvent("response.failed", {
+    type: "response.failed",
+    response: { ...finalizeResponse(state), status: "failed", error },
+  });
+}
+
 function responsesEvent(event: string, data: Record<string, unknown>): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
@@ -1056,13 +1109,31 @@ function responsesEventStream(events: string[]): Response {
   });
 }
 
+// A frame whose joined data is empty or whitespace-only (for example only empty
+// `data:` lines) carries no data and reads as absent. Both consumers skip it:
+// the stream converter (convertAnthropicFrame) and the WebSocket forwarder
+// (sendSseResponseOverWebSocket).
 function readSseData(frame: string): string | undefined {
   const lines = frame.split(/\r?\n/);
   const data = lines
     .filter((line) => line.startsWith("data:"))
     .map((line) => line.slice(5).trimStart())
     .join("\n");
-  return data.length > 0 ? data : undefined;
+  return data.trim().length > 0 ? data : undefined;
+}
+
+function describeJsonType(value: unknown): string {
+  if (value === null) return "null";
+  if (value === undefined) return "missing";
+  return typeof value === "object" ? "an object" : `a ${typeof value}`;
+}
+
+function boundIdentifier(value: string): string {
+  // Bound by code point so a surrogate pair is never split.
+  const codePoints = Array.from(value);
+  return codePoints.length > MAX_ECHOED_IDENTIFIER_LENGTH
+    ? `${codePoints.slice(0, MAX_ECHOED_IDENTIFIER_LENGTH).join("")}…`
+    : value;
 }
 
 function readRecordFromJson(value: string): Record<string, unknown> | undefined {
@@ -1078,13 +1149,20 @@ function stringifyToolOutput(value: unknown): string {
   return JSON.stringify(value ?? "");
 }
 
-function parseToolArguments(value: unknown): Record<string, unknown> {
-  if (typeof value !== "string") return readRecord(value) ?? {};
-  try {
-    return readRecord(JSON.parse(value)) ?? {};
-  } catch {
-    return {};
+function parseToolArguments(value: unknown):
+  | { ok: true; input: Record<string, unknown> }
+  | { ok: false } {
+  // A no-argument call legitimately carries absent or empty arguments (the
+  // bridge itself emits "{}" for an empty argument stream).
+  if (value === undefined || (typeof value === "string" && value.trim().length === 0)) {
+    return { ok: true, input: {} };
   }
+  if (typeof value !== "string") {
+    const record = readRecord(value);
+    return record ? { ok: true, input: record } : { ok: false };
+  }
+  const record = readRecordFromJson(value);
+  return record ? { ok: true, input: record } : { ok: false };
 }
 
 function readRecord(value: unknown): Record<string, unknown> | undefined {
