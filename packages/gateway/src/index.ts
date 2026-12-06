@@ -108,10 +108,21 @@ class DashboardAssetReadError extends Error {
     readonly code: string,
   ) {
     super(
-      `[dashboard-asset] could not read ${filePath}: ${code}. Check that the file exists as a regular file and that the gateway process can read it, or rebuild the dashboard bundle.`,
+      `[kyoli-gam/gateway] dashboard asset read failed path=${escapeControlCharacters(filePath)} code=${code}: check that the file is readable by the gateway process (permissions, storage health) or rebuild the dashboard bundle.`,
     );
     this.name = "DashboardAssetReadError";
   }
+}
+
+// The path comes from a percent-decoded request, so it is attacker-chosen.
+// JSON string escaping neutralizes C0 controls (newline, ESC); DEL, the C1
+// range and the Unicode line separators are escaped on top so no raw control
+// byte can reach a log line.
+function escapeControlCharacters(value: string): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-\u009f\u2028\u2029]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 }
 
 export interface Gateway {
@@ -695,8 +706,8 @@ async function handleDashboardRequest(
     return await serveDashboardAsset(url, dashboardAssetsDir, request.method === "HEAD");
   } catch (error) {
     // Fail typed (B-W7-139.1): an asset that exists but cannot be read is a
-    // server fault, never a "not found". The log line names the local file;
-    // the response names only the request path and the errno code.
+    // server fault, never a "not found". The log line names the local file
+    // (escaped); the response names only the request path and the errno code.
     if (error instanceof DashboardAssetReadError) {
       console.error(error.message);
       return dashboardAssetReadFailed(url.pathname, error.code);
@@ -725,10 +736,22 @@ async function serveDashboardAsset(
   return readDashboardAsset("index.html", dashboardAssetsDir, isHead, { cache: "no-store" });
 }
 
-// A path that is absent in this root (ENOENT) or routes through a regular
-// file as if it were a directory (ENOTDIR) is genuinely "not here": try the
-// next root. Every other read failure (EACCES, EISDIR, EIO, ...) is real.
-const DASHBOARD_ASSET_ABSENT_CODES = new Set(["ENOENT", "ENOTDIR"]);
+// Which read failures mean "no such asset" (404, no log) versus a server-side
+// fault (typed 500): the criterion is who chose the condition. These errnos
+// are properties of the CLIENT-CHOSEN path shape - missing (ENOENT), routed
+// through a file (ENOTDIR), over the name limit (ENAMETOOLONG), a symlink
+// loop (ELOOP), a directory (EISDIR), or an unusable name (EINVAL) - so any
+// request can trigger them and none says anything about server health. Every
+// other errno (EACCES, EPERM, EIO, EMFILE, ...) is a fault of the server's
+// own files or resources and fails loud.
+const DASHBOARD_ASSET_ABSENT_CODES: ReadonlySet<string> = new Set([
+  "ENOENT",
+  "ENOTDIR",
+  "ENAMETOOLONG",
+  "ELOOP",
+  "EISDIR",
+  "EINVAL",
+]);
 
 async function readDashboardAsset(
   relativePath: string,
