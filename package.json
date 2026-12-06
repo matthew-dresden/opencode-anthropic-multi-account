@@ -1,0 +1,37 @@
+{
+  "name": "opencode-anthropic-multi-account",
+  "version": "1.0.7",
+  "description": "OpenCode plugin for Anthropic multi-account management with automatic rate limit switching",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "keywords": [
+    "opencode",
+    "plugin",
+    "anthropic",
+    "claude",
+    "multi-account",
+    "rate-limit"
+  ],
+  "author": "yuka",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/matthew-dresden/opencode-anthropic-multi-account.git"
+  },
+  "dependencies": {
+    "@opencode-ai/plugin": "^1.18.25",
+    "valibot": "^1.4.2"
+  }
+}
