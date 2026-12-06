@@ -2149,6 +2149,71 @@ describe("gateway routing", () => {
     expect(JSON.stringify(corrupt.events.find((event) => event.event === "response.failed")?.data)).toContain("(7 bytes)");
   });
 
+  const corruptFrameData = ["[1,2]", "42", '"text"', "null", "true", "not json", "[truncated"];
+  const corruptFrameFraming = [
+    { label: "terminated", tail: ["", "event: message_stop", sseMessageStop, "", ""] },
+    { label: "unterminated at EOF", tail: [] },
+  ];
+
+  for (const data of corruptFrameData) {
+    for (const framing of corruptFrameFraming) {
+      it(`fails the stream exactly once, never completing, on a ${framing.label} non-object data frame ${JSON.stringify(data)} (B-W7-139.5)`, async () => {
+        const { text, events } = await bridgeStreamEvents([
+          "event: message_start", sseMessageStart, "",
+          "event: content_block_start", sseBlockStart, "",
+          "event: content_block_delta", `data: ${data}`,
+          ...framing.tail,
+        ]);
+
+        const names = events.map((event) => event.event);
+        expect(names.filter((name) => name === "response.failed")).toHaveLength(1);
+        expect(names).not.toContain("response.completed");
+        const failed = events.find((event) => event.event === "response.failed")?.data.response as {
+          status: string;
+          error: { type: string; message: string };
+        };
+        expect(failed.status).toBe("failed");
+        expect(failed.error.type).toBe("upstream_error");
+        expect(failed.error.message).toBe(
+          `Claude bridge stream carried a corrupt SSE data frame (${Buffer.byteLength(data)} bytes) that is not a JSON object. Retry the request; if it persists, check the upstream connection for truncation or proxy interference.`,
+        );
+        expect(text).not.toContain(`data: ${data}`);
+      });
+    }
+  }
+
+  it("emits output_index 1 on every tool event of a tool_use block that follows a text block (the B-W7-139.6 producer guard)", async () => {
+    const delta = (index: number, delta: Record<string, unknown>) => [
+      "event: content_block_delta",
+      `data: ${JSON.stringify({ type: "content_block_delta", index, delta })}`,
+      "",
+    ];
+    const { events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: content_block_start", sseBlockStart, "",
+      ...delta(0, { type: "text_delta", text: "thinking" }),
+      "event: content_block_stop", 'data: {"type":"content_block_stop","index":0}', "",
+      "event: content_block_start",
+      'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_2","name":"shell_command","input":{}}}', "",
+      ...delta(1, { type: "input_json_delta", partial_json: '{"cmd":"ls"}' }),
+      "event: content_block_stop", 'data: {"type":"content_block_stop","index":1}', "",
+      "event: message_stop", sseMessageStop, "",
+      "",
+    ]);
+
+    const toolEvents = events.filter((event) =>
+      ["response.output_item.added", "response.function_call_arguments.delta", "response.function_call_arguments.done", "response.output_item.done"]
+        .includes(event.event) && (event.data.item as { type?: string } | undefined)?.type !== "message");
+    expect(toolEvents.map((event) => event.event)).toEqual([
+      "response.output_item.added",
+      "response.function_call_arguments.delta",
+      "response.function_call_arguments.done",
+      "response.output_item.done",
+    ]);
+    expect(toolEvents.map((event) => event.data.output_index)).toEqual([1, 1, 1, 1]);
+    expect(events.map((event) => event.event)).toContain("response.completed");
+  });
+
   it("forwards only frames with data over a Claude bridge WebSocket and skips frames of only empty data lines (B-W7-139.5)", async () => {
     const claude = claudeBridgeProvider(async () =>
       new Response(
