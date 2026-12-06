@@ -322,7 +322,7 @@ describe("model.request - provider and base URL gating (the Bearer token never l
     expect(Object.keys(event.headers).filter((key) => key.toLowerCase() === "x-api-key")).toEqual([]);
   });
 
-  test("the default allowed host comes from the detected OAuth config's baseApiUrl", async () => {
+  test("the default trusted origin comes from the detected OAuth config's baseApiUrl", async () => {
     const env = await setupTestEnv();
     resetOAuthConfigDetectionForTest();
     setOAuthConfigDetectionOverridesForTest({ findCCBinary: () => null });
@@ -332,9 +332,9 @@ describe("model.request - provider and base URL gating (the Bearer token never l
         getActiveAccessToken: async () => "fixture-access-token",
         buildHeaders: () => ({}),
       });
-      const detectedHost = new URL(FALLBACK.baseApiUrl).origin;
+      const detectedOrigin = new URL(FALLBACK.baseApiUrl).origin;
 
-      const accepted = makeEvent({ baseURL: `${detectedHost}/v1` });
+      const accepted = makeEvent({ baseURL: `${detectedOrigin}/v1` });
       await handler(accepted);
       expect(accepted.headers.authorization).toBe("Bearer fixture-access-token");
 
