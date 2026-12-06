@@ -15,10 +15,10 @@ import { createV241Ctx, setupTestEnv } from "./helpers";
  *   "Plugin must export a default definition with an id and an effect or setup
  *    function. (cause: SchemaError(Missing key at [\"default\"]))"
  *
- * The 1.0.4/1.0.5 distributions dropped the default definition that the previously
- * shipped distribution exported
- * (`export { ClaudeMultiAuthPlugin, v241Definition as default }`), which is the
- * exact load failure observed in opencode.log under v2.4.5.
+ * v1.0.0 exported the default definition
+ * (`export { ClaudeMultiAuthPlugin, v241Definition as default }`); every release
+ * from v1.0.1 onward (through v1.0.5) dropped it, which is the exact load failure
+ * observed in opencode.log under v2.4.5.
  *
  * The promise adapter ignores v1-style hooks objects returned from `setup` (only
  * a returned function is treated as cleanup), so the definition's setup must wire
