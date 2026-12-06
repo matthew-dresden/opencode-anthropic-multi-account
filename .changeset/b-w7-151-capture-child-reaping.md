@@ -1,0 +1,9 @@
+---
+"opencode-multi-account-core": patch
+"opencode-anthropic-multi-account": patch
+"opencode-codex-multi-account": patch
+---
+
+Fix: the claude fingerprint-capture child is always terminated (B-W7-151).
+
+The throwaway `claude --print -p hi` child spawned by the live fingerprint refresh and the template-drift check used to be killed only on timeout, and only the direct child: a descendant it left behind survived every outcome, and a capture still in flight when the host process exited (or was interrupted) left the `claude` running forever, starving later work on a busy machine. The two capture sites now share one helper that runs the child in its own process group (POSIX) and terminates the whole group on success, failure, timeout, and parent exit (`exit`, SIGINT, SIGTERM, SIGHUP): SIGTERM, then SIGKILL after a bounded grace, and the capture call settles only after the child has exited. The grace is configurable with `KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS` (non-negative integer milliseconds, default 2000); a malformed value fails the capture typed. Windows force-kills the process tree with `taskkill /T /F` (not exercised by the automated tests). A parent killed with SIGKILL cannot be intercepted, so its capture child is not reaped in that case.

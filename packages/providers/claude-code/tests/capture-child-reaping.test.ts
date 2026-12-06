@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +12,7 @@ import {
   type FakeClaude,
   type FakeClaudeMode,
 } from "./helpers/fake-capture-claude";
-import { isAlive, killIfAlive, waitForCapturePids, waitForPidGone } from "./helpers/process-liveness";
+import { isAlive, killIfAlive, waitForCapturePids, waitForPidGone, waitForProcessExit } from "./helpers/process-liveness";
 
 // B-W7-151: the capture child (and its descendants) must be gone whenever the
 // capture helper's promise settles - and when the parent process exits mid
@@ -22,6 +21,9 @@ import { isAlive, killIfAlive, waitForCapturePids, waitForPidGone } from "./help
 
 const CAPTURE_TIMEOUT_ENV = "KYOLI_TEST_CAPTURE_TIMEOUT_MS";
 const DEFAULT_CAPTURE_TIMEOUT_MS = 4_000;
+// Generous per-test ceiling: each case waits on real processes (and the
+// readiness bounds in helpers/process-liveness) on a possibly loaded host.
+const TEST_TIMEOUT_MS = 90_000;
 const GRACE_ENV = "KYOLI_CLAUDE_CAPTURE_KILL_GRACE_MS";
 const GRACE_PROBE_MS = 1_500;
 const GRACE_SLACK_MS = 100;
@@ -101,7 +103,7 @@ async function expectCaptureTreeGone(fake: FakeClaude): Promise<void> {
   await waitForPidGone(pids.grandchild, "the spawned claude's grandchild");
 }
 
-describe.each(SITES)("$name reaps its capture child", (site) => {
+describe.each(SITES)("$name reaps its capture child", { timeout: TEST_TIMEOUT_MS }, (site) => {
   it("after a clean exit that leaves a grandchild behind", async () => {
     const fake = await installFake("exit-clean");
     const message = await site.run(readCaptureTimeoutMs());
@@ -116,14 +118,14 @@ describe.each(SITES)("$name reaps its capture child", (site) => {
     await expectCaptureTreeGone(fake);
   });
 
-  it("after the capture times out", { timeout: 60_000 }, async () => {
+  it("after the capture times out", async () => {
     const fake = await installFake("hang");
     const message = await site.run(readCaptureTimeoutMs());
     expect(message).toMatch(/timed out/i);
     await expectCaptureTreeGone(fake);
   });
 
-  it("after the capture times out and the child ignores SIGTERM (SIGKILL escalation)", { timeout: 60_000 }, async () => {
+  it("after the capture times out and the child ignores SIGTERM (SIGKILL escalation)", async () => {
     const fake = await installFake("hang-ignore-sigterm");
     process.env[GRACE_ENV] = "0";
     const message = await site.run(readCaptureTimeoutMs());
@@ -131,7 +133,7 @@ describe.each(SITES)("$name reaps its capture child", (site) => {
     await expectCaptureTreeGone(fake);
   });
 
-  it("only escalates to SIGKILL after the configured grace (a SIGTERM-ignoring child survives the grace)", { timeout: 60_000 }, async () => {
+  it("only escalates to SIGKILL after the configured grace (a SIGTERM-ignoring child survives the grace)", async () => {
     const fake = await installFake("hang-ignore-sigterm");
     process.env[GRACE_ENV] = String(GRACE_PROBE_MS);
     const timeoutMs = readCaptureTimeoutMs();
@@ -160,8 +162,21 @@ async function runParentThenEnd(site: CaptureSite, end: ParentEnd): Promise<Fake
     await writeFile(
       scriptPath,
       `
-import { existsSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { join } from "node:path";
+// Record every process.kill the capture cleanup issues, so a leak report shows
+// whether the cleanup ran and what the OS answered.
+const realKill = process.kill.bind(process);
+process.kill = (pid, signal) => {
+  try {
+    const result = realKill(pid, signal);
+    writeSync(2, \`kill(\${pid}, \${signal}) ok\\n\`);
+    return result;
+  } catch (error) {
+    writeSync(2, \`kill(\${pid}, \${signal}) threw \${error.code}\\n\`);
+    throw error;
+  }
+};
 const mod = await import(${JSON.stringify(moduleUrl)});
 void ${site.scriptCall}.catch(() => {});
 if (process.env.PARENT_END === "exit") {
@@ -190,15 +205,19 @@ if (process.env.PARENT_END === "exit") {
     try {
       const pids = await waitForCapturePids(fake.dir);
       if (end !== "exit") parent.kill(end);
-      const [code, signal] = (await once(parent, "exit")) as [number | null, NodeJS.Signals | null];
+      const { code, signal } = await waitForProcessExit(parent, () => `the capture parent (stderr: ${parentStderr})`);
       if (end === "exit") {
         expect({ code, signal }, parentStderr).toEqual({ code: 0, signal: null });
       } else {
         // The cleanup handler must not swallow the signal: the parent still dies of it.
         expect({ code, signal }, parentStderr).toEqual({ code: null, signal: end });
       }
-      await waitForPidGone(pids.child, "the spawned claude");
-      await waitForPidGone(pids.grandchild, "the spawned claude's grandchild");
+      try {
+        await waitForPidGone(pids.child, "the spawned claude");
+        await waitForPidGone(pids.grandchild, "the spawned claude's grandchild");
+      } catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}; the capture parent's stderr: ${parentStderr || "(empty)"}`);
+      }
     } finally {
       if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
     }
@@ -209,7 +228,7 @@ if (process.env.PARENT_END === "exit") {
 }
 
 describe.each(SITES)("$name reaps its capture child when the parent process ends mid-capture", (site) => {
-  it.each(["exit", "SIGTERM", "SIGINT"] as const)("on parent %s", { timeout: 60_000 }, async (end) => {
+  it.each(["exit", "SIGTERM", "SIGINT"] as const)("on parent %s", { timeout: TEST_TIMEOUT_MS }, async (end) => {
     const fake = await runParentThenEnd(site, end);
     const pids = await waitForCapturePids(fake.dir);
     expect(isAlive(pids.child)).toBe(false);

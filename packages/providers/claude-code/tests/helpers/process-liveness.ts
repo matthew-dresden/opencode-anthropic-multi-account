@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -8,7 +8,7 @@ import { join } from "node:path";
 const READY_BOUND_ENV = "KYOLI_TEST_READY_BOUND_MS";
 const GONE_BOUND_ENV = "KYOLI_TEST_GONE_BOUND_MS";
 const DEFAULT_READY_BOUND_MS = 20_000;
-const DEFAULT_GONE_BOUND_MS = 3_000;
+const DEFAULT_GONE_BOUND_MS = 15_000;
 const POLL_INTERVAL_MS = 20;
 
 function readBound(name: string, fallback: number): number {
@@ -26,11 +26,12 @@ export interface CapturePids {
   grandchild: number;
 }
 
-// A zombie (state Z) has already exited and only awaits its reaper (init, for
-// an orphan - which can lag on a loaded host); it is not a running process.
+// A zombie (Z), dead (X) or exiting (macOS E) process has been killed and only
+// awaits its reaper (init, for an orphan - which can lag on a loaded host); it
+// is not a running process.
 function isZombie(pid: number): boolean {
   const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
-  return state.startsWith("Z");
+  return /^[ZX]|E/.test(state);
 }
 
 function describeProcess(pid: number): string {
@@ -94,6 +95,30 @@ export async function waitForCapturePids(dir: string): Promise<CapturePids> {
   return await pollUntil(() => readCapturePids(dir), readBound(READY_BOUND_ENV, DEFAULT_READY_BOUND_MS), () => `the fake claude never published its pid files in ${dir}`);
 }
 
+/** Resolves with the process's exit status; fails (naming `label()`) when it has not exited within the readiness bound. */
+export async function waitForProcessExit(
+  child: ChildProcess,
+  label: () => string,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return { code: child.exitCode, signal: child.signalCode };
+  }
+  const boundMs = readBound(READY_BOUND_ENV, DEFAULT_READY_BOUND_MS);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+        child.once("exit", (code, signal) => resolve({ code, signal }));
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label()} did not exit within ${boundMs}ms`)), boundMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Resolves once `kill(pid, 0)` reports ESRCH; fails with the live pid named otherwise. */
 export async function waitForPidGone(pid: number, label: string): Promise<void> {
   await pollUntil(
@@ -105,5 +130,10 @@ export async function waitForPidGone(pid: number, label: string): Promise<void> 
 
 /** Test teardown: SIGKILLs whatever a failing assertion left running. */
 export function killIfAlive(pid: number): void {
-  if (isAlive(pid)) process.kill(pid, "SIGKILL");
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    // Already gone is the goal state.
+    if (!(error instanceof Error) || !("code" in error) || error.code !== "ESRCH") throw error;
+  }
 }

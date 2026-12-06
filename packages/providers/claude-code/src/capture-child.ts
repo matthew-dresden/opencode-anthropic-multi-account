@@ -1,4 +1,5 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { writeSync } from "node:fs";
 
 /**
  * Shared spawn + teardown for the throwaway `claude --print -p hi` capture
@@ -92,8 +93,9 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-// True while the group still has a member that is not a zombie. A zombie has
-// already exited and only awaits its reaper.
+// True while the group still has a member that is running. A zombie (Z), a
+// dead entry (X) and a process already exiting (macOS E) have been killed and
+// only await their reaper.
 function groupHasLiveMembers(pgid: number): boolean {
   let table: string;
   try {
@@ -106,7 +108,7 @@ function groupHasLiveMembers(pgid: number): boolean {
   }
   return table.split("\n").some((line) => {
     const [group, state] = line.trim().split(/\s+/);
-    return Number(group) === pgid && state !== undefined && !state.startsWith("Z");
+    return Number(group) === pgid && state !== undefined && !/^[ZX]|E/.test(state);
   });
 }
 
@@ -119,14 +121,15 @@ function groupHasLiveMembers(pgid: number): boolean {
 // child spawning its own helpers hits exactly that window. The group belongs
 // to this user's own child, so EPERM is never a real permission problem here:
 // it is retried (each retry first inspects the group) until the group has no
-// live member or `boundMs` elapses, in which case it fails typed.
+// live member or `boundMs` elapses - always after at least one retry - in
+// which case it fails typed.
 function signalGroup(pid: number, signal: NodeJS.Signals, boundMs: number): void {
   if (process.platform === "win32") {
     killWindowsTree(pid);
     return;
   }
   const deadline = Date.now() + boundMs;
-  for (;;) {
+  for (let attempt = 1; ; attempt += 1) {
     try {
       process.kill(-pid, signal);
       return;
@@ -139,7 +142,7 @@ function signalGroup(pid: number, signal: NodeJS.Signals, boundMs: number): void
         );
       }
       if (!groupHasLiveMembers(pid)) return;
-      if (Date.now() >= deadline) {
+      if (attempt > 1 && Date.now() >= deadline) {
         throw new CaptureChildError(
           `${COMPONENT}: ${signal} to the process group of pid ${pid} kept failing with EPERM for ${boundMs}ms (bound: ${CAPTURE_KILL_GRACE_ENV}) while the group still has live members - the capture child may still be running; terminate it manually`,
           { cause },
@@ -200,6 +203,10 @@ function createSignalHandler(signal: ParentExitSignal): () => void {
   return () => {
     try {
       killLiveGroupsSync();
+    } catch (error) {
+      // The re-raise below terminates the process before an uncaught throw
+      // could print, so the failure is written to stderr (fd 2) directly.
+      writeSync(2, `${describeError(error)}\n`);
     } finally {
       // A signal listener replaces the default terminate-on-signal action.
       // Drop ours; when nobody else handles the signal, re-raise it so the
@@ -235,11 +242,10 @@ function uninstallParentExitHandlers(): void {
 
 function registerLiveGroup(pid: number, graceMs: number): void {
   liveCaptureGroups.set(pid, graceMs);
-  installParentExitHandlers();
 }
 
-function unregisterLiveGroup(pid: number): void {
-  liveCaptureGroups.delete(pid);
+function unregisterLiveGroup(pid: number | undefined): void {
+  if (pid !== undefined) liveCaptureGroups.delete(pid);
   if (liveCaptureGroups.size === 0) uninstallParentExitHandlers();
 }
 
@@ -254,18 +260,34 @@ export async function runCaptureChild(options: CaptureChildOptions): Promise<Cap
   // Read before spawning so a malformed value fails with no child to reap.
   const graceMs = readCaptureKillGraceMs();
 
+  // The handlers must be live BEFORE the child exists: once spawn() returns the
+  // child can already be running, and a signal that lands before the handlers
+  // are installed would take the default action and kill this process with the
+  // capture child still running. (JS handlers cannot run between spawn() and
+  // registerLiveGroup(), so the group is always registered by the time they do.)
+  installParentExitHandlers();
+
   return await new Promise<CaptureChildResult>((resolve, reject) => {
-    const child = spawn(options.command, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "ignore", "pipe"],
-      // POSIX: own process group so the whole subtree can be signalled.
-      // Windows: detaching opens a separate console and is not needed - the
-      // tree is killed with taskkill /T.
-      detached: process.platform !== "win32",
-      windowsHide: options.windowsHide,
-      windowsVerbatimArguments: options.windowsVerbatimArguments,
-    });
+    let child: ChildProcess;
+    try {
+      child = spawn(options.command, options.args, {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["ignore", "ignore", "pipe"],
+        // POSIX: own process group so the whole subtree can be signalled.
+        // Windows: detaching opens a separate console and is not needed - the
+        // tree is killed with taskkill /T.
+        detached: process.platform !== "win32",
+        windowsHide: options.windowsHide,
+        windowsVerbatimArguments: options.windowsVerbatimArguments,
+      });
+    } catch (error) {
+      // spawn() throws synchronously for invalid options: no child exists, so
+      // the handlers installed above have nothing to guard.
+      unregisterLiveGroup(undefined);
+      reject(error);
+      return;
+    }
 
     const pid = child.pid;
     let stderrText = "";
@@ -282,7 +304,7 @@ export async function runCaptureChild(options: CaptureChildOptions): Promise<Cap
       settled = true;
       clearTimeout(timeoutTimer);
       clearTimeout(graceTimer);
-      if (pid !== undefined) unregisterLiveGroup(pid);
+      unregisterLiveGroup(pid);
       settle();
     };
 
