@@ -10,6 +10,7 @@ import {
 import { generatePKCE, generateState } from "../oauth/pkce";
 import { refreshToken } from "../oauth/token";
 import { deliverLogWithStderrFallback } from "../shared/log-delivery";
+import { createEmptyPoolAuth } from "./empty-auth";
 import { METHOD_ID } from "./integration-registration";
 import type { AccountMetadataPatch, AddAccountResult } from "opencode-multi-account-core";
 import type {
@@ -172,21 +173,13 @@ export function createAuthorize(deps: AuthorizeDeps): () => Promise<IntegrationO
 
         // Enter the pool through the fork's own account-creation path (owner login writes
         // the pool store; the credential surface is returned to the host from this value).
-        // The manager is created with empty auth: `initialize` seeds `currentAuth` as a
-        // bare account on an empty store, which would dedupe the addAccount below and
-        // lose the email/metadata (multi-account-core account-manager initialize L137-143).
+        // The manager is created with an empty seed auth (see createEmptyPoolAuth) so the
+        // addAccount below keeps the email/metadata.
         const metadata: AccountMetadataPatch = {
           accountId: tokens.account?.uuid,
           accountUuid: tokens.account?.uuid,
         };
-        const emptyAuth: CredentialOAuth = {
-          type: "oauth",
-          methodID: METHOD_ID,
-          refresh: "",
-          access: "",
-          expires: 0,
-        };
-        const manager = await AccountManager.create(new AccountStore(), emptyAuth, client);
+        const manager = await AccountManager.create(new AccountStore(), createEmptyPoolAuth(), client);
         const outcome = await manager.addAccount(credential, tokens.account?.email_address, metadata);
         await reportAddAccountOutcome(client, outcome);
 

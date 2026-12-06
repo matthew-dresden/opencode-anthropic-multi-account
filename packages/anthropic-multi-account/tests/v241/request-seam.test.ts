@@ -1,7 +1,8 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { createMockClient, createV241Ctx, setupTestEnv, waitForStorage } from "../helpers";
+import { createMockClient, createV241Ctx, readStorageFile, setupTestEnv, waitForStorage } from "../helpers";
+import { CorruptStorageError } from "opencode-multi-account-core";
 import { AccountStore } from "../../src/accounts/store";
 import {
   FALLBACK,
@@ -221,6 +222,82 @@ describe("createPoolAccessors (default wiring against the real pool store)", () 
   });
 });
 
+describe("createPoolAccessors - rotateOnFailure outcomes", () => {
+  async function seedTwoAccountPool() {
+    const store = new AccountStore();
+    const base = {
+      planTier: "",
+      addedAt: 1,
+      lastUsed: 1,
+      enabled: true,
+      consecutiveAuthFailures: 0,
+      isAuthDisabled: false,
+    };
+    await store.addAccount({ ...base, uuid: "uuid-1", email: "one@example.com", refreshToken: "refresh-1", accessToken: "fixture-access-token", expiresAt: Date.now() + 3_600_000 });
+    await store.addAccount({ ...base, uuid: "uuid-2", email: "two@example.com", refreshToken: "refresh-2", accessToken: "fixture-access-token-2", expiresAt: Date.now() + 3_600_000 });
+    await store.setActiveUuid("uuid-1");
+  }
+
+  test("rotateOnFailure(429) rate-limits the active account and swaps without counting an auth failure", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedTwoAccountPool();
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const client = createMockClient();
+
+      await createPoolAccessors({ client }).rotateOnFailure(429);
+
+      const storage = await waitForStorage(testEnv.dir, (current) => current.activeAccountUuid !== "uuid-1");
+      const limited = storage.accounts.find((account) => account.uuid === "uuid-1")!;
+      expect(limited.rateLimitResetAt).toBeGreaterThan(Date.now());
+      expect(limited.consecutiveAuthFailures).toBe(0);
+      expect(storage.activeAccountUuid).toBe("uuid-2");
+      expect(client.logs).toHaveLength(0);
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test("rotateOnFailure with a status that is neither 401 nor 429 changes nothing", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedTwoAccountPool();
+      const before = await readStorageFile(testEnv.dir);
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const client = createMockClient();
+
+      await createPoolAccessors({ client }).rotateOnFailure(500);
+
+      expect(await readStorageFile(testEnv.dir)).toEqual(before);
+      expect(client.logs).toHaveLength(0);
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test.each([401, 429])("rotateOnFailure(%i) with no active account warns that no rotation happened", async (status) => {
+    const testEnv = await setupTestEnv();
+    try {
+      // An empty pool: no account is active, so there is nothing to mark or swap.
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const client = createMockClient();
+
+      await createPoolAccessors({ client }).rotateOnFailure(status);
+
+      expect(client.logs).toHaveLength(1);
+      const entry = client.logs[0]!;
+      expect(entry.level).toBe("warn");
+      expect(entry.message).toContain(String(status));
+      expect(entry.message).toMatch(/no active account/i);
+      expect(entry.message).toMatch(/no rotation happened/i);
+      expect(entry.extra).toMatchObject({ status });
+      await expect(readStorageFile(testEnv.dir)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+});
+
 describe("createPoolAccessors - auth-disabled pool (FIX 3, #2870)", () => {
   test("getActiveAccessToken returns null when the active account is auth-disabled (API-key fallback preserved)", async () => {
     const testEnv = await setupTestEnv();
@@ -289,6 +366,12 @@ describe("model.request - provider and base URL gating (the Bearer token never l
     ["a foreign base URL", { baseURL: "https://evil.example/v1" }],
     ["a look-alike host that merely contains the anthropic host", { baseURL: `${ALLOWED_BASE_API_URL}.evil.example/v1` }],
     ["a malformed base URL", { baseURL: "not a url" }],
+    ["the same host over http (scheme downgrade)", { baseURL: `${ALLOWED_BASE_API_URL.replace("https:", "http:")}/v1` }],
+    ["the same host on an alternate port", { baseURL: `${ALLOWED_BASE_API_URL}:8443/v1` }],
+    ["userinfo that makes the anthropic host a credential and another host the target", { baseURL: `${ALLOWED_BASE_API_URL}@evil.example/v1` }],
+    ["the anthropic host with a trailing dot", { baseURL: `${ALLOWED_BASE_API_URL}./v1` }],
+    ["a punycode homograph of the anthropic host (Cyrillic a)", { baseURL: ALLOWED_BASE_API_URL.replace("https://a", "https://\u0430") + "/v1" }],
+    ["an alternate scheme with the same host", { baseURL: ALLOWED_BASE_API_URL.replace("https:", "wss:") }],
   ] as Array<[string, Partial<ModelRequestEvent>]>)("does not touch headers or fetch a token for %s", async (_label, overrides) => {
     const { handler, getActiveAccessToken } = await makeHandler();
     const event = makeEvent(overrides);
@@ -302,7 +385,9 @@ describe("model.request - provider and base URL gating (the Bearer token never l
 
   test.each([
     ["no base URL", undefined],
-    ["the anthropic host base URL", `${ALLOWED_BASE_API_URL}/v1`],
+    ["the anthropic origin base URL with a path", `${ALLOWED_BASE_API_URL}/v1`],
+    ["the anthropic origin base URL without a path", ALLOWED_BASE_API_URL],
+    ["the anthropic origin with the explicit default https port", `${ALLOWED_BASE_API_URL}:443/v1`],
   ])("injects the Bearer token for %s", async (_label, baseURL) => {
     const { handler } = await makeHandler();
     const event = makeEvent({ baseURL });
@@ -314,7 +399,7 @@ describe("model.request - provider and base URL gating (the Bearer token never l
     expect(Object.keys(event.headers).filter((key) => key.toLowerCase() === "x-api-key")).toEqual([]);
   });
 
-  test("the default allowed host comes from the detected OAuth config's baseApiUrl", async () => {
+  test("the default trusted origin comes from the detected OAuth config's baseApiUrl", async () => {
     const env = await setupTestEnv();
     resetOAuthConfigDetectionForTest();
     setOAuthConfigDetectionOverridesForTest({ findCCBinary: () => null });
@@ -324,9 +409,9 @@ describe("model.request - provider and base URL gating (the Bearer token never l
         getActiveAccessToken: async () => "fixture-access-token",
         buildHeaders: () => ({}),
       });
-      const detectedHost = new URL(FALLBACK.baseApiUrl).origin;
+      const detectedOrigin = new URL(FALLBACK.baseApiUrl).origin;
 
-      const accepted = makeEvent({ baseURL: `${detectedHost}/v1` });
+      const accepted = makeEvent({ baseURL: `${detectedOrigin}/v1` });
       await handler(accepted);
       expect(accepted.headers.authorization).toBe("Bearer fixture-access-token");
 
@@ -340,15 +425,36 @@ describe("model.request - provider and base URL gating (the Bearer token never l
     }
   });
 
-  test("an unparsable detected baseApiUrl fails typed instead of allowing every host", async () => {
+  test.each([
+    ["an unparsable", "not a url", /not a valid URL/],
+    ["a non-https (http)", "http://api.fixture-anthropic.example", /must use https/],
+    ["a non-https (ws)", "ws://api.fixture-anthropic.example", /must use https/],
+  ])("%s detected baseApiUrl fails typed instead of trusting any origin", async (_label, configured, detail) => {
     const { createModelRequestHandler } = await import("../../src/v241/request-seam");
+    const { HostContractError } = await import("../../src/v241/errors");
+    const getActiveAccessToken = vi.fn(async () => "fixture-access-token");
     const handler = createModelRequestHandler({
-      getActiveAccessToken: async () => "fixture-access-token",
-      resolveBaseApiUrl: async () => "not a url",
+      getActiveAccessToken,
+      resolveBaseApiUrl: async () => configured,
     });
-    await expect(handler(makeEvent({ baseURL: "https://x.example" }))).rejects.toMatchObject({
-      name: "HostContractError",
-    });
+    const event = makeEvent({ baseURL: "https://x.example" });
+    const before = { ...event.headers };
+
+    const failure = await handler(event).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(HostContractError);
+    const typed = failure as InstanceType<typeof HostContractError>;
+    expect(typed.component).toBe("v241 request seam");
+    expect(typed.input).toMatch(detail);
+    expect(typed.remediation).toMatch(/baseApiUrl/);
+    // The error text carries no credential material and never echoes the configured URL.
+    expect(typed.message).not.toContain("fixture-access-token");
+    expect(typed.message).not.toContain(configured);
+    expect(getActiveAccessToken).not.toHaveBeenCalled();
+    expect(event.headers).toEqual(before);
   });
 });
 
@@ -389,7 +495,13 @@ describe("request seam failure paths surface (never swallowed)", () => {
       await fs.writeFile(join(env.dir, ACCOUNTS_FILENAME), "{ this is not json", "utf-8");
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const accessors = createPoolAccessors({ client: createMockClient() });
-      await expect(call(accessors as never)).rejects.toBeInstanceOf(Error);
+      await expect(call(accessors as never)).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof CorruptStorageError
+          && error.reason === "parse"
+          && error.path === join(env.dir, ACCOUNTS_FILENAME),
+        "a CorruptStorageError (reason parse) for the pool store path",
+      );
     } finally {
       await env.cleanup();
     }
@@ -402,7 +514,10 @@ describe("request seam failure paths surface (never swallowed)", () => {
       await fs.writeFile(storePath, "{ this is not json", "utf-8");
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const accessors = createPoolAccessors({ client: createMockClient() });
-      await expect(accessors.getActiveAccessToken()).rejects.toBeInstanceOf(Error);
+      await expect(accessors.getActiveAccessToken()).rejects.toSatisfy(
+        (error: unknown) => error instanceof CorruptStorageError && error.reason === "parse" && error.path === storePath,
+        "a CorruptStorageError (reason parse) for the pool store path",
+      );
 
       await fs.rm(storePath);
       const store = new AccountStore();

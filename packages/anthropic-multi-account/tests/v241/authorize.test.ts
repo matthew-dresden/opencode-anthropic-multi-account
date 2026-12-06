@@ -432,6 +432,68 @@ describe("v241 refresh", () => {
   });
 });
 
+describe("v241 refresh - store write-back edge cases", () => {
+  const POOLED_ACCOUNT = {
+    uuid: "uuid-1", email: "owner@example.com", planTier: "", refreshToken: "fixture-refresh-token",
+    accessToken: "old-access-token", expiresAt: 1, addedAt: 1, lastUsed: 1, enabled: true,
+    consecutiveAuthFailures: 0, isAuthDisabled: false,
+  };
+  const CREDENTIAL: CredentialOAuth = {
+    type: "oauth", methodID: "claude-multi-auth", access: "old-access-token", refresh: "fixture-refresh-token", expires: 1,
+  };
+
+  test("a pool entry that disappears while the refresh is in flight fails typed with the remediation", async () => {
+    const store = new AccountStore();
+    await store.addAccount(POOLED_ACCOUNT);
+    const { createRefresh } = await import("../../src/v241/authorize");
+    const refresh = createRefresh({
+      // The refresh round trip is when a concurrent process can remove the account:
+      // the entry is gone by the time the rotated tokens are written back.
+      refreshTokenFn: async () => {
+        await store.removeAccount("uuid-1");
+        return { ok: true as const, patch: { accessToken: "new-access-token", expiresAt: Date.now() + 7_200_000, refreshToken: "new-refresh-token" } };
+      },
+      client: createMockClient(),
+    });
+
+    const failure = await refresh(CREDENTIAL).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(TokenRefreshError);
+    const message = (failure as Error).message;
+    expect(message).toMatch(/pool entry disappeared while the refresh was in flight/);
+    expect(message).toMatch(/Remediation:/);
+    expect(message).not.toContain("new-refresh-token");
+    expect((await readStorageFile(testDir)).accounts).toHaveLength(0);
+  });
+
+  test("a refresh patch without a refreshToken keeps the stored and returned refresh token and updates the access token", async () => {
+    await new AccountStore().addAccount(POOLED_ACCOUNT);
+    const { createRefresh } = await import("../../src/v241/authorize");
+    const expiresAt = Date.now() + 7_200_000;
+    const refresh = createRefresh({
+      refreshTokenFn: async () => ({ ok: true as const, patch: { accessToken: "new-access-token", expiresAt } }),
+      client: createMockClient(),
+    });
+
+    const next = await refresh(CREDENTIAL);
+
+    expect(next).toEqual({
+      type: "oauth",
+      methodID: "claude-multi-auth",
+      access: "new-access-token",
+      refresh: "fixture-refresh-token",
+      expires: expiresAt,
+    });
+    const stored = (await readStorageFile(testDir)).accounts[0]!;
+    expect(stored.accessToken).toBe("new-access-token");
+    expect(stored.refreshToken).toBe("fixture-refresh-token");
+    expect(stored.expiresAt).toBe(expiresAt);
+  });
+});
+
 describe("v241 refresh - classified refusal surface (P2 #2870)", () => {
   test("refresh error names the permanence class; the classified detail rides the app log", async () => {
     const { createRefresh } = await import("../../src/v241/authorize");
@@ -458,10 +520,9 @@ describe("v241 refresh - classified refusal surface (P2 #2870)", () => {
 
 describe("v241 refresh - transient and permanent failures are distinct typed outcomes", () => {
   test.each([
-    [false, 503, "transient"],
-    [true, 400, "permanent"],
-    [true, undefined, "permanent"],
-  ])("permanent=%s status=%s rejects as a TokenRefreshError with class=%s", async (permanent, status, expectedClass) => {
+    [false, "transient"],
+    [true, "permanent"],
+  ])("permanent=%s rejects as a TokenRefreshError with class=%s", async (permanent, expectedClass) => {
     const store = new AccountStore();
     await store.addAccount({
       uuid: "uuid-1", email: "owner@example.com", planTier: "", refreshToken: "fixture-refresh-token",
@@ -470,7 +531,7 @@ describe("v241 refresh - transient and permanent failures are distinct typed out
     });
     const { createRefresh } = await import("../../src/v241/authorize");
     const refresh = createRefresh({
-      refreshTokenFn: async () => ({ ok: false as const, permanent, ...(status !== undefined ? { status } : {}) }),
+      refreshTokenFn: async () => ({ ok: false as const, permanent }),
       client: createMockClient(),
     });
 
@@ -498,37 +559,19 @@ describe("v241 authorize - pool expiry units convention pin (P2 #2870)", () => {
       expires_in: 28_733,
       account: { uuid: "acct-1", email_address: "pin@example.com" },
     });
-    const loadOAuthConfig = async () => ({
-      authorizeUrl: "https://claude.ai/oauth/authorize",
-      clientId: "fixture-client-id",
-      scopes: "user:profile",
-      source: "fixture" as const,
+    const authorize = createAuthorize({
+      exchangeCode,
+      loadOAuthConfig: async () => FIXTURE_OAUTH_CONFIG,
+      client: createMockClient(),
     });
-    const fs = await import("node:fs");
-    const os = await import("node:os");
-    const path = await import("node:path");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v241-units-pin-"));
-    const originalEnv = process.env.OPENCODE_CONFIG_DIR;
-    process.env.OPENCODE_CONFIG_DIR = dir;
-    try {
-      const authorize = createAuthorize({ exchangeCode, loadOAuthConfig, client: createMockClient() } as never);
-      const authorization = await authorize();
-      const credential = await (
-        authorization as { callback: (code: string) => Promise<{ expires: number }> }
-      ).callback(pasteFor(authorization, "pin-code"));
-      // convention source: credential.expires is epoch ms = now + expires_in(seconds) * 1000
-      expect(credential.expires).toBeGreaterThan(Date.now() + 28_000_000);
-      expect(credential.expires).toBeLessThan(Date.now() + 29_500_000);
-      // verbatim storage: pool expiresAt must equal credential.expires exactly (no *1000 anywhere)
-      const { ACCOUNTS_FILENAME } = await import("../../src/shared/constants");
-      const storePath = path.join(dir, ACCOUNTS_FILENAME);
-      const stored = JSON.parse(fs.readFileSync(storePath, "utf8")) as { accounts: Array<{ expiresAt: number }> };
-      expect(stored.accounts[0]?.expiresAt).toBe(credential.expires);
-    } finally {
-      if (originalEnv === undefined) delete process.env.OPENCODE_CONFIG_DIR;
-      else process.env.OPENCODE_CONFIG_DIR = originalEnv;
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const authorization = expectCodeMode(await authorize());
+    const credential = await authorization.callback(pasteFor(authorization, "pin-code"));
+    // convention source: credential.expires is epoch ms = now + expires_in(seconds) * 1000
+    expect(credential.expires).toBeGreaterThan(Date.now() + 28_000_000);
+    expect(credential.expires).toBeLessThan(Date.now() + 29_500_000);
+    // verbatim storage: pool expiresAt must equal credential.expires exactly (no *1000 anywhere)
+    const stored = await readStorageFile(testDir);
+    expect(stored.accounts[0]?.expiresAt).toBe(credential.expires);
   });
 });
 

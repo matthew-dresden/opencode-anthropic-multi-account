@@ -3,7 +3,9 @@ import { AccountStore } from "../accounts/store";
 import { getBetaHeader, getPerRequestHeaders, getStaticHeaders } from "../request/headers";
 import { getUpstreamSessionId } from "../request/upstream-request";
 import { detectOAuthConfig } from "../oauth/anthropic-oauth";
+import { deliverLogWithStderrFallback } from "../shared/log-delivery";
 import type { PluginClient } from "../shared/types";
+import { createEmptyPoolAuth } from "./empty-auth";
 import { HostContractError } from "./errors";
 import { INTEGRATION_ID } from "./integration-registration";
 import type {
@@ -29,7 +31,7 @@ export interface RequestSeamDeps {
   rotateOnFailure?: (status: number) => Promise<void>;
   /** Auth-independent, fork-owned headers (static + per-request + beta). */
   buildHeaders?: () => Record<string, string>;
-  /** The Anthropic API base URL whose host may receive the Bearer token; defaults to the detected OAuth config's baseApiUrl. */
+  /** The Anthropic API base URL whose origin (https scheme, host and port) may receive the Bearer token; defaults to the detected OAuth config's baseApiUrl. */
   resolveBaseApiUrl?: () => Promise<string>;
 }
 
@@ -37,30 +39,50 @@ async function detectedBaseApiUrl(): Promise<string> {
   return (await detectOAuthConfig()).baseApiUrl;
 }
 
-function parseHostname(url: string): string | null {
+function parseUrl(url: string): URL | null {
   try {
-    return new URL(url).hostname;
+    return new URL(url);
   } catch {
     return null;
   }
 }
 
 /**
- * True when the event's base URL points at the Anthropic API host (the host of the
- * detected baseApiUrl). A base URL that does not parse is not the Anthropic host: the
- * token is withheld (the safe side of a security gate), never sent.
+ * The trusted origin (scheme + host + port) the Bearer token may be sent to: the origin
+ * of the configured baseApiUrl. The configuration is untrusted input, so one that does
+ * not parse or is not https fails typed (never echoed, it may carry userinfo) rather
+ * than widening or silently disabling the gate.
  */
-async function isAnthropicBaseURL(baseURL: string, resolveBaseApiUrl: () => Promise<string>): Promise<boolean> {
-  const configured = await resolveBaseApiUrl();
-  const allowedHost = parseHostname(configured);
-  if (allowedHost === null) {
+function trustedOrigin(configured: string): string {
+  const parsed = parseUrl(configured);
+  if (parsed === null) {
     throw new HostContractError(
       "v241 request seam",
-      "the detected OAuth config's baseApiUrl is not a valid URL, so no host can be trusted with the Bearer token",
+      "the detected OAuth config's baseApiUrl is not a valid URL, so no origin can be trusted with the Bearer token",
       "repair the Claude Code OAuth config override (baseApiUrl) or re-run detection",
     );
   }
-  return parseHostname(baseURL) === allowedHost;
+  if (parsed.protocol !== "https:") {
+    throw new HostContractError(
+      "v241 request seam",
+      `the detected OAuth config's baseApiUrl must use https (found scheme "${parsed.protocol}"), so no origin can be trusted with the Bearer token`,
+      "repair the Claude Code OAuth config override (baseApiUrl) to an https:// URL or re-run detection",
+    );
+  }
+  return parsed.origin;
+}
+
+/**
+ * True only when the event's base URL is https and has exactly the origin (scheme, host
+ * and port) of the detected baseApiUrl. Comparing the full origin (not just the host)
+ * denies a scheme downgrade, another port, userinfo that smuggles another host, a
+ * trailing-dot host and punycode look-alikes. A base URL that does not parse is not the
+ * Anthropic origin: the token is withheld (the safe side of a security gate), never sent.
+ */
+async function isAnthropicBaseURL(baseURL: string, resolveBaseApiUrl: () => Promise<string>): Promise<boolean> {
+  const allowedOrigin = trustedOrigin(await resolveBaseApiUrl());
+  const candidate = parseUrl(baseURL);
+  return candidate !== null && candidate.protocol === "https:" && candidate.origin === allowedOrigin;
 }
 
 function deleteHeaderCaseInsensitive(headers: Record<string, string>, name: string): void {
@@ -97,8 +119,9 @@ function defaultForkHeaders(): Record<string, string> {
  * (opencode-core/src/session/model-request.ts), and `event.headers` starts as the
  * base headers: mutate it, overriding only the keys this plugin owns, so base keys
  * survive. No active pool account -> leave headers untouched (API key path keeps working).
- * Only the anthropic provider, and only requests to the Anthropic API host (an absent
- * baseURL is the provider default), ever receive the pool's Bearer token.
+ * Only the anthropic provider, and only requests to the https Anthropic API origin
+ * (scheme, host and port; an absent baseURL is the provider default), ever receive the
+ * pool's Bearer token.
  */
 export function createModelRequestHandler(
   deps: RequestSeamDeps,
@@ -161,8 +184,7 @@ export function createPoolAccessors(deps: PoolAccessorDeps): PoolAccessors {
   let managerPromise: Promise<AccountManager> | null = null;
 
   async function loadManager(): Promise<AccountManager> {
-    const emptyAuth = { type: "oauth" as const, refresh: "", access: "", expires: 0 };
-    const pending = managerPromise ?? AccountManager.create(new AccountStore(), emptyAuth, client);
+    const pending = managerPromise ?? AccountManager.create(new AccountStore(), createEmptyPoolAuth(), client);
     managerPromise = pending;
     try {
       return await pending;
@@ -189,7 +211,16 @@ export function createPoolAccessors(deps: PoolAccessorDeps): PoolAccessors {
       const manager = await loadManager();
       await manager.refresh();
       const active = manager.getActiveAccount();
-      if (!active?.uuid) return;
+      if (!active?.uuid) {
+        // Surfaced, not swallowed: the upstream failure is real but the pool has no
+        // active account to mark or swap, so the operator must know nothing rotated.
+        await deliverLogWithStderrFallback(client, {
+          level: "warn",
+          message: `Upstream responded ${status} but the pool has no active account, so no rotation happened. Add or re-enable an account with \`opencode auth login\`.`,
+          extra: { status },
+        });
+        return;
+      }
 
       if (status === 401) {
         // Count the auth failure (fork semantics: the account is disabled after
