@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { inspect } from "node:util";
 import { bearerAuthorization } from "../../src/redact";
 
@@ -13,9 +13,10 @@ import { bearerAuthorization } from "../../src/redact";
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
 
 export function randomChars(length: number): string {
-  const bytes = randomBytes(length);
+  // randomInt draws an unbiased index in [0, ALPHABET.length) from the CSPRNG
+  // (no modulo reduction of raw bytes).
   let out = "";
-  for (let i = 0; i < length; i += 1) out += ALPHABET[(bytes[i] ?? 0) % ALPHABET.length];
+  for (let i = 0; i < length; i += 1) out += ALPHABET[randomInt(ALPHABET.length)];
   return out;
 }
 
