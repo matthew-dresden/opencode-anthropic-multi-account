@@ -1,4 +1,11 @@
-import { CredentialUnavailableError, createCachedModelList, type ModelInfo } from "@kyoli-gam/core";
+import {
+  bearerAuthorization,
+  CredentialUnavailableError,
+  createCachedModelList,
+  errorMessage,
+  type ModelInfo,
+  scrubIfString,
+} from "@kyoli-gam/core";
 
 const CODEX_BACKEND_API_BASE = "https://chatgpt.com/backend-api";
 const CODEX_MODELS_ENDPOINT = `${CODEX_BACKEND_API_BASE}/codex/models`;
@@ -100,7 +107,7 @@ async function fetchCodexModelCatalogWithCredential(
   url.searchParams.set("client_version", CODEX_CLIENT_VERSION);
   const headers: Record<string, string> = {
     accept: "application/json",
-    authorization: `Bearer ${credential.value}`,
+    authorization: bearerAuthorization(credential.value, "codex model catalog"),
     originator: CODEX_ORIGINATOR,
     "user-agent": CODEX_USER_AGENT,
   };
@@ -108,7 +115,7 @@ async function fetchCodexModelCatalogWithCredential(
 
   const response = await input.fetchImpl(url, { headers }).catch((error) => {
     throw createCodexModelCatalogError(
-      `Codex model catalog request failed: ${error instanceof Error ? error.message : String(error)}`,
+      `Codex model catalog request failed: ${errorMessage(error)}`,
       "codex_model_catalog_network_error",
       { cause: error },
     );
@@ -146,7 +153,7 @@ async function fetchCodexModelCatalogWithCredential(
 function readCodexModelCatalogErrorMessage(payload: unknown): string | undefined {
   const record = readRecord(payload);
   const error = readRecord(record?.error);
-  return readString(error?.message) ?? readString(record?.message);
+  return readString(scrubIfString(error?.message)) ?? readString(record?.message);
 }
 
 function createCodexModelCatalogError(

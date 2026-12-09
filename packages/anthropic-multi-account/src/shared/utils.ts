@@ -10,6 +10,7 @@ import type { PluginClient } from "./types";
 import { ANTHROPIC_OAUTH_ADAPTER } from "./constants";
 import { getConfig } from "./config";
 import { deliverLogWithStderrFallback } from "./log-delivery";
+import { errorMessage } from "opencode-multi-account-core";
 
 export async function showToast(
   client: PluginClient,
@@ -25,7 +26,7 @@ export async function showToast(
     // itself is named on the app log channel. The record's own delivery
     // cannot vanish either (B-W7-124): a rejected sink re-emits the line
     // to stderr.
-    const failure = error instanceof Error ? error.message : String(error);
+    const failure = errorMessage(error);
     await deliverLogWithStderrFallback(client, {
       level: "error",
       message: `Toast delivery failed (TUI may be unavailable): ${failure}`,

@@ -14,6 +14,7 @@ import type {
   PluginContext,
   SessionHookOptions,
 } from "./types";
+import { bearerAuthorization } from "opencode-multi-account-core";
 
 /**
  * Decision on the 2.4.x "retry" hook: NOT registered. The fork's rotation/retry
@@ -137,7 +138,7 @@ export function createModelRequestHandler(
     // Symmetric with the x-api-key removal - a case-variant base
     // Authorization would otherwise survive alongside the injected Bearer.
     deleteHeaderCaseInsensitive(event.headers, "authorization");
-    event.headers.authorization = `Bearer ${token}`;
+    event.headers.authorization = bearerAuthorization(token, "anthropic request seam");
     // Bearer and API-key auth must never travel together on the same request.
     deleteHeaderCaseInsensitive(event.headers, "x-api-key");
     overrideHeadersCaseInsensitive(event.headers, deps.buildHeaders?.() ?? defaultForkHeaders());

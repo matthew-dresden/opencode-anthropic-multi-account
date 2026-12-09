@@ -1,4 +1,5 @@
 import { runCaptureChild } from "@kyoli-gam/provider-claude-code/capture-child";
+import { errorMessage } from "@kyoli-gam/core";
 
 /**
  * Runs `command` to completion (or `timeout` ms) and resolves with its full
@@ -36,7 +37,7 @@ export async function execFileWithTimeout(
       output: "full",
     });
   } catch (error) {
-    throw new ExecFileError(error instanceof Error ? error.message : String(error), "", "", error);
+    throw new ExecFileError(errorMessage(error), "", "", error);
   }
   if (outcome.timedOut) {
     throw new ExecFileError(`Command timed out after ${options.timeout}ms: ${commandLine}`, outcome.stdout, outcome.stderr);
@@ -63,7 +64,7 @@ export function readExecErrorOutput(error: unknown): string | undefined {
   const record = error && typeof error === "object" ? error as Record<string, unknown> : undefined;
   const stdout = typeof record?.stdout === "string" ? record.stdout : "";
   const stderr = typeof record?.stderr === "string" ? record.stderr : "";
-  const message = error instanceof Error ? error.message : "";
+  const message = errorMessage(error, "");
   const output = [message, stdout, stderr].filter(Boolean).join("\n");
   return output || undefined;
 }

@@ -4,6 +4,7 @@ import { confirm, ConfirmCancelledError } from "./confirm";
 import { getAccountLabel } from "../../shared/utils";
 import { getPlanLabel } from "../../usage";
 import type { AccountSelectionStrategy, ManagedAccount, UsageLimits } from "../../shared/types";
+import { errorMessage } from "opencode-multi-account-core";
 
 export type AuthMenuAction =
   | { type: "add" }
@@ -274,5 +275,5 @@ export function printQuotaError(account: ManagedAccount, error: string): void {
     console.log(`  📧 ${account.email}`);
   }
   console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-  console.log(`  ${ANSI.red}Error: ${error}${ANSI.reset}\n`);
+  console.log(`  ${ANSI.red}Error: ${errorMessage(error)}${ANSI.reset}\n`);
 }

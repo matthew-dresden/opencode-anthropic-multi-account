@@ -11,6 +11,7 @@ export * from "./routing";
 export * from "./storage";
 export * from "./types";
 export * from "./utils";
+export * from "./redact";
 export * from "./auth-migration";
 export * from "./ui/ansi";
 export * from "./ui/confirm";

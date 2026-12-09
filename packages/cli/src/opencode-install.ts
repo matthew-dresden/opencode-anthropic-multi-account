@@ -1,5 +1,5 @@
 import type { ModelInfo } from "@kyoli-gam/core";
-import { stripProviderPrefix } from "@kyoli-gam/core";
+import { errorMessage, scrub, stripProviderPrefix } from "@kyoli-gam/core";
 import { ModelRegistry } from "@kyoli-gam/core";
 import { createClaudeCodeProvider } from "@kyoli-gam/provider-claude-code";
 import { createCodexChatGPTProvider } from "@kyoli-gam/provider-codex-chatgpt";
@@ -348,7 +348,7 @@ export async function runInstalledOpenCode(
     const output = readExecErrorOutput(error);
     return {
       ok: false,
-      detail: output ? excerpt(output) : error instanceof Error ? error.message : String(error),
+      detail: output ? excerpt(output) : errorMessage(error),
       configPath: join(configDir, "opencode.json"),
       model: options.model ?? "",
       rootDir: options.keepTemp ? root : undefined,
@@ -567,7 +567,7 @@ async function loadModelsFromGateway(
       models: [],
       warnings: [
         `Could not reach kyoli server at ${baseUrl}; using local registry fallback.`,
-        error instanceof Error ? error.message : String(error),
+        errorMessage(error),
       ],
     };
   }
@@ -818,7 +818,7 @@ function selectRunnableOpenCodeModel(config: Record<string, unknown>): string | 
 }
 
 function excerpt(text: string, maxLength = 1200): string {
-  const compact = text.replace(/\s+/g, " ").trim();
+  const compact = scrub(text).replace(/\s+/g, " ").trim();
   if (compact.length <= maxLength) return compact;
   return `${compact.slice(0, maxLength)}...`;
 }

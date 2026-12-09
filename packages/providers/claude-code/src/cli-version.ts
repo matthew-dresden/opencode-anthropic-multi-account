@@ -1,5 +1,6 @@
 import { execFileSync as defaultExecFileSync } from "node:child_process";
 import bundledFingerprintData from "./fingerprint-data";
+import { errorMessage } from "opencode-multi-account-core";
 
 export const DEFAULT_CLI_VERSION = bundledFingerprintData.cc_version;
 const CLI_VERSION_PATTERN = /(\d+\.\d+\.\d+)/;
@@ -41,7 +42,7 @@ function describeProbeCause(cause: unknown): string {
   const code = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
     ? ` (${(cause as NodeJS.ErrnoException).code})`
     : "";
-  const message = cause instanceof Error ? cause.message : String(cause);
+  const message = errorMessage(cause);
   return `${message}${code}`;
 }
 

@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import type { GatewayWebSocket, GatewayWebSocketMessage } from "@kyoli-gam/core";
 import { WebSocketServer, type RawData, type WebSocket as WsWebSocket } from "ws";
+import { scrub, scrubIfString } from "@kyoli-gam/core";
 
 export class WebSocketUpgradeError extends Error {
   constructor(
@@ -110,14 +111,14 @@ export class NodeGatewayWebSocket implements GatewayWebSocket {
       this.#push({
         type: "close",
         code,
-        reason: reason.byteLength > 0 ? reason.toString("utf8") : undefined,
+        reason: reason.byteLength > 0 ? scrub(reason.toString("utf8")) : undefined,
       });
     });
     websocket.on("error", (error: Error) => {
       // Fail typed (B-W7-19): a socket error carries its cause through to
       // the consumer as a typed error message; repackaging it as a clean
       // close hid transport failures behind a normal shutdown.
-      this.#push({ type: "error", message: error?.message || "websocket error" });
+      this.#push({ type: "error", message: scrubIfString(error?.message) || "websocket error" });
     });
   }
 

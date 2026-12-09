@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { errorMessage } from "@kyoli-gam/core";
 
 export type AccountSelectionStrategy = "sticky" | "round-robin" | "weighted";
 export type LogLevel = "silent" | "info" | "debug";
@@ -114,7 +115,7 @@ export class CliConfigError extends Error {
   readonly path: string;
 
   constructor(path: string, cause: unknown) {
-    const reason = cause instanceof Error ? cause.message : String(cause);
+    const reason = errorMessage(cause);
     super(
       `Config file could not be loaded: ${path} (${reason}).` +
         ` Fix the config file or recreate it with 'kyoli config init --force'.`,
@@ -128,7 +129,7 @@ export class CliEnvConfigError extends Error {
   readonly source: string;
 
   constructor(source: string, cause: unknown) {
-    const reason = cause instanceof Error ? cause.message : String(cause);
+    const reason = errorMessage(cause);
     super(
       `Environment config could not be applied: ${source} (${reason}).` +
         ` Fix or unset the environment variable to fall back to the config file and defaults.`,
@@ -147,7 +148,7 @@ export class CliEnvConfigError extends Error {
  * mirror of the multi-account-core storage.ts helper (the cli has no
  * dependency on that package). */
 export function getJsonErrorPosition(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   const match = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message);
   return match === null ? "unknown" : match[1] ?? "unknown";
 }

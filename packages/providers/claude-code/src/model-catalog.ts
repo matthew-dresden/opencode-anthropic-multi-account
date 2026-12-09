@@ -13,6 +13,7 @@ import {
   setCachedClaudeCodeBaseModels,
   stripClaudeCodeContext1mTag,
 } from "./model-aliases";
+import { bearerAuthorization } from "opencode-multi-account-core";
 
 const ANTHROPIC_VERSION = "2023-06-01";
 const CLAUDE_CODE_BETA = "oauth-2025-04-20";
@@ -137,7 +138,7 @@ async function fetchClaudeCodeCatalogEntriesWithCredential(
   const response = await options.fetchImpl(url, {
     headers: {
       accept: "application/json",
-      authorization: `Bearer ${credential.value}`,
+      authorization: bearerAuthorization(credential.value, "claude-code model catalog"),
       "anthropic-version": options.anthropicVersion ?? ANTHROPIC_VERSION,
       "anthropic-beta": options.anthropicBeta ?? CLAUDE_CODE_BETA,
       ...(options.userAgent ? { "user-agent": options.userAgent } : {}),

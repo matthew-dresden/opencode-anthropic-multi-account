@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { assertPoolKeyMaterial, scrubIfString } from "opencode-multi-account-core";
 import {
   readUsageRateLimitBoundary,
   shouldRecoverRateLimitStateAfterUsage,
@@ -9,6 +10,7 @@ import {
 import type { ProviderId } from "./index";
 import type { AccountFailureClass, AccountFailurePhase } from "./provider-executor";
 import { Database } from "./sqlite";
+import { errorMessage } from "opencode-multi-account-core";
 
 export type AccountKind = "oauth";
 
@@ -306,7 +308,7 @@ export class SQLiteAccountStore implements AccountStore {
     const rows = this.db
       .query("select * from accounts order by created_at asc")
       .all() as AccountRow[];
-    return rows.map(rowToAccount);
+    return rowsToAccounts(rows, "accounts table");
   }
 
   async get(id: string): Promise<AccountRecord | undefined> {
@@ -317,14 +319,14 @@ export class SQLiteAccountStore implements AccountStore {
     const row = this.db
       .query("select * from accounts where id = ?")
       .get(id) as AccountRow | null;
-    return row ? rowToAccount(row) : undefined;
+    return row ? rowsToAccounts([row], `accounts table row ${row.id}`)[0] : undefined;
   }
 
   async listByProvider(provider: ProviderId): Promise<AccountRecord[]> {
     const rows = this.db
       .query("select * from accounts where provider = ? order by created_at asc")
       .all(provider) as AccountRow[];
-    return rows.map(rowToAccount);
+    return rowsToAccounts(rows, `accounts table (provider ${provider})`);
   }
 
   async create(input: AccountCreateInput): Promise<AccountRecord> {
@@ -559,7 +561,17 @@ interface AccountRow {
   updated_at: string;
 }
 
+// A malformed token is refused when it is WRITTEN too, so the pool can never be
+// brought into a state that the load-time whole-pool refusal would then lock.
+function assertWritableCredentials(credentials: Record<string, unknown>): void {
+  assertPoolKeyMaterial(
+    "account credentials being stored",
+    CREDENTIAL_TOKEN_FIELDS.map((field) => ({ index: 0, field, value: credentials[field] })),
+  );
+}
+
 function createAccountRecord(input: AccountCreateInput): AccountRecord {
+  assertWritableCredentials(input.credentials ?? {});
   const now = new Date().toISOString();
   const id = crypto.randomUUID();
   return {
@@ -587,6 +599,7 @@ function updateAccountRecord(
   const credentials = input.credentialsPatch
     ? { ...baseCredentials, ...input.credentialsPatch }
     : baseCredentials;
+  assertWritableCredentials(credentials);
   const credentialUpdateKind = classifyCredentialUpdate(existing.credentials, credentials, input);
   const metadata = input.metadata ?? existing.metadata;
   const metadataPatched = input.metadataPatch
@@ -953,8 +966,8 @@ function recordAccountFailure(
       ? existing.lastFailureCode ?? input.failureCode
       : input.failureCode,
     lastFailureMessage: preserveExistingReauthFailure
-      ? existing.lastFailureMessage ?? input.message
-      : input.message,
+      ? existing.lastFailureMessage ?? scrubIfString(input.message)
+      : scrubIfString(input.message),
     lastFailurePhase: preserveExistingReauthFailure
       ? existing.lastFailurePhase ?? input.failurePhase
       : input.failurePhase,
@@ -967,6 +980,27 @@ function recordAccountFailure(
     reauthRequiredReason,
     updatedAt: now,
   };
+}
+
+const CREDENTIAL_TOKEN_FIELDS = ["accessToken", "refreshToken"] as const;
+
+/**
+ * Converts account rows to records, refusing the WHOLE set when any row
+ * carries a malformed access or refresh token (typed KeyMaterialError naming
+ * the source, the zero-based position in the set, the field and the reason
+ * class - never key text; the row id is not a secret and is named in the
+ * source for a single-row read). Every token is registered with the scrubber
+ * first, so a refused one is covered too.
+ */
+function rowsToAccounts(rows: AccountRow[], source: string): AccountRecord[] {
+  const accounts = rows.map(rowToAccount);
+  assertPoolKeyMaterial(
+    source,
+    accounts.flatMap((account, index) =>
+      CREDENTIAL_TOKEN_FIELDS.map((field) => ({ index, field, value: account.credentials[field] })),
+    ),
+  );
+  return accounts;
 }
 
 function rowToAccount(row: AccountRow): AccountRecord {
@@ -1062,7 +1096,7 @@ function redactJsonParseError(error: unknown): Error {
     // "position 4242" would surface 4242 as a fake parser position). Only a
     // message-final "at position N" (optionally with V8's line/column
     // suffix) is a position the parser itself reported.
-    const position = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(error.message)?.[1];
+    const position = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(errorMessage(error))?.[1];
     return new SyntaxError(
       position ? `JSON parse failed at position ${position}` : "JSON parse failed (invalid JSON)",
     );

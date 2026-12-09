@@ -5,6 +5,7 @@ import {
   createOpenCodeNativeAuthMethods,
   createOpenCodeNativeAuthLoader,
   createOpenCodeNativePluginLifecycle,
+  errorMessage,
   zeroCostProviderModels,
   loadPoolChainConfig,
   migrateFromAuthJson,
@@ -35,7 +36,6 @@ import {
   type OutputEffortValue,
 } from "./request/upstream-request";
 import { syncBootstrapAuth } from "./oauth/bootstrap";
-import { sanitizeError } from "./shared/error-utils";
 import { deliverLogWithStderrFallback } from "./shared/log-delivery";
 import { getSessionId, startHeartbeat } from "./session-heartbeat";
 import type { ManagedAccount, PluginClient } from "./shared/types";
@@ -256,7 +256,7 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
         level: "error",
         message: "live fingerprint refresh failed; the stale bundled fingerprint template remains in force",
         extra: {
-          error: sanitizeError(error),
+          error: errorMessage(error),
         },
       });
     });
@@ -280,7 +280,7 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
         message: `bootstrap auth sync failed (${phase}); the plugin proceeds without synced accounts`,
         extra: {
           phase,
-          error: sanitizeError(error),
+          error: errorMessage(error),
         },
       });
       return false;

@@ -11,6 +11,7 @@ import {
   type TokenRefreshResult,
 } from "./types";
 import type { SupervisedTurnResponse, TurnResponseSupervisor } from "./turn-supervisor";
+import { errorMessage } from "./redact";
 
 const MIN_MAX_RETRIES = 6;
 const RETRIES_PER_ACCOUNT = 3;
@@ -263,7 +264,7 @@ export function createExecutorForProvider(
           // Fail loud (B-W7-29): the server-retry network error is never
           // invisible either.
           console.error(
-            `[multi-account-core] ${getAccountLabel(account)} network error during server-retry; switching accounts: ${error instanceof Error ? error.message : String(error)}`,
+            `[multi-account-core] ${getAccountLabel(account)} network error during server-retry; switching accounts: ${errorMessage(error)}`,
           );
           void showToast(client, `${getAccountLabel(account)} network error — switching`, "warning");
           return null;
@@ -347,7 +348,7 @@ export function createExecutorForProvider(
           // response is never recorded as success and never silently
           // treated as "not revoked"; the attempt fails over like a 401.
           console.error(
-            `[multi-account-core] ${getAccountLabel(account)} revocation check failed on a 403; the response is NOT recorded as success and the account is treated as auth-failed: ${error instanceof Error ? error.message : String(error)}`,
+            `[multi-account-core] ${getAccountLabel(account)} revocation check failed on a 403; the response is NOT recorded as success and the account is treated as auth-failed: ${errorMessage(error)}`,
           );
           void showToast(client, `${getAccountLabel(account)} 403 revocation check failed — treating as auth failure`, "warning");
           await manager.markAuthFailure(accountUuid, { ok: false, permanent: false }, account);
@@ -448,7 +449,7 @@ export function createExecutorForProvider(
         // toast respects quiet_mode, the error channel does not.
         networkErrorCount += 1;
         console.error(
-          `[multi-account-core] ${getAccountLabel(account)} network error after ${networkErrorCount} network failure(s); switching accounts: ${error instanceof Error ? error.message : String(error)}`,
+          `[multi-account-core] ${getAccountLabel(account)} network error after ${networkErrorCount} network failure(s); switching accounts: ${errorMessage(error)}`,
         );
         void showToast(client, `${getAccountLabel(account)} network error — switching`, "warning");
         continue;

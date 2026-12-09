@@ -14,6 +14,7 @@ import {
   type StoredAccount,
   type TokenResponse,
 } from "../shared/types";
+import { errorMessage } from "opencode-multi-account-core";
 
 const TOKEN_REQUEST_EXECUTABLE = process.env.OPENCODE_REFRESH_NODE_EXECUTABLE || "node";
 
@@ -114,10 +115,10 @@ function openBrowser(url: string): void {
   };
   try {
     browserExec(command, (error) => {
-      if (error) reportFailure(error.message);
+      if (error) reportFailure(errorMessage(error));
     });
   } catch (error) {
-    reportFailure(error instanceof Error ? error.message : String(error));
+    reportFailure(errorMessage(error));
   }
 }
 
@@ -193,7 +194,7 @@ async function postTokenEndpoint(
       userAgent: resolvedUserAgent,
     });
   } catch (error) {
-    const details = error instanceof Error ? error.message : String(error);
+    const details = errorMessage(error);
     throw buildTokenRequestError(endpoint, details);
   }
 

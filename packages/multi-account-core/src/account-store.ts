@@ -2,7 +2,8 @@ import { promises as fs } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import * as v from "valibot";
-import { loadAccounts, readStorageFromDisk } from "./storage";
+import { accountKeyEntries, loadAccounts, readStorageFromDisk } from "./storage";
+import { assertPoolKeyMaterial } from "./redact";
 import { ACCOUNTS_FILENAME } from "./constants";
 import { withDirectoryLock } from "./file-lock";
 import { AccountStorageSchema } from "./types";
@@ -49,6 +50,9 @@ async function writeAtomicText(targetPath: string, content: string): Promise<voi
 }
 
 async function writeStorageAtomic(targetPath: string, storage: AccountStorage): Promise<void> {
+  // A malformed token is refused when written too, so the store can never be
+  // put into a state its own load-time whole-store refusal would then lock.
+  assertPoolKeyMaterial(targetPath, accountKeyEntries(storage));
   const validation = v.safeParse(AccountStorageSchema, storage);
   if (!validation.success) {
     throw new Error("Invalid account storage payload");

@@ -1,5 +1,6 @@
 import { ANTHROPIC_OAUTH_ADAPTER } from "./constants";
 import type { PluginClient } from "./types";
+import { redactValue } from "opencode-multi-account-core";
 
 export interface LogDeliveryEntry {
   level: "debug" | "info" | "warn" | "error";
@@ -17,14 +18,14 @@ export function deliverLogWithStderrFallback(
   entry: LogDeliveryEntry,
 ): Promise<void> {
   return client.app
-    .log({
+    .log(redactValue({
       body: {
         service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
         level: entry.level,
         message: entry.message,
         extra: entry.extra,
       },
-    })
+    }))
     .catch(() => {
       process.stderr.write(`[anthropic-multi-account] ${entry.level}: ${entry.message}\n`);
     });

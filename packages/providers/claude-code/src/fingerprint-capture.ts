@@ -34,6 +34,7 @@ import {
   withClaudeCaptureSettings,
 } from "./capture-environment";
 import { describeCaptureChildExit, runCaptureChild } from "./capture-child";
+import { errorMessage } from "opencode-multi-account-core";
 
 const CURRENT_SCHEMA_VERSION = 2;
 const LIVE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -727,7 +728,7 @@ export async function captureLiveTemplateAsync(
       // B-W7-102: the 500 used to discard the reason entirely, leaving the
       // capture failure unrecoverable. The server-side reason is recorded so
       // the typed capture failure can carry it.
-      captureFailure.serverError = cause instanceof Error ? cause : new Error(String(cause));
+      captureFailure.serverError = cause instanceof Error ? cause : new Error(errorMessage(cause));
       res.writeHead(500, { "content-type": "application/json" });
       res.end('{"error":"capture_failed"}');
     }
@@ -853,7 +854,7 @@ export async function refreshLiveFingerprintAsync(options?: {
     // visible; the stale bundled fingerprint never silently stays in force.
     throw error instanceof Error
       ? error
-      : new Error(`the claude fingerprint refresh failed: ${String(error)}`);
+      : new Error(`the claude fingerprint refresh failed: ${errorMessage(error)}`);
   }
 }
 

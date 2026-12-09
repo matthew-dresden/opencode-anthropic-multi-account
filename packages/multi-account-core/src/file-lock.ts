@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { getErrorCode } from "./utils";
+import { errorMessage } from "./redact";
 
 const DEFAULT_STALE_MS = 10_000;
 const DEFAULT_RETRY_DELAY_MS = 50;
@@ -15,9 +16,9 @@ const BENIGN_REMOVAL_CODES = new Set(["ENOENT", "ENOTEMPTY", "EEXIST"]);
 function describeLockCause(error: unknown): string {
   if (error instanceof Error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return code ? `${error.name} (${code})` : (error.message || error.name);
+    return code ? `${error.name} (${code})` : (errorMessage(error) || error.name);
   }
-  return String(error);
+  return errorMessage(error);
 }
 
 /**

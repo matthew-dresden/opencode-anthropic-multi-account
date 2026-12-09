@@ -8,6 +8,7 @@ import { PluginConfigSchema } from "./types";
 // imports config, so config must not transitively import utils.
 import { getJsonErrorPosition } from "./parse-error";
 import type { PluginConfig } from "./types";
+import { errorMessage } from "./redact";
 
 export type CoreConfig = Pick<PluginConfig, "quiet_mode" | "debug">;
 
@@ -60,7 +61,7 @@ export function createConfigLoader(filename: string = DEFAULT_CONFIG_FILENAME): 
       // Fail typed (B-W7-21): an unreadable config never silently becomes
       // defaults - claims, quotas, and refresh would quietly turn off.
       throw new Error(
-        `the plugin config ${path} is unreadable (${error instanceof Error ? error.message : String(error)}); remediation=repair the file or remove it to accept the defaults`,
+        `the plugin config ${path} is unreadable (${errorMessage(error)}); remediation=repair the file or remove it to accept the defaults`,
       );
     }
 
@@ -104,7 +105,7 @@ export function createConfigLoader(filename: string = DEFAULT_CONFIG_FILENAME): 
         // Fail typed (B-W7-22): an unreadable config must never be replaced
         // by a one-field file - that destroys every other field on disk.
         throw new Error(
-          `the plugin config ${path} is unreadable; refusing the one-field update over it (${error instanceof Error ? error.message : String(error)})`,
+          `the plugin config ${path} is unreadable; refusing the one-field update over it (${errorMessage(error)})`,
         );
       }
     }

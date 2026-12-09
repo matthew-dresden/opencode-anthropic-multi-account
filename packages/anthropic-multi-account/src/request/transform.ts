@@ -18,6 +18,7 @@ import {
   getStaticHeaders,
   orderHeadersForOutbound,
 } from "./headers";
+import { bearerAuthorization, errorMessage } from "opencode-multi-account-core";
 
 type JsonRecord = Record<string, unknown>;
 type ToolEntry = { name?: string; [key: string]: unknown };
@@ -39,7 +40,7 @@ function isRecord(value: unknown): value is JsonRecord {
 // requests) attribute "unknown" silently: that is the expected attribution,
 // not a degradation.
 function warnModelAttributionDegraded(cause: string): void {
-  console.warn(`[anthropic-multi-account] model attribution degraded to "unknown": ${cause}`);
+  console.warn(`[anthropic-multi-account] model attribution degraded to "unknown": ${errorMessage(cause)}`);
 }
 
 // Security redaction (shared/error-utils.ts doctrine): the V8 SyntaxError
@@ -156,7 +157,7 @@ export function buildRequestHeaders(
     ...incomingHeaders,
     ...getStaticHeaders(),
     ...getPerRequestHeaders(sessionId),
-    authorization: `Bearer ${accessToken}`,
+    authorization: bearerAuthorization(accessToken, "anthropic upstream request"),
     "anthropic-beta": filterBillableBetas(mergedBetas),
   };
 

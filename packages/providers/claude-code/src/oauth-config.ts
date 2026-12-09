@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { dirname, join } from "node:path";
+import { errorMessage } from "opencode-multi-account-core";
 
 export interface ClaudeCodeOAuthConfig {
   clientId: string;
@@ -243,7 +244,7 @@ function describeProbeCause(cause: unknown): string {
   const code = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
     ? ` (${(cause as NodeJS.ErrnoException).code})`
     : "";
-  const message = cause instanceof Error ? cause.message : String(cause);
+  const message = errorMessage(cause);
   return `${message}${code}`;
 }
 

@@ -6,6 +6,7 @@ import type {
   PluginClient,
   TokenRefreshResult,
 } from "../shared/types";
+import { errorMessage } from "opencode-multi-account-core";
 
 const PERMANENT_FAILURE_MESSAGE_PATTERNS = [
   /\binvalid_grant\b/i,
@@ -36,7 +37,7 @@ export async function refreshToken(
       const patch = await refreshWithOAuth(currentRefreshToken);
       return { ok: true, patch };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       const isPermanent = PERMANENT_FAILURE_MESSAGE_PATTERNS
         .some((pattern) => pattern.test(message));
 

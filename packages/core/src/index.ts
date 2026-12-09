@@ -182,6 +182,20 @@ export * from "./provider-executor";
 export * from "./usage-refresh";
 export * from "./model-registry";
 export * from "./model-catalog";
+// The key-material choke point (opencode-multi-account-core src/redact.ts),
+// re-exported so the gateway, the CLI and the providers - which depend on this
+// package, not on the shared plugin core - use the one implementation.
+export {
+  assertPoolKeyMaterial,
+  bearerAuthorization,
+  errorMessage,
+  KeyMaterialError,
+  maskKey,
+  redactValue,
+  registerSecret,
+  scrub,
+  scrubIfString,
+} from "opencode-multi-account-core";
 export {
   classifyCodexFailure,
   classifyCodexJsonEventFailure,

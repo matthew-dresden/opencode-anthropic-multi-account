@@ -71,6 +71,17 @@ curl http://127.0.0.1:2021/admin/accounts/status \
   -H 'authorization: Bearer <token>'
 ```
 
+## Session affinity key
+
+A request with no explicit session id is keyed `fallback:<caller>:<model>` so one caller
+stays on one account. `<caller>` is the first 16 hex characters of the SHA-256 of the
+caller's whole `Authorization` header value: no character of the credential (prefix,
+suffix or substring) is stored, logged or shown in request logs, and the same credential
+always maps to the same key. Sessions persisted under the earlier key format (the last 12
+characters of the header) are not matched once, and affinity re-forms on the next request.
+Error responses and request-log rows are scrubbed of known credentials; see
+[Key material](../multi-account-core/README.md#key-material).
+
 ## Backpressure
 
 `maxConcurrentRequests` / `KYOLI_MAX_CONCURRENT_REQUESTS` caps local provider-route

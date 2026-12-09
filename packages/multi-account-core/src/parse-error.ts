@@ -1,3 +1,4 @@
+import { errorMessage } from "./redact";
 /** The sanitized parse position (the V8 message's offset figure only —
  * never the message itself, which embeds a content snippet). Tail-anchored:
  * only a message-final "at position N" (optionally with V8's line/column
@@ -9,7 +10,7 @@
  * pool-config-store readers can share it without an import cycle (utils
  * imports config; config must not transitively import utils). */
 export function getJsonErrorPosition(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   const match = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message);
   return match === null ? "unknown" : match[1] ?? "unknown";
 }

@@ -3,6 +3,7 @@ import { claudeCodeIntegration } from "./claude-code";
 import { getAnthropicVersion } from "./request/headers";
 import { ANTHROPIC_OAUTH_ADAPTER } from "./shared/constants";
 import type { PluginClient } from "./shared/types";
+import { bearerAuthorization, errorMessage, redactValue } from "opencode-multi-account-core";
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const CLIENT_PLATFORM = "cli";
@@ -64,7 +65,7 @@ export function startHeartbeat(options: HeartbeatOptions): HeartbeatHandle {
 
   const reportPersistentFailure = (detail: { status?: number; error?: string }): void => {
     if (!client) return;
-    client.app.log({
+    client.app.log(redactValue({
       body: {
         service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
         level: "error",
@@ -77,7 +78,7 @@ export function startHeartbeat(options: HeartbeatOptions): HeartbeatHandle {
           ...detail,
         },
       },
-    }).catch(() => {});
+    })).catch(() => {});
   };
 
   const sendPresence = async (): Promise<void> => {
@@ -90,7 +91,7 @@ export function startHeartbeat(options: HeartbeatOptions): HeartbeatHandle {
       const response = await fetchFn()(presenceUrl(sessionId), {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${accessToken}`,
+          Authorization: bearerAuthorization(accessToken, "anthropic session heartbeat"),
           "anthropic-version": getAnthropicVersion(),
           "anthropic-client-platform": CLIENT_PLATFORM,
           "Content-Type": "application/json",
@@ -122,7 +123,7 @@ export function startHeartbeat(options: HeartbeatOptions): HeartbeatHandle {
       consecutiveFailures += 1;
       if (shouldReportPersistentFailure(consecutiveFailures)) {
         reportPersistentFailure({
-          error: error instanceof Error ? error.message : String(error),
+          error: errorMessage(error),
         });
       }
     } finally {

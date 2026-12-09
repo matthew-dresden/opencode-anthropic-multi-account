@@ -8,6 +8,7 @@ import { createPoolAccessors, registerRequestSeam } from "./request-seam";
 import { seedPoolFromStoredCredential } from "./seed";
 import { createCoexistenceCheck, clientLog, defaultListIntegrations } from "./coexistence";
 import type { PluginContext } from "./types";
+import { errorMessage } from "opencode-multi-account-core";
 
 /**
  * opencode 2.4.x plugin definition (verified against 2.4.5).
@@ -51,8 +52,8 @@ export const v241Definition = {
       })();
     } catch (error) {
       const cause = error instanceof HostContractError
-        ? error.message
-        : `${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}. `
+        ? errorMessage(error)
+        : `${error instanceof Error ? `${error.name}: ${errorMessage(error)}` : errorMessage(error)}. `
           + "Remediation: restore the host's integration listing or upgrade the plugin";
       await deliverLogWithStderrFallback(client, {
         level: "error",

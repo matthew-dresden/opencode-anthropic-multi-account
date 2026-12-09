@@ -307,7 +307,7 @@ without calling ChatGPT/OpenAI or Anthropic.
 
 | Area | Kyoli behavior |
 |---|---|
-| Credentials | Stored locally. Tokens are not logged. |
+| Credentials | Stored locally. Tokens are scrubbed from every error and log field, and a malformed token is refused at load (see [Key material](./packages/multi-account-core/README.md#key-material)). |
 | Network scope | Server binds to `127.0.0.1` by default. |
 | Auth model | OAuth-only. No API-key pooling. |
 | Server Mode storage | SQLite under kyoli config/data paths. |

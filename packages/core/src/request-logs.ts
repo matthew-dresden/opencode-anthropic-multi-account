@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { redactValue } from "opencode-multi-account-core";
 import { dirname } from "node:path";
 import { defaultDatabasePath } from "./accounts";
 import type { GatewayRoute, ProviderId } from "./index";
@@ -62,7 +63,9 @@ export class MemoryRequestLogStore implements RequestLogStore {
   private logs: RequestLogRecord[] = [];
   private nextId = 1;
 
-  createRequestLog(input: RequestLogCreateInput): RequestLogRecord {
+  createRequestLog(raw: RequestLogCreateInput): RequestLogRecord {
+    // The audit log is a log sink: every field is scrubbed before it is stored.
+    const input = redactValue(raw);
     const log = {
       ...input,
       requestId: input.requestId ?? crypto.randomUUID(),
@@ -118,7 +121,9 @@ export class SQLiteRequestLogStore implements RequestLogStore {
     `);
   }
 
-  createRequestLog(input: RequestLogCreateInput): RequestLogRecord {
+  createRequestLog(raw: RequestLogCreateInput): RequestLogRecord {
+    // The audit log is a log sink: every field is scrubbed before it is stored.
+    const input = redactValue(raw);
     const createdAt = new Date().toISOString();
     const requestId = input.requestId ?? crypto.randomUUID();
     const result = this.db

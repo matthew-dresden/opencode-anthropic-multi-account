@@ -14,6 +14,7 @@ import type {
   StickySessionKind,
   StickySessionRegistry,
 } from "@kyoli-gam/core";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
@@ -24,6 +25,7 @@ import {
   createDefaultGatewayConfig,
   createAccountRefreshUpdate,
   createSessionKey,
+  errorMessage,
   inferProviderFromModel,
   isCurrentlyAuthCoolingDown,
   isCurrentlyRateLimited,
@@ -517,7 +519,7 @@ async function handleRunnerCredentialRequest(
       {
         error: {
           type: unavailable ? "credential_unavailable" : "credential_refresh_failed",
-          message: error instanceof Error ? error.message : "Claude Code OAuth refresh failed.",
+          message: errorMessage(error, "Claude Code OAuth refresh failed."),
         },
       },
       { status: unavailable ? error.status : 502 },
@@ -710,7 +712,7 @@ async function handleDashboardRequest(
     // server fault, never a "not found". The log line names the local file
     // (escaped); the response names only the request path and the errno code.
     if (error instanceof DashboardAssetReadError) {
-      console.error(error.message);
+      console.error(errorMessage(error));
       return dashboardAssetReadFailed(url.pathname, error.code);
     }
     throw error;
@@ -1205,7 +1207,7 @@ async function handleAdminCodexResetRequest(options: {
       {
         error: {
           type: "codex_reset_unavailable",
-          message: error instanceof Error ? error.message : "Codex reset credit credential resolution failed.",
+          message: errorMessage(error, "Codex reset credit credential resolution failed."),
         },
       },
       { status: 400 },
@@ -1361,7 +1363,7 @@ async function refreshAccountUsageFromProvider(
   try {
     result = await provider.refreshUsage({ account });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Account usage refresh failed.";
+    const message = errorMessage(error, "Account usage refresh failed.");
     const status = readErrorStatus(error);
     return {
       ok: false,
@@ -1409,7 +1411,7 @@ function codexResetUpstreamErrorResponse(error: unknown, fallbackMessage: string
       {
         error: {
           type: "codex_reset_upstream_failed",
-          message: error.message || fallbackMessage,
+          message: errorMessage(error) || fallbackMessage,
           upstream_status: error.status,
         },
       },
@@ -1421,7 +1423,7 @@ function codexResetUpstreamErrorResponse(error: unknown, fallbackMessage: string
     {
       error: {
         type: "codex_reset_failed",
-        message: error instanceof Error ? error.message : fallbackMessage,
+        message: errorMessage(error, fallbackMessage),
       },
     },
     { status: 500 },
@@ -1690,12 +1692,12 @@ export async function serveGateway(options: GatewayOptions): Promise<GatewayServ
       if (websocket.accepted) {
         await websocket.close(
           1011,
-          error instanceof Error ? error.message : "WebSocket handling failed.",
+          errorMessage(error, "WebSocket handling failed."),
         );
         return;
       }
       const status = error instanceof WebSocketUpgradeError ? error.status : 500;
-      writeUpgradeError(networkSocket, status, error instanceof Error ? error.message : "WebSocket upgrade failed.");
+      writeUpgradeError(networkSocket, status, errorMessage(error, "WebSocket upgrade failed."));
     }
   });
 
@@ -1774,7 +1776,7 @@ function writeGatewayErrorResponse(
   response.end(JSON.stringify({
     error: {
       type: error instanceof BodyReadError ? error.type : "internal_error",
-      message: error instanceof Error ? error.message : "Gateway request failed.",
+      message: errorMessage(error, "Gateway request failed."),
     },
   }));
 }
@@ -2183,7 +2185,7 @@ async function listModelsOrError(registry: ModelRegistry): Promise<ModelInfo[] |
       {
         error: {
           type: "model_catalog_error",
-          message: error instanceof Error ? error.message : "Model catalog failed.",
+          message: errorMessage(error, "Model catalog failed."),
         },
       },
       { status },
@@ -2569,8 +2571,16 @@ function readJsonRecordValue(value: string): Record<string, unknown> | undefined
   }
 }
 
+// A stable, non-reversible identifier of the caller's Authorization header, used
+// only to keep one caller on one session key (sticky account routing). It is
+// the leading AUTH_FINGERPRINT_HEX_CHARS hex characters of the SHA-256 of the
+// whole header value: no character of the credential (prefix, suffix or
+// substring) is ever stored, and the same credential always maps to the same
+// identifier, so affinity (and persisted sticky sessions) keep working.
+const AUTH_FINGERPRINT_HEX_CHARS = 16;
+
 function readAuthFingerprint(headers: Headers): string | undefined {
   const authorization = headers.get("authorization");
   if (!authorization) return undefined;
-  return authorization.slice(-12);
+  return createHash("sha256").update(authorization).digest("hex").slice(0, AUTH_FINGERPRINT_HEX_CHARS);
 }

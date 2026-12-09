@@ -4,6 +4,7 @@ import type { AccountKind } from "./accounts";
 import { defaultDatabasePath } from "./accounts";
 import type { ProviderId } from "./index";
 import { Database } from "./sqlite";
+import { errorMessage } from "opencode-multi-account-core";
 
 export type StickySessionKind = AccountKind | "any" | "codex_session" | "prompt_cache";
 
@@ -259,7 +260,7 @@ export class SQLiteStickySessionStore implements StickySessionStore {
     } catch (rollbackError) {
       console.error(
         `sticky-sessions: rollback after a failed purge also failed: ${
-          rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+          errorMessage(rollbackError)
         }`,
       );
     }

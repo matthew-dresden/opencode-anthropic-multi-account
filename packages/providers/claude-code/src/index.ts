@@ -14,6 +14,7 @@ import {
   CLAUDE_CODE_CACHED_USAGE_FORMAT,
   captureRateLimitRevision,
   createAccountRefreshUpdate,
+  errorMessage,
   executeWithAccountFailover,
   jsonResponse,
   stripProviderPrefix,
@@ -65,6 +66,7 @@ import {
   isClaudeCodeStartupOutputFrame,
 } from "./failures";
 import { createClaudeCodeModelCatalog } from "./model-catalog";
+import { bearerAuthorization } from "opencode-multi-account-core";
 
 const CLAUDE_CODE_API_BASE_URL = "https://api.anthropic.com";
 const templateMetadata = getClaudeCodeTemplateMetadata();
@@ -493,7 +495,7 @@ async function readClaudeCodeErrorBody(response: Response): Promise<string> {
   } catch (cause) {
     console.error(
       `[provider-claude-code] the ${response.status} error body is unreadable (${
-        cause instanceof Error ? cause.message : String(cause)
+        errorMessage(cause)
       }); effort and beta rejection detection are skipped for this response - the skip is NOT silent`,
     );
     return "";
@@ -800,7 +802,7 @@ async function readOAuthCredential(input: {
     const refreshed = await input.tokenRefresh(refreshToken).catch(async (error) => {
       await input.accounts?.recordFailure(account.id, {
         status: 401,
-        message: error instanceof Error ? error.message : String(error),
+        message: errorMessage(error),
         reauthRequiredReason: "Claude Code OAuth token refresh failed",
       });
       throw new CredentialUnavailableError("Claude Code OAuth token refresh failed", account.id);
@@ -885,7 +887,7 @@ async function refreshClaudeCodeUsageForAccount(input: {
     }
 
     const refreshed = await input.tokenRefresh(refreshToken).catch((error) => ({
-      error: error instanceof Error ? error.message : String(error),
+      error: errorMessage(error),
     }));
     if ("error" in refreshed) {
       return {
@@ -922,7 +924,7 @@ async function refreshClaudeCodeUsageForAccount(input: {
   }
 
   const refreshed = await input.usageRefresh(accessToken).catch((error) => ({
-    error: error instanceof Error ? error.message : String(error),
+    error: errorMessage(error),
   }));
   if ("error" in refreshed) {
     return {
@@ -1289,7 +1291,7 @@ function buildUpstreamHeaders(input: {
   const upstream = new Headers();
 
   upstream.set("accept", "application/json");
-  upstream.set("authorization", `Bearer ${accessToken}`);
+  upstream.set("authorization", bearerAuthorization(accessToken, "claude-code upstream request"));
   upstream.set("content-type", "application/json");
 
   upstream.set("anthropic-version", readTrustedHeader(input, "anthropic-version", fingerprint.anthropicVersion));
@@ -1424,7 +1426,7 @@ async function transformResponse(
     // silently - same diagnosability gap, different trigger.
     console.error(
       `[provider-claude-code] response tool-flow remapping failed (${
-        cause instanceof Error ? cause.message : String(cause)
+        errorMessage(cause)
       }); the unremapped response is passed through - the skip is NOT silent`,
     );
     return response;

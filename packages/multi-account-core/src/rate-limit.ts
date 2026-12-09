@@ -5,6 +5,7 @@ import type {
   RateLimitRevision,
 } from "./account-manager";
 import type { ManagedAccount, PluginClient, PluginConfig, UsageLimits } from "./types";
+import { errorMessage } from "./redact";
 
 const USAGE_FETCH_COOLDOWN_MS = 30_000;
 const DEFAULT_RATE_LIMIT_MIN_BACKOFF_MS = 30_000;
@@ -193,7 +194,7 @@ export function createRateLimitHandlers(dependencies: RateLimitDependencies) {
   // Fail loud (B-W7-32): a usage-API outage silently degraded routing with the
   // reason discarded - the fallback to cached usage is never an invisible event.
   function usageOutageMessage(accountId: string | undefined, cause: string): string {
-    return `[multi-account-core] usage API fetch failed${accountId ? ` for account ${accountId}` : ""}; routing falls back to cached usage, which may be stale: ${cause}`;
+    return `[multi-account-core] usage API fetch failed${accountId ? ` for account ${accountId}` : ""}; routing falls back to cached usage, which may be stale: ${errorMessage(cause)}`;
   }
 
   async function fetchUsageLimits(accessToken: string, accountId?: string): Promise<UsageLimits | null> {
@@ -206,7 +207,7 @@ export function createRateLimitHandlers(dependencies: RateLimitDependencies) {
       }
       return result.data;
     } catch (error) {
-      console.error(usageOutageMessage(accountId, error instanceof Error ? error.message : String(error)));
+      console.error(usageOutageMessage(accountId, errorMessage(error)));
       return null;
     }
   }

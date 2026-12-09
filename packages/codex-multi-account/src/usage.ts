@@ -4,6 +4,7 @@ import { UsageLimitsSchema } from "./types";
 import { parseJwtClaims } from "./oauth";
 import { CODEX_USAGE_ENDPOINT, OPENAI_CLI_USER_AGENT, PLAN_LABELS } from "./constants";
 import type { ManagedAccount, UsageLimits } from "./types";
+import { bearerAuthorization, errorMessage } from "opencode-multi-account-core";
 
 /** OpenAI JWT namespaced claim keys */
 const OPENAI_AUTH_CLAIM = "https://api.openai.com/auth";
@@ -59,7 +60,7 @@ function secondsToISOResetTime(resetAfterSeconds: number): string {
 export async function fetchUsage(accessToken: string, accountId?: string): Promise<FetchUsageResult> {
   try {
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${accessToken}`,
+      Authorization: bearerAuthorization(accessToken, "codex usage lookup"),
       "User-Agent": OPENAI_CLI_USER_AGENT,
     };
 
@@ -108,7 +109,7 @@ export async function fetchUsage(accessToken: string, accountId?: string): Promi
 
     return { ok: true, data: validated.output, planType: wham.plan_type ?? undefined };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = errorMessage(error, "Unknown error");
     return { ok: false, reason: message };
   }
 }
@@ -150,7 +151,7 @@ export function fetchProfile(accessToken: string): FetchProfileResult {
       data: { email, planTier },
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = errorMessage(error, "Unknown error");
     return { ok: false, reason: message };
   }
 }

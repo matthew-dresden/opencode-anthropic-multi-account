@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
+import { errorMessage } from "opencode-multi-account-core";
 
 export const CLAUDE_CAPTURE_ALTERNATE_BACKEND_ENV_VARS = [
   "CLAUDE_CODE_USE_BEDROCK",
@@ -194,7 +195,7 @@ function describeProbeCause(cause: unknown): string {
   const code = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
     ? ` (${(cause as NodeJS.ErrnoException).code})`
     : "";
-  const message = cause instanceof Error ? cause.message : String(cause);
+  const message = errorMessage(cause);
   return `${message}${code}`;
 }
 

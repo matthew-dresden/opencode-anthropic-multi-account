@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { getJsonErrorPosition } from "../shared/error-utils";
+import { errorMessage } from "opencode-multi-account-core";
 
 export interface ClaudeIdentity {
   deviceId: string;
@@ -40,7 +41,7 @@ let testOverrideIdentity: ClaudeIdentity | null = null;
 function isErrnoAbsent(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (code === "ENOENT") return true;
-  return error instanceof Error && error.message === "ENOENT";
+  return error instanceof Error && errorMessage(error) === "ENOENT";
 }
 
 function describeCause(error: unknown): string {
@@ -55,7 +56,7 @@ function describeCause(error: unknown): string {
       ? "JSON parse failed (invalid JSON)"
       : `JSON parse failed at position ${position}`;
   }
-  return error instanceof Error ? error.message : String(error);
+  return errorMessage(error);
 }
 
 function getCandidatePathsWithFailures(): {

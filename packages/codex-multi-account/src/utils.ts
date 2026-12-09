@@ -9,6 +9,7 @@ export {
 import type { PluginClient } from "./types";
 import { OPENAI_OAUTH_ADAPTER } from "./constants";
 import { getConfig } from "./config";
+import { errorMessage, redactValue } from "opencode-multi-account-core";
 
 export async function showToast(
   client: PluginClient,
@@ -22,15 +23,15 @@ export async function showToast(
     // B-W7-142: the toast DELIVERY failure is never invisible - the
     // quiet_mode gate above stays (pinned contract), but the failure
     // itself is named on the app log channel.
-    const failure = error instanceof Error ? error.message : String(error);
-    await client.app.log({
+    const failure = errorMessage(error);
+    await client.app.log(redactValue({
       body: {
         service: OPENAI_OAUTH_ADAPTER.serviceLogName,
         level: "error",
         message: `Toast delivery failed (TUI may be unavailable): ${failure}`,
         extra: { toastMessage: message, variant },
       },
-    }).catch(() => {});
+    })).catch(() => {});
   }
 }
 
@@ -40,7 +41,7 @@ export function debugLog(
   extra?: Record<string, unknown>,
 ): void {
   if (!getConfig().debug) return;
-  client.app.log({
+  client.app.log(redactValue({
     body: { service: OPENAI_OAUTH_ADAPTER.serviceLogName, level: "debug", message, extra },
-  }).catch(() => {});
+  })).catch(() => {});
 }

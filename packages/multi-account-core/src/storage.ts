@@ -8,17 +8,19 @@ import { getConfigDir, getErrorCode } from "./utils";
 // leaf; importing ./utils here is fine, but nothing in this module's chain
 // may close a cycle back through ./config).
 import { getJsonErrorPosition } from "./parse-error";
+import { assertPoolKeyMaterial, errorMessage, KeyMaterialError, type KeyMaterialEntry } from "./redact";
 import type { AccountStorage, StoredAccount } from "./types";
 
 function getDefaultStoragePath(): string {
   return join(getConfigDir(), ACCOUNTS_FILENAME);
 }
 
-export type CorruptStorageReason = "parse" | "schema" | "unreadable";
+export type CorruptStorageReason = "parse" | "schema" | "unreadable" | "key-material";
 
 function describeCorruptReason(reason: CorruptStorageReason): string {
   if (reason === "parse") return "the file is not valid JSON";
   if (reason === "schema") return "the file does not match the accounts storage schema";
+  if (reason === "key-material") return "an entry holds malformed key material";
   return "the file could not be read";
 }
 
@@ -26,8 +28,12 @@ function describeCorruptReason(reason: CorruptStorageReason): string {
  * Typed failure raised when an accounts file exists but cannot be loaded.
  *
  * Covers the corrupt class (unparseable JSON: "parse"; schema-invalid
- * content: "schema") and the unreadable class (filesystem read errors:
- * "unreadable"). The store FAILS CLOSED: callers receive this error instead
+ * content: "schema"), the unreadable class (filesystem read errors:
+ * "unreadable") and the refused-key class ("key-material": an access or
+ * refresh token with a control character, whitespace, a non-ASCII character
+ * or an excessive length; the WHOLE store is refused, no entry is dropped,
+ * and the message names only the zero-based entry index, the field and the
+ * reason class - never any key text). The store FAILS CLOSED: callers receive this error instead
  * of empty storage, and no load or save path ever overwrites a corrupt
  * file (only the explicit delete-all/clear command rewrites the store,
  * after its own read-first guard). Remediation: restore from backup or
@@ -43,15 +49,16 @@ export class CorruptStorageError extends Error {
   constructor(
     path: string,
     reason: CorruptStorageReason,
-    options?: { cause?: unknown; backupFailure?: string },
+    options?: { cause?: unknown; backupFailure?: string; detail?: string },
   ) {
     // Loud (B-W7-61): a failed backup loses the ONLY recovery evidence -
     // the typed failure names it; the silent catch is gone.
     const backupNote = options?.backupFailure
       ? ` The pre-failure backup could NOT be written (${options.backupFailure}): the original bytes remain in place at this path - copy the file manually before any repair and never delete it.`
       : "";
+    const detailNote = options?.detail ? ` ${options.detail}.` : "";
     super(
-      `The accounts store is corrupt and was not loaded (${describeCorruptReason(reason)}): ${path}. `
+      `The accounts store is corrupt and was not loaded (${describeCorruptReason(reason)}): ${path}.${detailNote} `
         + "The store is not loadable; restore from backup or repair the file before writing. "
         + "The store never overwrites a corrupt file with empty storage."
         + backupNote,
@@ -117,7 +124,30 @@ async function backupCorruptContent(
     await backupCorruptFile(targetPath, content);
     return undefined;
   } catch (error) {
-    return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    return error instanceof Error ? `${error.name}: ${errorMessage(error)}` : errorMessage(error);
+  }
+}
+
+const TOKEN_FIELDS = ["accessToken", "refreshToken"] as const;
+
+/** The token entries of an accounts payload, positioned by zero-based account index. */
+export function* accountKeyEntries(parsed: unknown): Generator<KeyMaterialEntry> {
+  const accounts = typeof parsed === "object" && parsed !== null ? (parsed as { accounts?: unknown }).accounts : undefined;
+  if (!Array.isArray(accounts)) return;
+  for (const [index, account] of accounts.entries()) {
+    if (typeof account !== "object" || account === null) continue;
+    for (const field of TOKEN_FIELDS) {
+      yield { index, field, value: (account as Record<string, unknown>)[field] };
+    }
+  }
+}
+
+function refuseMalformedKeyMaterial(path: string, parsed: unknown): void {
+  try {
+    assertPoolKeyMaterial(path, accountKeyEntries(parsed));
+  } catch (error) {
+    if (!(error instanceof KeyMaterialError)) throw error;
+    throw new CorruptStorageError(path, "key-material", { cause: error, detail: errorMessage(error) });
   }
 }
 
@@ -165,6 +195,11 @@ export async function readStorageFromDisk(
       backupFailure,
     });
   }
+
+  // Before schema validation, so a rejected key is registered (scrubbed) too.
+  // No backup is written for this class: the refused file stays in place
+  // untouched, and a copy would only duplicate the malformed credential.
+  refuseMalformedKeyMaterial(targetPath, parsed);
 
   const validation = v.safeParse(AccountStorageSchema, parsed);
   if (!validation.success) {

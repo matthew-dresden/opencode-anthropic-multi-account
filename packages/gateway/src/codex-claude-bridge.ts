@@ -7,7 +7,7 @@ import type {
   ModelInfo,
   ProviderAdapter,
 } from "@kyoli-gam/core";
-import { jsonResponse } from "@kyoli-gam/core";
+import { jsonResponse, scrub, scrubIfString } from "@kyoli-gam/core";
 
 const VIRTUAL_CODEX_CLAUDE_PREFIX = "kyoli-claude/";
 const DEFAULT_CLAUDE_MAX_TOKENS = 4096;
@@ -347,7 +347,7 @@ async function sendResponseOverWebSocket(
         status: "failed",
         error: {
           type: "upstream_error",
-          message: await response.text().catch(() => "Claude bridge request failed."),
+          message: scrub(await response.text().catch(() => "Claude bridge request failed.")),
         },
       },
     });
@@ -994,7 +994,7 @@ function normalizeBridgeFailure(
   return {
     ...error,
     type: readString(error?.type) ?? "upstream_error",
-    message: readString(error?.message) ?? fallbackMessage,
+    message: readString(scrubIfString(error?.message)) ?? fallbackMessage,
   };
 }
 
