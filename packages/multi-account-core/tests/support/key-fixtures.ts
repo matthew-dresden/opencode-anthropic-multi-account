@@ -3,11 +3,16 @@ import { inspect } from "node:util";
 import { bearerAuthorization } from "../../src/redact";
 
 /**
- * Shared fixtures for the key-material hygiene tests. Every key is FABRICATED
- * at run time from random characters: no secret-shaped literal is ever
- * committed. A fabricated key has several random segments joined by a
- * malformed separator, so a leak of ANY segment (including the tail after an
- * interior newline) is detectable.
+ * Shared fixtures for the key-material hygiene tests. The keys these tests use
+ * for key-leak assertions are fabricated at run time from random characters,
+ * so the assertions do not depend on a committed secret. A malformed fixture
+ * key has several random segments joined by a malformed separator, so a leak
+ * of one segment (including the tail after an interior newline) is
+ * detectable. A few obviously fake literals shaped like credentials are
+ * committed elsewhere, to exercise the fallback patterns: in
+ * tests/redact.test.ts (an sk-ant-, a JWT-shaped and a Bearer literal), in
+ * tests/redact-redos.test.ts (repeated prefixes such as `eyJ`, `Bearer ` and
+ * `sk-ant-`) and in the older tests/auth-migration.test.ts (`sk-ant-xxx`).
  */
 
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
@@ -28,7 +33,7 @@ export function fabricateKey(length = 48): string {
 export interface MalformedKeyCase {
   label: string;
   key: string;
-  /** The random segments the key is made of (each must never surface). */
+  /** The random segments the key is made of (none of them should surface). */
   segments: string[];
   /** True when the Node runtime itself rejects the key as a header value (so a fetch never reaches the network). */
   hostRejects: boolean;
@@ -40,12 +45,14 @@ function joined(label: string, separator: string, hostRejects: boolean, segmentC
 }
 
 /**
- * Every malformed-key class the task names. The long case is >= 64 KiB with an
- * interior newline (so the host rejects it before any network I/O).
+ * The malformed keys Node's Headers.set rejects (interior LF, CR, CRLF, NUL,
+ * mixed control characters, and one key of at least 64 KiB with an interior
+ * newline), so the host refuses them before any network I/O.
  */
 export function malformedKeyCases(): MalformedKeyCase[] {
-  // Memoized: the registry is process-global and bounded, so one file must not
-  // register several distinct 64 KiB keys.
+  // Memoized: the registry is process-global and has a size limit (a 66 KiB
+  // key registers about 200 KB of it), so a test file should not build several
+  // distinct 64 KiB keys.
   cachedMalformed ??= buildMalformedKeyCases();
   return cachedMalformed;
 }
@@ -65,9 +72,11 @@ function buildMalformedKeyCases(): MalformedKeyCase[] {
 }
 
 /**
- * Malformed but accepted by the Node header parser (undici rejects only NUL,
- * CR and LF): NEVER hand these to a real fetch (it would reach the network).
- * They exercise the shape check at load and the helpers only.
+ * Malformed keys that Node's Headers.set accepts (probed with Node 22.23.2:
+ * Headers.set rejects NUL, CR, LF and any character above U+00FF, and accepts
+ * tab, SOH, DEL, space and U+00E9). Do not hand these to a real fetch: it
+ * would reach the network. They exercise the shape check at load and the
+ * helpers.
  */
 export function hostAcceptedMalformedKeyCases(): MalformedKeyCase[] {
   cachedAccepted ??= [
@@ -83,10 +92,10 @@ export function hostAcceptedMalformedKeyCases(): MalformedKeyCase[] {
 let cachedAccepted: MalformedKeyCase[] | undefined;
 
 /**
- * Every substring of the key that must never appear in any output: the whole
- * key, its JSON-escaped form, every segment (and its JSON-escaped form), and
- * every 8-character window of every segment (long segments are sampled with a
- * stride so a 64 KiB key stays cheap, always including head and tail).
+ * The substrings of the key that must not appear in an output: the key, its
+ * JSON-escaped form, each segment and its JSON-escaped form, and the
+ * 8-character windows of each segment (a segment over 512 characters is
+ * sampled with a stride of 997, and its first and last window are included).
  */
 export function forbiddenFragments(testCase: MalformedKeyCase): string[] {
   const out = new Set<string>([testCase.key, JSON.stringify(testCase.key).slice(1, -1)]);
@@ -135,7 +144,7 @@ export function keyCarryingError(key: string): Error {
   return error;
 }
 
-/** Every rendering of a thrown value an operator, a log, or a host may produce. */
+/** The renderings of a thrown value this fixture produces: String, inspect, message, stack, JSON, and the cause chain. */
 export function serializeEverything(thrown: unknown): string {
   const parts: string[] = [];
   const seen = new Set<unknown>();
@@ -156,11 +165,12 @@ export function serializeEverything(thrown: unknown): string {
 }
 
 /**
- * A key becomes known to the scrubber the moment it enters the process: at a
- * storage / account-table load, or when an Authorization header is first
- * built from it. This performs the second, for sink tests that start
- * downstream of that point (the refusal it triggers for a malformed key is
- * the expected outcome and is ignored here).
+ * A key becomes known to the scrubber when a storage or account-table load, a
+ * write, or bearerAuthorization() registers it; a token freshly returned by an
+ * OAuth exchange is unknown until one of those happens. This performs the
+ * bearerAuthorization() registration, for sink tests that start downstream of
+ * it (the refusal it triggers for a malformed key is the expected outcome and
+ * is ignored here).
  */
 export function enterProcess(testCase: MalformedKeyCase): void {
   try {

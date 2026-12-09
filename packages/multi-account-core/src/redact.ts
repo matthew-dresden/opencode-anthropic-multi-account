@@ -1,32 +1,34 @@
 /**
- * The single key-material choke point.
+ * The key-material choke point.
  *
  * Credentials the plugins and the gateway handle (OAuth access and refresh
  * tokens, the Authorization header value built from them) are registered with
  * this module while they are live: at accounts-file load and write, at
  * account-table (SQLite store) load and at account create/update, and when an
  * Authorization header is built by bearerAuthorization(). Text that goes
- * through scrub(), errorMessage() or redactValue() is then scrubbed of the
- * registered credentials, so a registered credential does not reach a thrown
- * message, a stack, a cause chain, a JSON-serialized error, the host log
- * channel (client.app.log entries go through redactValue()), the request
- * audit log (both stores pass each row through redactValue()) or the
- * client-facing error text at the sites listed in the README ("Where it is
- * applied"). NOT covered: an upstream response body that is streamed through
- * to the client unread (a success body, or an error body of a route that is
- * not rebuilt); the codex-chatgpt chat-completions error objects
- * (createChatCompletionError), which copy failure.message without scrubbing
- * it at that point; a credential that is pending (see Saturation below); and
- * a secret that is neither registered nor in the Bearer / sk-ant / JWT shapes
- * below. The call-site routing test (tests/callsite-routing.test.ts) checks
- * the call-site shapes its scanner can see (the README lists the rules and
- * the evasions it does not catch); this header does not claim more than that.
+ * through scrub(), errorMessage() or redactValue() has the registered
+ * credentials replaced, so a registered credential is not left in a thrown
+ * message, a stack, a cause chain, a JSON-serialized error, a client.app.log
+ * entry (they go through redactValue()), a request audit-log row (both stores
+ * pass each row through redactValue()) or the client-facing error text at the
+ * sites listed in the README ("Where it is applied"). NOT covered: an
+ * upstream response body that is streamed through to the client unread (a
+ * success body, or an error body of a route that is not rebuilt); the
+ * codex-chatgpt chat-completions error objects (createChatCompletionError),
+ * which copy failure.message without scrubbing it at that point; a credential
+ * that is pending (see Saturation below); and a secret that is neither
+ * registered nor in the Bearer / sk-ant / JWT shapes below. The call-site
+ * routing test (tests/callsite-routing.test.ts) checks the call-site shapes
+ * its scanner can see (the README lists the rules and the evasions it does
+ * not catch); this header does not claim more than that.
  *
  * Why: on Node 22 the host's own Headers.set / fetch error embeds the whole
  * offending header VALUE (the credential) in its message when the value
- * carries an interior newline, CR or NUL. Checked here with Node 22.23.2 and
- * Bun 1.4.5: Node's Headers.set and fetch errors include the whole value,
- * Bun's ("Header 'authorization' has invalid value") do not.
+ * carries a NUL, CR or LF. Probed with Node 22.23.2: Headers.set also rejects
+ * a character above U+00FF, but that error did not include the value, and it
+ * accepts tab, SOH, DEL, space and U+00E9. Probed with Node 22.23.2 and Bun
+ * 1.4.5: for a NUL, CR or LF, Node's Headers.set and fetch errors include the
+ * value; Bun's ("Header 'authorization' has invalid value") do not.
  *
  * Dependency-free (node:util only): this module imports nothing from this
  * package, so it creates no import cycle.
@@ -37,104 +39,119 @@
  *
  *   MIN_SECRET_CHARS        8      shortest STRING the registry holds: the
  *                                  value, its JSON-escaped form, or one
- *                                  segment must each reach this length to be
+ *                                  segment must reach this length to be
  *                                  registered (replacing a handful of
- *                                  characters everywhere would garble ordinary
- *                                  text). A value shorter than this is not
- *                                  registered, except that its JSON-escaped
- *                                  form is when that form reaches this length
+ *                                  characters in ordinary text would garble
+ *                                  it). A value shorter than this is not
+ *                                  registered as such; its JSON-escaped form
+ *                                  is, when that form reaches this length
  *                                  (control characters escape to several
- *                                  characters); the raw short value is still
+ *                                  characters), and the short raw value is
  *                                  not scrubbed.
  *   MAX_KEY_CHARS           16384  longest credential the shape check accepts;
  *                                  a longer one is refused as `too-long` (it is
  *                                  still registered, with its segments, before
  *                                  the refusal, subject to the registry bound).
- *   MAX_SEGMENTS_PER_SECRET 16     segments registered per credential (a
+ *   MAX_SEGMENTS_PER_SECRET 16     segments registered per credential. A
  *                                  malformed credential echoed by a runtime may
- *                                  be split at any character outside visible
- *                                  ASCII: whitespace, control or non-ASCII; each
- *                                  long piece is still recognisable).
- *   MAX_REGISTRY_ENTRIES    4096   registered strings (credential forms), in
+ *                                  be split at a character outside visible
+ *                                  ASCII (whitespace, control or non-ASCII);
+ *                                  the first 16 pieces of 8 or more characters
+ *                                  are registered, so a piece after the 16th is
+ *                                  not recognised (probe: a 20-segment
+ *                                  credential left its 17th segment in the
+ *                                  output).
+ *   MAX_REGISTRY_ENTRIES    4096   registered strings (credential forms) in
  *                                  total.
- *   MAX_REGISTRY_CHARS      1 MiB  characters of registered strings, in total
+ *   MAX_REGISTRY_CHARS      1 MiB  characters of registered strings in total
  *                                  (1048576).
  *   IN_FLIGHT_SECRETS_PER_SOURCE 8 credentials remembered per Authorization
- *                                  call-site label (see "In-flight margin").
+ *                                  call-site label, in the order first seen
+ *                                  (see "In-flight margin").
  *   MAX_LISTED_FAILURES     10     entries a refusal message lists before it
  *                                  counts the rest ("and N more").
- *   MASK_MIN_LENGTH         16     a credential shorter than this is masked
- *                                  entirely (nothing of it is shown).
- *   MASK_VISIBLE_CHARS      4      the most a mask ever shows: the LAST four
- *                                  characters, never any leading character.
+ *   MASK_MIN_LENGTH         16     a credential shorter than this is masked as
+ *                                  `****` (nothing of it is shown).
+ *   MASK_VISIBLE_CHARS      4      the most a mask shows: the last four
+ *                                  characters, and no leading character.
  *
- * Registry lifecycle (redaction must not break or block the credential path):
+ * Registry lifecycle (redaction should not break or block the credential
+ * path):
  *
- *   - The registry follows the live credentials instead of growing. Each
- *     holder (an "owner": an accounts-file path, or one account row of a
- *     @kyoli-gam/core store, named memory-accounts:<n>:<id> or
- *     sqlite-accounts:<path>:<id>) declares the credentials it currently
+ *   - The registry follows the live credentials instead of accumulating every
+ *     value ever seen. Each holder (an "owner": an accounts-file path, or one
+ *     account row of a @kyoli-gam/core store, named memory-accounts:<n>:<id>
+ *     or sqlite-accounts:<path>:<id>) declares the credentials it currently
  *     holds with reconcileSecrets(owner, values); a value it held before and
  *     no longer lists (rotated out, account removed) is released, and
- *     releaseSecrets(owner) releases everything an owner held. A derived
+ *     releaseSecrets(owner) releases the values an owner held. A derived
  *     string is reference counted across owners, so two holders of one value
- *     do not unregister each other's secret. The size is therefore bounded by
- *     the credentials the owners hold (accounts x fields, times the few
- *     derived forms of each) plus the in-flight margin below, not by how many
- *     rotations ran. The exception is an owner that is never released: a
- *     MemoryAccountStore has no dispose, so a discarded instance keeps its
- *     holdings until the process exits (shipped code creates one only in the
- *     three `kyoli doctor` smoke-test paths).
- *   - Registering is never refused for capacity: a load, a write and
- *     bearerAuthorization() all keep working. Only the SHAPE refusal of a
- *     malformed credential (control character, whitespace, non-ASCII, too
- *     long) remains.
- *   - No owner-held credential is evicted to make room: it leaves the
+ *     do not unregister each other's secret. The size therefore tracks the
+ *     credentials the owners hold (accounts x fields, times the few derived
+ *     forms of each) plus the in-flight margin below, not the number of
+ *     rotations; the registry bounds below are the enforced limit. An owner
+ *     that is not released keeps its holdings: a MemoryAccountStore has no
+ *     dispose, so a discarded instance keeps them until the process exits
+ *     (shipped code creates one in the three `kyoli doctor` smoke-test paths
+ *     of packages/cli/src/index.ts).
+ *   - Registering is not refused for capacity: a load, a write and
+ *     bearerAuthorization() keep working. The shape refusal of a malformed
+ *     credential (control character, whitespace, non-ASCII, too long) is
+ *     unchanged.
+ *   - An owner-held credential is not evicted to make room: it leaves the
  *     registry when its owner releases it (rotated out or removed). A
  *     credential that does not fit is PENDING instead (see Saturation). The
- *     in-flight entries below are the exception: they belong to no owner and
- *     are dropped oldest first.
- *   - In-flight margin: bearerAuthorization() remembers the last
+ *     in-flight entries below are the exception: they are held under an owner
+ *     named `in-flight:<source>` that is trimmed oldest first when it passes
+ *     the margin, and they can be pending too.
+ *   - In-flight margin: bearerAuthorization() remembers up to
  *     IN_FLIGHT_SECRETS_PER_SOURCE distinct credentials per call-site label
- *     (the fixed `source` string at each call site, for example "anthropic
- *     usage lookup"), so a token that was just refreshed and is not yet
- *     persisted is scrubbed. The 8 are shared by every account that goes
- *     through that call site; the ninth distinct credential drops the oldest
- *     remembered one, which stays registered only if an owner also holds it.
+ *     (the `source` string at each call site, for example "anthropic usage
+ *     lookup"), so a token that was just refreshed and is not yet persisted
+ *     is scrubbed. The 8 are shared by the accounts that go through that call
+ *     site. The order is first seen, not last used: using a remembered
+ *     credential again does not refresh it (probe: A..H, A again, then I
+ *     dropped A). The ninth distinct credential drops the oldest remembered
+ *     one, which stays registered if an owner also holds it.
  *     assertWritableKeyShapes() remembers the values of a refused write the
- *     same way, under its source (the accounts-file path or a fixed label).
+ *     same way, under its `source` (the accounts-file path for the accounts
+ *     file, the label "account credentials being stored" for the
+ *     @kyoli-gam/core stores).
  *   - Saturation: if registering a credential would exceed MAX_REGISTRY_ENTRIES
  *     or MAX_REGISTRY_CHARS (a bug or hostile input), that credential is kept
  *     PENDING (still held by its owner, not yet matchable) and the registry
  *     degrades to the safe side for LOGGING: conservative mode. A pending
  *     credential is NOT matched by scrub() or errorMessage() until capacity
  *     frees; only the Bearer / sk-ant / JWT shapes below still cover it. In
- *     conservative mode redactValue() replaces the whole value of every string,
+ *     conservative mode redactValue() replaces the value of each string,
  *     bigint, symbol, object, array, map, set or Error stored under a field
- *     name not in conservativeLoggingSafeFields (below, the one allowlist) with
- *     [REDACTED]; numbers, booleans, null and undefined are kept, an object or
- *     array at the root is walked entry by entry, a bare string at the root is
- *     redacted, and object keys are scrubbed like any string (a pending
- *     credential in a key is not matched), not blanked. ONE typed,
- *     key-free `registry-saturated` event is emitted per saturation episode
- *     (to the listeners added with subscribeRegistryEvents, or to stderr when
- *     there is none). When a release frees capacity the pending credentials
- *     are registered and conservative mode ends; a later saturation is a new
- *     episode and emits again.
+ *     name not in conservativeLoggingSafeFields (below, the one allowlist)
+ *     with [REDACTED]; numbers, booleans, null and undefined are kept; an
+ *     object, array, Map or Set at the root is walked entry by entry; a bare
+ *     string at the root is redacted; object keys are scrubbed like any string
+ *     (a pending credential in a key is not matched) and not blanked. In a
+ *     client.app.log entry that leaves body, service and level and blanks
+ *     message and extra. ONE typed, key-free `registry-saturated` event is
+ *     emitted per saturation episode (to the listeners added with
+ *     subscribeRegistryEvents, or to stderr when there is none). A release
+ *     retries the pending credentials: those that now fit are registered, and
+ *     conservative mode ends when none is pending (probe: three pending, one
+ *     filler released, two still pending and still conservative). A later
+ *     saturation is a new episode and emits again.
  *   The registry is process-global; a restart clears it.
  * ---------------------------------------------------------------------------
  *
- * Fallback for a credential that was never registered: any `Bearer <token>`
- * (scrubbed to `Bearer [REDACTED]`), any `sk-ant-...` token (to `[REDACTED]`)
- * and any JWT (to `[REDACTED_JWT]`) is scrubbed regardless. The JWT shape is
- * three dot-separated parts, the first two starting `eyJ`, the third
- * non-empty, and the match may not start in the middle of a run of
- * [A-Za-z0-9_-] characters: an unsigned JWT (empty third part) and one glued
- * to a preceding [A-Za-z0-9_-] character are NOT matched by this fallback (a
- * registered credential still is). A credential that is neither registered
- * nor in one of those shapes is NOT recognised: the guarantee is "registered
- * credentials, Bearer values, sk-ant tokens and JWTs of those shapes", not
- * "any secret-looking text".
+ * Fallback for a credential that was never registered: a `Bearer <token>`
+ * (replaced by `Bearer [REDACTED]`), an `sk-ant-...` token (by `[REDACTED]`)
+ * and a JWT (by `[REDACTED_JWT]`) are replaced whether or not they are
+ * registered. The JWT shape is three dot-separated parts, the first two
+ * starting `eyJ`, the third non-empty, and the match may not start in the
+ * middle of a run of [A-Za-z0-9_-] characters: an unsigned JWT (empty third
+ * part) and one glued to a preceding [A-Za-z0-9_-] character are NOT matched
+ * by this fallback (a registered credential still is). A credential that is
+ * neither registered nor in one of those shapes is NOT recognised: the
+ * guarantee is "registered credentials, Bearer values, sk-ant tokens and JWTs
+ * of those shapes", not "any secret-looking text".
  */
 import { types } from "node:util";
 
@@ -157,8 +174,14 @@ export const MAX_LISTED_FAILURES = 10;
 export const MASK_MIN_LENGTH = 16;
 export const MASK_VISIBLE_CHARS = 4;
 
-// Nesting bound for redactValue: deep enough for any realistic cause chain,
-// finite so a hostile structure cannot stall a log call.
+// Nesting depth limit for redactValue: a deeper value becomes the [max-depth]
+// placeholder, and an ancestors set cuts cycles. Nothing bounds the node count
+// or the total work: the ancestors set is cleared on exit, so a shared
+// reference reachable by several paths is walked once per path (measured on
+// the development machine: a shared-reference DAG with fan-out 8 took about
+// 12 ms at depth 5, 90 ms at depth 6 and 700 ms at depth 7, roughly 7.5x per
+// level), and a wide array is walked entry by entry (1,000,000 short strings
+// took about 64 ms). The inputs are objects the plugins build for log entries.
 const MAX_DEPTH = 16;
 
 // Anything outside visible ASCII separates segments: whitespace, control
@@ -166,9 +189,11 @@ const MAX_DEPTH = 16;
 const SEGMENT_SEPARATOR = /[^\u0021-\u007e]+/;
 const BEARER = /Bearer\s+[^\s,;]+/gi;
 const SK_ANT = /sk-ant-[a-zA-Z0-9_-]+/g;
-// The left-boundary lookbehind keeps the match linear: without it every "eyJ"
+// The left-boundary lookbehind avoids a quadratic rescan: without it each "eyJ"
 // inside a long run of the character class is a fresh start that rescans the
-// run (quadratic on "eyJ" repeated). A JWT starts where the class run starts.
+// run (quadratic on "eyJ" repeated; measured about 3.5 s at 120 KB before the
+// fix, timed after it in tests/redact-redos.test.ts). A JWT starts where the
+// class run starts.
 const JWT = /(?<![a-zA-Z0-9_-])eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+/g;
 
 /**
@@ -189,8 +214,11 @@ export const CHOKE_POINT_EXPORTS: readonly string[] = [
 
 /**
  * The field names whose values conservative mode still shows (scrubbed as
- * usual): names chosen because they carry identifiers, counters, enumerations
- * or an envelope object rather than free text. The one allowlist.
+ * usual): names chosen because they usually carry identifiers, counters,
+ * enumerations or an envelope object. Some of them can carry text an operator
+ * or a remote party supplied (name, label, reason, and a string under body,
+ * for example the close reason in gateway/src/websocket.ts), which is shown
+ * after the usual scrub. The one allowlist.
  */
 export const conservativeLoggingSafeFields: readonly string[] = [
   "body",
@@ -386,7 +414,7 @@ function releaseValue(owner: string, value: string): void {
 /**
  * Declares the credentials `owner` holds NOW: new values are registered, values
  * the owner held before and no longer lists are released (rotated out or
- * removed). Never refuses for capacity. Non-strings and empty strings are ignored.
+ * removed). Not refused for capacity. Non-strings and empty strings are ignored.
  */
 export function reconcileSecrets(owner: string, values: Iterable<unknown>): void {
   const next = new Set<string>();
@@ -412,7 +440,7 @@ export function releaseSecretsExcept(prefix: string, liveOwners: ReadonlySet<str
   }
 }
 
-/** Remembers an in-flight credential for `source` (bounded by IN_FLIGHT_SECRETS_PER_SOURCE). Never refuses for capacity. */
+/** Remembers an in-flight credential for `source` (limited to IN_FLIGHT_SECRETS_PER_SOURCE per source). Not refused for capacity. */
 export function holdInFlightSecret(source: string, value: unknown): void {
   if (typeof value !== "string" || value.length === 0) return;
   const owner = `in-flight:${source}`;
@@ -439,9 +467,9 @@ function textOf(value: unknown): string {
 }
 
 /**
- * Replaces every registered string (longest first), then any Bearer value,
- * sk-ant token and signed JWT of the shapes in the header, with a fixed
- * marker. A pending credential is not matched. Non-strings are coerced safely.
+ * Replaces the registered strings (longest first), then a Bearer value, an
+ * sk-ant token and a signed JWT of the shapes in the header, with a marker
+ * string. A pending credential is not matched. Non-strings are coerced to text.
  */
 export function scrub(text: unknown): string {
   let out = textOf(text);
@@ -481,8 +509,8 @@ export function errorMessage(error: unknown, fallback?: string): string {
  * The masked form of a credential for display: `****` for anything shorter
  * than MASK_MIN_LENGTH characters (and for non-string or empty input),
  * otherwise `****...` plus the last MASK_VISIBLE_CHARS characters. Counted and
- * sliced by Unicode code points so a multi-byte character is never split.
- * Never shows a leading character.
+ * sliced by Unicode code points so a multi-byte character is not split.
+ * Shows no leading character.
  */
 export function maskKey(key: unknown): string {
   if (typeof key !== "string") return MASK_PLACEHOLDER;
@@ -568,17 +596,18 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>, fieldSafe:
 }
 
 /**
- * A deep, cycle-safe, depth-bounded, scrubbed copy of a log object (or any
- * value) that is safe to JSON.stringify. Strings and object keys are
- * scrubbed, Errors become plain objects (cause chain and AggregateError
- * members included), binary values become a fixed placeholder. The return
- * type is the input type so a log body keeps its declared shape; at run time
- * an Error inside it is a plain object. In conservative mode (see the header)
- * the whole string or object value of every field not in
- * conservativeLoggingSafeFields is [REDACTED] (numbers, booleans, null and
- * undefined are kept). Ordinary values never throw; a value whose structure cannot even
- * be enumerated (a hostile Proxy) throws, and the caller must drop the line
- * rather than write it unscrubbed.
+ * A scrubbed copy of a log object (or any value) that is safe to
+ * JSON.stringify. Strings and object keys are scrubbed, Errors become plain
+ * objects (cause chain and AggregateError members included), binary values
+ * become a placeholder string. A value nested deeper than MAX_DEPTH becomes
+ * "[max-depth]" and a cycle "[circular]"; the node count and the total work
+ * are not limited (see MAX_DEPTH). The return type is the input type so a log
+ * body keeps its declared shape; at run time an Error inside it is a plain
+ * object. In conservative mode (see the header) the string or object value of
+ * a field not in conservativeLoggingSafeFields is [REDACTED] (numbers,
+ * booleans, null and undefined are kept). Ordinary values do not throw; a
+ * value whose structure cannot be enumerated (a hostile Proxy) can, and the
+ * caller must drop the line rather than write it unscrubbed.
  */
 export function redactValue<T>(value: T): T {
   // The root envelope is always walked key by key; a bare string root is free text.
@@ -617,7 +646,7 @@ export function keyShapeReason(key: string): KeyShapeReason | null {
 
 /**
  * Typed refusal of malformed key material. The message names the source, the
- * zero-based entry index, the field and the reason class of every offending
+ * zero-based entry index, the field and the reason class of each offending
  * entry (at most MAX_LISTED_FAILURES, then a count) and carries no key text.
  */
 export class KeyMaterialError extends Error {
@@ -690,7 +719,7 @@ export function assertWritableKeyShapes(source: string, entries: Iterable<KeyMat
 /**
  * The load-time check for a source that is one owner (an accounts file): the
  * owner's held credentials become exactly the string values of `entries`
- * (every value, malformed ones included, is registered BEFORE the check so a
+ * (each value, malformed ones included, is registered BEFORE the check so a
  * rejected key is scrubbed too, subject to the registry bound, and values no
  * longer present are released), then the shape check refuses the whole
  * source. Registering is never refused for capacity.
@@ -702,11 +731,15 @@ export function assertPoolKeyMaterial(source: string, entries: Iterable<KeyMater
 }
 
 /**
- * The only way an Authorization header value is built from a credential. The
- * credential is remembered first (in-flight margin), then its shape is
- * checked, so a malformed credential is refused here with a typed error
- * naming only the source instead of being handed to the host, whose own
- * header error embeds the value on Node. Never refuses for registry capacity.
+ * How an Authorization header value is built from a credential in the shipped
+ * sources. That is a convention: it is enforced for the shapes the call-site
+ * scanner (tests/support/callsite-scan.ts) sees, which trusts the identifier
+ * name `bearerAuthorization`, and not beyond them. The credential is
+ * remembered first (in-flight margin), then its shape is checked, so a
+ * malformed credential is refused here with a typed error that names the
+ * source and the reason class, instead of being handed to the host, whose own
+ * header error embeds the value on Node. A full registry does not make it
+ * refuse.
  */
 export function bearerAuthorization(token: string, source: string): string {
   holdInFlightSecret(source, token);

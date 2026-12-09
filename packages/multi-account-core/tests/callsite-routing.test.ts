@@ -18,7 +18,7 @@ function describeSites(sites: readonly Site[]): string {
   return sites.map((s) => `  ${s.kind} ${s.file}:${s.line}  ${s.text}`).join("\n");
 }
 
-describe("every error-format, log, output and Authorization site is routed through the key-material choke point", () => {
+describe("the call-site scanner finds no unrouted error-format, log, output or Authorization site of the shapes it detects in the shipped sources", () => {
   const dirs = discoverSourceDirs(REPO_ROOT);
   const scan = scanSources({ root: REPO_ROOT, dirs, chokeNames: CHOKE_NAMES, exemptFiles: [CHOKE_POINT_FILE] });
 
@@ -39,7 +39,7 @@ describe("every error-format, log, output and Authorization site is routed throu
     expect(scan.sinkWrappers.map((w) => w.name).sort()).toEqual(expect.arrayContaining(["createRequestLog", "debugLog"]));
   });
 
-  test.each(["error-format", "sink-argument", "authorization-header", "log-sink"] as const)("no unrouted %s site exists in the shipped sources", (kind) => {
+  test.each(["error-format", "sink-argument", "authorization-header", "log-sink"] as const)("the scanner finds no unrouted %s site of the shapes it detects", (kind) => {
     const unrouted = scan.sites.filter((s) => s.kind === kind && !s.routed);
     expect(unrouted, `unrouted ${kind} sites:\n${describeSites(unrouted)}`).toEqual([]);
   });
@@ -171,7 +171,7 @@ const ROUTED: Array<[string, string]> = [
   ["a wrapper that routes every use of its input", "export function createRequestLog(input: { message: string }, store: { insert(v: unknown): number }) { const safe = redactValue(input); if (safe.message.length > 3) return store.insert(safe); return store.insert(safe); }"],
 ];
 
-describe("the discovery is structural: every evasion shape is reported, every routed shape is accepted", () => {
+describe("the discovery is structural: each listed evasion shape is reported and each listed routed shape is accepted", () => {
   test.each(EVASIONS)("reports: %s", (_label, source) => {
     expect(unroutedOf(scanSnippet(source)).length, `${_label} must be reported as unrouted`).toBeGreaterThan(0);
   });

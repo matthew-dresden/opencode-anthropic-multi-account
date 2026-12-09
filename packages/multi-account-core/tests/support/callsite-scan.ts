@@ -4,7 +4,9 @@ import ts from "typescript";
 
 /**
  * Programmatic discovery (TypeScript AST over the real source files; no
- * hand-written list of call sites) of these places in the shipped sources:
+ * hand-written list of call sites) of these places in the `src` directory of
+ * each package under packages/* and packages/providers/* (see
+ * discoverSourceDirs for what is not read):
  *   - a caught error read as .message / .stack / .cause / .toString, or put in
  *     a template, a `+`, a joined array, String(), JSON.stringify, inspect,
  *     util.format or .concat. A caught error is any catch-clause binding
@@ -33,7 +35,9 @@ import ts from "typescript";
  * non-arrow function; otherwise it is reported. What it does NOT see (each
  * probed and missed): a caught error nested in an object literal passed to a
  * logger, Response.json or new Response(JSON.stringify(...)); an array spread;
- * `const { message } = error`; an alias variable; a helper with a
+ * `const { message } = error`; an alias variable (`const alias = error`) whose
+ * `.message` is read outside the arguments of an output call or an Error
+ * constructor (inside them the `.message` read is reported); a helper with a
  * non-error-named parameter; a secret that flows through an arbitrarily named
  * non-error variable; a value formatted in a function other than the one
  * holding the caught binding. It trusts the choke-point NAME: a locally
@@ -82,9 +86,11 @@ export interface ScanOptions {
 }
 
 /**
- * Every `src` directory of every workspace package (packages/* and
- * packages/providers/*), found by reading the tree: a package added later is
- * scanned without touching this file.
+ * The `src` directory of each package under packages/* and
+ * packages/providers/*, found by reading the tree: a package added under
+ * those two globs is scanned without touching this file. Not read: the
+ * `apps/*` glob that pnpm-workspace.yaml also lists (no apps/ directory exists
+ * today), and any directory of a package other than its `src`.
  */
 export function discoverSourceDirs(root: string): string[] {
   const dirs: string[] = [];
@@ -264,7 +270,10 @@ export function scanSources(options: ScanOptions): ScanResult {
 
   // Functions (by name, across the whole scanned tree) that apply the choke
   // point to EVERY use of their parameters: a sink wrapper may delegate to one
-  // of them. Iterated to a fixed point so a wrapper may delegate to a wrapper.
+  // of them. Iterated for at most three passes, so a wrapper may delegate to a
+  // wrapper, but a long delegation chain can be reported as unrouted (a false
+  // positive: probed, with the helpers declared after the wrapper, a chain of
+  // three helpers was routed and a chain of four was not).
   const routedFunctions = new Set<string>();
   for (let pass = 0; pass < 3; pass += 1) {
     const before = routedFunctions.size;
