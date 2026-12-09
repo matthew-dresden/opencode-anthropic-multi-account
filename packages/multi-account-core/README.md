@@ -64,9 +64,9 @@ lives here so Plugin and Server Mode make the same pre-output retry decision.
   this package. `@kyoli-gam/core` re-exports seven names from here: `bearerAuthorization`,
   `errorMessage`, `KeyMaterialError`, `maskKey`, `redactValue`, `scrub` and `scrubIfString`
   (`packages/core/src/index.ts`). The registry-lifecycle functions (`reconcileSecrets`,
-  `releaseSecrets`, `releaseSecretsExcept`, `assertKeyShapes`, `assertWritableKeyShapes`) and
-  the constants are imported from `opencode-multi-account-core`, as
-  `packages/core/src/accounts.ts` does.
+  `releaseSecrets`, `releaseSecretsExcept`, `assertKeyShapes`, `assertWritableKeyShapes`) are
+  imported from `opencode-multi-account-core`, as `packages/core/src/accounts.ts` does; the
+  constants are available from it.
 
 Why it exists: on Node 22 the host's own `Headers.set` / `fetch` error embeds the
 offending header value in its message when the value carries a NUL, CR or LF. Probed with
@@ -239,7 +239,8 @@ and Bun 1.4.5: for a NUL, CR or LF the Node errors include the value, the Bun er
   `scrubIfString` or `errorMessage` until capacity frees; a form it shares with a credential
   another owner registered is matched (probe: a pending credential whose segment equals a
   registered credential's segment had that segment redacted), and the Bearer, `sk-ant-` and
-  JWT shapes still cover it. An owner-held credential is not evicted to make room (the
+  JWT shapes cover a pending credential that has one of those shapes (an opaque token is not
+  covered). An owner-held credential is not evicted to make room (the
   in-flight entries above are the exception: they are trimmed past the margin), but it can be
   pending. While a credential is pending the registry is in *conservative logging mode*:
   `redactValue` replaces the value of a string, bigint, symbol, object, array, map, set or

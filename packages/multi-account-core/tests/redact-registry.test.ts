@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 describe("the registry is bound to the credential lifecycle", () => {
-  test("20 accounts x 500 rotations keep the registry at the live credentials, and no rotated-out secret is retained", async () => {
+  test("500 rotations spread over 20 accounts, refresh token only, keep the registry at the live credentials, and no rotated-out secret is retained", async () => {
     const redact = await freshRedact();
     const ACCOUNTS = 20;
     const ROTATIONS = 500;
@@ -219,7 +219,7 @@ describe("exact capacity boundaries (fresh registry per test)", () => {
     expect(redact.registryStats()).toMatchObject({ entries: redact.MAX_REGISTRY_ENTRIES, saturated: true });
   });
 
-  test("character bound: MAX_REGISTRY_CHARS characters are accepted, one more character saturates", async () => {
+  test("character bound: MAX_REGISTRY_CHARS characters are accepted, a further 8-character value saturates", async () => {
     const redact = await freshRedact();
     const BIG = 16_384;
     const fits = redact.MAX_REGISTRY_CHARS / BIG;

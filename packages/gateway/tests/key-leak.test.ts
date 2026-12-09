@@ -26,14 +26,14 @@ function throwingProvider(error: unknown): ProviderAdapter {
   };
 }
 
-describe("in these cases a malformed key is absent from the gateway client response and the console (gateway)", () => {
+describe("in these cases a malformed key is absent from the gateway client response and from console.error and console.warn output (gateway)", () => {
   const THROWN: Array<[string, (key: string) => Error]> = [
     ["the real Node header error (key in the message)", (key) => nodeHeaderError(`Bearer ${key}`)],
     ["an error with the key in a 3-deep cause chain", (key) => nestedCauseError(key)],
   ];
   const MATRIX = THROWN.flatMap(([thrownLabel, build]) => CASES.map((c) => [`${thrownLabel}: ${c.label}`, c, build] as const));
 
-  it.each(MATRIX)("an upstream error carrying the key is not relayed to the client or the console: %s", async (_label, testCase: MalformedKeyCase, build) => {
+  it.each(MATRIX)("an upstream error carrying the key is not relayed to the client or to console.error and console.warn: %s", async (_label, testCase: MalformedKeyCase, build) => {
     enterProcess(testCase);
     const consoleOutput: string[] = [];
     const capture = (...args: unknown[]): void => {

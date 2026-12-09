@@ -76,7 +76,7 @@ describe("in these cases the request-log stores (memory and sqlite) store the ke
   });
 });
 
-describe("a malformed stored credential is refused at load with an error that names the source and index and carries no key text (core)", () => {
+describe("a malformed stored credential is refused at load with an error that names the entry index and field and carries no key text (core)", () => {
   test.each(CASES.map((c) => [c.label, c] as const))("an accounts table holding one malformed token is refused as a set: %s", async (_label, testCase) => {
     const databasePath = join(dir, "accounts.db");
     await new SQLiteAccountStore(databasePath).create({ provider: "codex", kind: "oauth", name: "good-0", credentials: { accessToken: fabricateKey(40), refreshToken: fabricateKey(40) } });

@@ -6,9 +6,10 @@ import { errorMessage } from "./redact";
  * would let payload digits the parser echoes verbatim (a corrupt cell
  * reading "position 4242") masquerade as a parser position.
  *
- * Lives in a dependency-free leaf module so the config, storage, and
- * pool-config-store readers can share it without an import cycle (utils
- * imports config; config must not transitively import utils). */
+ * Lives in a leaf module (it imports only ./redact, which imports nothing
+ * else from the package) so the config, storage, and pool-config-store
+ * readers can share it without an import cycle (utils imports config; config
+ * must not transitively import utils). */
 export function getJsonErrorPosition(error: unknown): string {
   const message = errorMessage(error);
   const match = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message);

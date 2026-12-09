@@ -92,8 +92,8 @@
  *     holders of one value do not unregister the other's secret. The size
  *     therefore tracks the credentials the owners hold (accounts x fields,
  *     times the few derived forms of a credential) plus the in-flight margin
- *     below, not the number of rotations (tests/redact-registry.test.ts: 20
- *     accounts x 500 rotations); the registry bounds below are the enforced
+ *     below, not the number of rotations (tests/redact-registry.test.ts: 500
+ *     rotations spread over 20 accounts, refresh token only); the registry bounds below are the enforced
  *     limit. An owner that is not released keeps its holdings: a
  *     MemoryAccountStore has no dispose, so a discarded instance keeps them
  *     until the process exits. packages/cli/src/index.ts creates one in three
@@ -132,7 +132,8 @@
  *     capacity frees; a form it shares with a credential another owner
  *     registered is matched (probe: a pending credential whose segment equals
  *     a registered credential's segment had that segment redacted), and the
- *     Bearer / sk-ant / JWT shapes below still cover it. In conservative mode
+ *     Bearer / sk-ant / JWT shapes below cover a pending credential that has
+ *     one of those shapes (an opaque token is not covered). In conservative mode
  *     redactValue() replaces the value of a string, bigint, symbol,
  *     object, array, map, set or Error stored under a field name not in
  *     conservativeLoggingSafeFields (below, the allowlist) with [REDACTED];
@@ -184,8 +185,8 @@ export const MAX_LISTED_FAILURES = 10;
 export const MASK_MIN_LENGTH = 16;
 export const MASK_VISIBLE_CHARS = 4;
 
-// Nesting depth limit for redactValue: a deeper value becomes the [max-depth]
-// placeholder, and an ancestors set cuts cycles. No limit applies to the node
+// Nesting depth limit for redactValue: an object at depth >= MAX_DEPTH becomes
+// the [max-depth] placeholder (primitives are not replaced), and an ancestors set cuts cycles. No limit applies to the node
 // count or the total work: the ancestors set is cleared on exit, so a shared
 // reference reachable by several paths is walked once per path (measured on
 // the development machine: a shared-reference DAG with fan-out 8 took about
@@ -321,8 +322,11 @@ function emitSaturated(): void {
     maxChars: MAX_REGISTRY_CHARS,
     pending: stats.pending,
   };
-  // Observability must not break the credential path: a throwing listener or a
-  // closed stderr does not propagate out of a load, a write or a request.
+  // Observability must not break the credential path: a listener that throws
+  // and a synchronous stderr write failure do not propagate out of a load, a
+  // write or a request. The try/catch covers synchronous throws only: an
+  // asynchronous stream error (for example a closed stderr pipe) is not
+  // caught (probe: exit code 1); tracked in the estate backlog.
   try {
     if (listeners.size === 0) process.stderr.write(`${JSON.stringify(event)}\n`);
     else for (const listener of listeners) listener(event);
@@ -610,8 +614,8 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>, fieldSafe:
  * A scrubbed copy of a log object (or another value) that is safe to
  * JSON.stringify. Strings and object keys are scrubbed, Errors become plain
  * objects (cause chain and AggregateError members included), binary values
- * become a placeholder string. A value nested deeper than MAX_DEPTH becomes
- * "[max-depth]" and a cycle "[circular]"; the node count and the total work
+ * become a placeholder string. An object 16 or more levels below the root
+ * (depth >= MAX_DEPTH) becomes "[max-depth]"; primitives are not replaced. A cycle becomes "[circular]"; the node count and the total work
  * are not limited (see MAX_DEPTH). The return type is the input type so a log
  * body keeps its declared shape; at run time an Error inside it is a plain
  * object. In conservative mode (see the header) the string or object value of

@@ -31,7 +31,7 @@ describe("in these cases a malformed key is absent from the error and the tool r
 });
 
 describe("an upstream error body that echoes a well-formed key is scrubbed before it surfaces (codex-multi-account)", () => {
-  test("the reset-credits failure message and its serialization carry no key text", async () => {
+  test("the reset-credits failure message carries no key text", async () => {
     const key = fabricateKey(48);
     const testCase = { label: "echoed well-formed key", key, segments: [key], hostRejects: false };
     const fetchImpl = (async () =>
