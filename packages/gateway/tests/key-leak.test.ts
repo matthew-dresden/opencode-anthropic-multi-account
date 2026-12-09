@@ -64,7 +64,7 @@ describe("in these cases a malformed key is absent from the gateway client respo
   });
 });
 
-describe("the Authorization-header fallback session key carries no 12-character window of the header; header:<value> ids from the explicit session headers are a separate documented branch (gateway)", () => {
+describe("the Authorization-header fallback session key carries no 12-character window of the key; header:<value> ids from the explicit session headers are a separate documented branch (gateway)", () => {
   it("the fallback session key built from an Authorization header carries no 12-character window of the key", async () => {
     const key = fabricateKey(64);
     let seen: GatewayRequestContext | undefined;

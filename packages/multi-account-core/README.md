@@ -115,7 +115,7 @@ and Bun 1.4.5: for a NUL, CR or LF the Node errors include the value, the Bun er
 - **Scrubbing.** `scrub`, `scrubIfString`, `errorMessage` and `redactValue` replace the
   registered strings with `[REDACTED]`. `redactValue` walks strings, object keys, `Error`
   objects (message, stack, `cause` chain, `AggregateError` members and own properties), maps
-  and sets. A value nested deeper than 16 levels becomes `[max-depth]` and a cycle becomes
+  and sets. An object 16 or more levels below the root becomes `[max-depth]` (probe: 15 wrappers keep the leaf, 16 produce it) and a cycle becomes
   `[circular]`. No limit applies to the node count or the total work: a shared reference reachable
   by several paths is walked once per path, and a wide array is walked entry by entry. Measured
   on the development machine, a shared-reference DAG with fan-out 8 took about 12 ms at
@@ -136,8 +136,8 @@ and Bun 1.4.5: for a NUL, CR or LF the Node errors include the value, the Bun er
   avoid a quadratic rescan (the JWT pattern took about 3.5 s on 120 KB of `eyJ` repeated
   before its left-boundary check); `tests/redact-redos.test.ts` times 240 KB adversarial
   inputs.
-- **Where it is applied.** At the sites listed here, plus the call sites the scanner below
-  checks:
+- **Where it is applied.** At the sites listed here (the list is not exhaustive), plus the call
+  sites the scanner below checks:
   - error text built with `errorMessage(error)`;
   - the `client.app.log(...)` entries, passed through `redactValue`;
   - both request-log stores (`request_logs`), which pass a created row through
@@ -145,13 +145,17 @@ and Bun 1.4.5: for a NUL, CR or LF the Node errors include the value, the Bun er
   - the persisted `lastFailureMessage` of an account (`scrubIfString`);
   - the `Authorization: Bearer ...` values the sources build, through `bearerAuthorization`
     (a convention: the scanner enforces it for the shapes it sees);
-  - client-facing error text at these named places: the `codex-chatgpt` provider's rebuilt
-    error body for the control routes (`filterCodexControlResponse`, status 400 and up), the
-    compact route's error-status body text, the upstream error messages it parses, and its
-    WebSocket error frames; the gateway's Codex-to-Claude bridge failure messages, the
-    gateway's WebSocket error and close events, and the admin usage-refresh message.
+  - client-facing error text, at these places among others (the list is not exhaustive):
+    the `codex-chatgpt` provider's rebuilt error body for the control routes
+    (`filterCodexControlResponse`, status 400 and up), the compact route's error-status body
+    text and its transient responses (`compactTransientResponse`), the upstream error messages
+    it parses, and its WebSocket error frames; the Codex response-failure body built in
+    `adapters/codex-responses.ts` (`scrubIfString(failure.message)`); the gateway's
+    `writeGatewayErrorResponse` 5xx body, the runner credential errors, the Codex reset
+    errors, the model-catalog error, the Codex-to-Claude bridge failure messages, the
+    WebSocket error and close events, and the admin usage-refresh message.
 
-  Not covered: an upstream response body that is streamed through unread (a success body, or
+  Known not to be scrubbed (the list is not exhaustive either): an upstream response body that is streamed through unread (a success body, or
   an error body of a route that is not rebuilt), and the `codex-chatgpt` provider's
   chat-completions error objects (`createChatCompletionError`, used for the terminal failure
   response and the mid-stream error chunk), which copy `failure.message` without scrubbing it
@@ -221,15 +225,17 @@ and Bun 1.4.5: for a NUL, CR or LF the Node errors include the value, the Bun er
   `key-material` and the `KeyMaterialError` as its `cause`; writing the accounts file, reading
   the SQLite account table, creating or updating an account in either `@kyoli-gam/core` store
   (the `accessToken` and `refreshToken` fields are the ones checked), and `bearerAuthorization`
-  throw `KeyMaterialError` directly. The message names the source, the zero-based entry index,
-  the field and the reason class (at most 10 entries, then "and N more") and carries no key
-  text. The refused accounts file is left untouched and no backup copy of it is written. The
+  throw `KeyMaterialError` directly. The refusals built by `assertKeyShapes` (the load and
+  write checks) name the source, the zero-based entry index, the field and the reason class (at
+  most 10 entries, then "and N more") and carry no key text; the `bearerAuthorization` error
+  names the source and the reason class (read from `redact.ts`; no test pins the fields it names), with no key text. The refused accounts file is left untouched and no backup copy of it is written. The
   `MemoryAccountStore` has no load step, so it checks on create and update.
 - **Bounds and saturation.** The registry holds at most 4096 strings and 1048576 characters
   (1 MiB) in total (boundary tests in `tests/redact-registry.test.ts`). A credential that would
   take it past either bound is not refused and no other credential is evicted for it: its
-  holder still holds it and credential reads, writes and `bearerAuthorization` carry on, but
-  the credential is *pending*. A pending credential is not matched on its own by `scrub`,
+  holder still holds it; a load check and `bearerAuthorization` keep working at capacity
+  (`tests/redact-registry.test.ts`), writes were read from the code to have no throw path for
+  capacity and no test pins them; but the credential is *pending*. A pending credential is not matched on its own by `scrub`,
   `scrubIfString` or `errorMessage` until capacity frees; a form it shares with a credential
   another owner registered is matched (probe: a pending credential whose segment equals a
   registered credential's segment had that segment redacted), and the Bearer, `sk-ant-` and

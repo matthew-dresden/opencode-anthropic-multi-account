@@ -140,7 +140,7 @@ describe("registering is not refused at capacity; the registry degrades to conse
     return pendingSecret;
   }
 
-  test("credential reads, writes and Authorization building keep working, logs go conservative and key-free, and one key-free event is emitted", async () => {
+  test("a load check and Authorization building keep working, logs go conservative and key-free, and one key-free event is emitted", async () => {
     const redact = await freshRedact();
     const events: unknown[] = [];
     redact.subscribeRegistryEvents((event) => events.push(event));

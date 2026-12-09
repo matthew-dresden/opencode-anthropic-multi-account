@@ -15,7 +15,7 @@ describe("fabricated test keys are drawn without modulo bias", () => {
     expect(randomChars(0)).toBe("");
   });
 
-  test("the files under multi-account-core/tests and anthropic-multi-account/tests do not reduce random bytes with % or use Math.random (what CodeQL flags)", () => {
+  test("the files under multi-account-core/tests and anthropic-multi-account/tests do not match what the heuristic below flags (Math.random; % applied to random bytes, in two textual forms)", () => {
     const testsDir = join(import.meta.dirname);
     const files: string[] = [];
     const walk = (dir: string): void => {

@@ -28,7 +28,7 @@ describe("a token-endpoint error body that echoes a registered credential (claud
     async (offset) => {
       const key = fabricateKey(48);
       bearerAuthorization(key, "claude-code key-leak test");
-      // The credential starts `offset` characters in and straddles the cut at 200 for the larger offsets.
+      // The credential starts `offset` characters in and straddles the cut at 200 only at offset 183 (183 + 48 > 200); the other offsets end before it (offset 100 ends at 148).
       const body = `${"x".repeat(offset)}${key}${"y".repeat(EXCERPT_CHARS)}`;
 
       const error = await refreshClaudeCodeOAuthToken("refresh-token-not-under-test", {

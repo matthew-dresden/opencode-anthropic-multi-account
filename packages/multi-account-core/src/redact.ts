@@ -11,9 +11,9 @@
  * message, a stack, a cause chain, a JSON-serialized error, a client.app.log
  * entry (they go through redactValue()), a request audit-log row (both stores
  * pass a created row through redactValue()) or the client-facing error text
- * at the sites listed in the README ("Where it is applied"). What the tests
- * pin is limited to the cases in the key-leak tests of the packages and in
- * tests/redact*.test.ts. NOT covered: an upstream response body that is
+ * at several sites (the README, "Where it is applied", lists them and says its
+ * list is not exhaustive). What the tests pin is the set of cases in the
+ * key-leak tests of the packages and in tests/redact*.test.ts. NOT covered: an upstream response body that is
  * streamed through to the client unread (a success body, or an error body of
  * a route that is not rebuilt); the codex-chatgpt chat-completions error
  * objects (createChatCompletionError), which copy failure.message without
@@ -100,9 +100,10 @@
  *     places: runClaudeFingerprintDoctor, runClaudeObedienceDoctor and
  *     captureKyoliClaudeOutbound (`kyoli doctor claude --smoke` is a separate
  *     mode).
- *   - Registering is not refused for capacity: a load, a write and
- *     bearerAuthorization() keep working (tests/redact-registry.test.ts,
- *     saturation tests). The shape refusal of a malformed credential (control
+ *   - Registering is not refused for capacity: a load check
+ *     (assertPoolKeyMaterial) and bearerAuthorization() keep working
+ *     (tests/redact-registry.test.ts, saturation tests); a write was read
+ *     from the code to have no throw path for capacity, and no test pins it. The shape refusal of a malformed credential (control
  *     character, whitespace, non-ASCII, too long) is unchanged.
  *   - An owner-held credential is not evicted to make room: it leaves the
  *     registry when its owner releases it (rotated out or removed). A
@@ -655,9 +656,11 @@ export function keyShapeReason(key: string): KeyShapeReason | null {
 }
 
 /**
- * Typed refusal of malformed key material. The message names the source, the
- * zero-based entry index, the field and the reason class of the offending
- * entry (at most MAX_LISTED_FAILURES, then a count) and carries no key text.
+ * Typed refusal of malformed key material. The message built by
+ * assertKeyShapes names the source, the zero-based entry index, the field and
+ * the reason class of the offending entries (at most MAX_LISTED_FAILURES, then
+ * a count); the one built by bearerAuthorization names the source and the
+ * reason class (no index, no field list). Neither carries key text.
  */
 export class KeyMaterialError extends Error {
   readonly source: string;

@@ -13,7 +13,7 @@ export const SCRUB_TIME_BOUND_MS = 1_500;
  * for a scan whose cost grows in proportion to the input and about 4x for a
  * quadratic one, so this ceiling does not tell them apart; the absolute
  * SCRUB_TIME_BOUND_MS is the guard that bites on a quadratic scan at 240 KB
- * (the quadratic JWT pattern took about 13.5 s there)...
+ * (a probe of the quadratic JWT pattern took about 3.5 s at 120 KB and 11 to 13.5 s at 240 KB on the development machine; machine-dependent)...
  */
 export const GROWTH_CEILING_FACTOR = 8;
 /** ...once the smaller run exceeds this floor (milliseconds); below it timer jitter dominates. */

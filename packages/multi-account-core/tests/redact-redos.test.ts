@@ -55,7 +55,7 @@ describe("scrubbing adversarial input stays under an absolute time bound and a c
     expect(timed(() => reconcileSecrets("redos-probe-hostile", [hostile]))).toBeLessThan(SCRUB_TIME_BOUND_MS);
   });
 
-  test("scrubbing 240 KB of plain text with the registry at its entry bound needs no scanned-length cap", () => {
+  test("scrubbing one 240 KB plain-text input with the registry at its entry bound stays under the absolute time bound", () => {
     for (let i = 0; i < MAX_REGISTRY_ENTRIES; i += 1) reconcileSecrets(`redos-fill:${i}`, [`f${i.toString(36).padStart(7, "0")}${"x".repeat(200)}`]);
     const text = "lorem ipsum ".repeat(ADVERSARIAL_INPUT_CHARS / 12);
     expect(timed(() => scrub(text))).toBeLessThan(SCRUB_TIME_BOUND_MS);
