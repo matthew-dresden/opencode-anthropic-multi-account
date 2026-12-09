@@ -30,19 +30,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("a malformed key never reaches an error, a log field or a tool result (anthropic-multi-account)", () => {
+describe("in these cases a malformed key is absent from the errors, log fields and tool results (anthropic-multi-account)", () => {
   test.each(CASES.map((c) => [c.label, c] as const))("the Node host really echoes the key in its header error (positive control): %s", (_label, testCase) => {
     const hostError = nodeHeaderError(`Bearer ${testCase.key}`);
     expect(hostError.message).toContain(testCase.segments[0]!.slice(0, 16));
   });
 
-  test.each(CASES.map((c) => [c.label, c] as const))("fetchUsage returns a reason without any key text: %s", async (_label, testCase) => {
+  test.each(CASES.map((c) => [c.label, c] as const))("fetchUsage returns a reason with no key text: %s", async (_label, testCase) => {
     const result = await fetchUsage(testCase.key);
     expect(result.ok).toBe(false);
     assertNoKeyIn("fetchUsage result", testCase, JSON.stringify(result));
   });
 
-  test.each(CASES.map((c) => [c.label, c] as const))("fetchProfile returns a reason without any key text: %s", async (_label, testCase) => {
+  test.each(CASES.map((c) => [c.label, c] as const))("fetchProfile returns a reason with no key text: %s", async (_label, testCase) => {
     const result = await fetchProfile(testCase.key);
     expect(result.ok).toBe(false);
     assertNoKeyIn("fetchProfile result", testCase, JSON.stringify(result));
@@ -94,7 +94,7 @@ describe("a malformed key never reaches an error, a log field or a tool result (
   });
 });
 
-describe("a malformed stored key is refused at load and never reaches the upstream fetch (anthropic-multi-account)", () => {
+describe("in these cases a malformed stored key makes the runtime fail with an error and log lines that carry no key text (anthropic-multi-account)", () => {
   let cleanup: () => Promise<void>;
   let dir: string;
 

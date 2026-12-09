@@ -3,16 +3,23 @@ import { join, relative } from "node:path";
 import ts from "typescript";
 
 /**
- * Programmatic discovery (TypeScript AST over the real source files; no
- * hand-written list of call sites) of these places in the `src` directory of
- * each package under packages/* and packages/providers/* (see
- * discoverSourceDirs for what is not read):
+ * Discovery of call sites in the `src` directory of the packages under
+ * packages/* and packages/providers/* (see discoverSourceDirs for what is not
+ * read), by walking the TypeScript syntax tree of the real source files (there
+ * is no hand-written list of call sites). Detection is syntax-tree based,
+ * with name matching in these places: ERROR_NAME (parameter names treated as
+ * caught errors), LOG_LIKE (the callee-text pattern for log-like calls),
+ * CREDENTIAL_NAME with NON_SECRET_SUFFIX (credential-named values), the
+ * choke-point names (a choke call is matched by the callee's identifier text),
+ * AUTH_HEADER (header names), and the sink-wrapper names debugLog and
+ * createRequestLog. It looks for:
  *   - a caught error read as .message / .stack / .cause / .toString, or put in
  *     a template, a `+`, a joined array, String(), JSON.stringify, inspect,
- *     util.format or .concat. A caught error is any catch-clause binding
- *     (whatever its name, destructured too), a `.catch` / `.then` rejection
- *     callback parameter, or a parameter named e / err / error / cause /
- *     reason / *Error / *Err; seen through `as`, `!`, parentheses and `?.`.
+ *     util.format or .concat. A caught error is a catch-clause binding (its
+ *     name is not matched; destructured too), a `.catch` / `.then` rejection callback
+ *     parameter, or a parameter whose name matches ERROR_NAME (e / err /
+ *     error / cause / reason / *Error / *Err); seen through `as`, `!`,
+ *     parentheses and `?.`.
  *   - a caught error passed as an argument to a log-like callee (a callee
  *     whose text matches LOG_LIKE) or to an output callee (isOutputCallee).
  *   - inside the arguments of an output call (console.*, *.app.log, stream and
@@ -32,16 +39,16 @@ import ts from "typescript";
  *     scrubbed.
  * A site is routed when it sits inside a call to an identifier named like a
  * choke-point function (src/redact.ts CHOKE_POINT_EXPORTS) within the same
- * non-arrow function; otherwise it is reported. What it does NOT see (each
- * probed and missed): a caught error nested in an object literal passed to a
- * logger, Response.json or new Response(JSON.stringify(...)); an array spread;
- * `const { message } = error`; an alias variable (`const alias = error`) whose
- * `.message` is read outside the arguments of an output call or an Error
- * constructor (inside them the `.message` read is reported); a helper with a
- * non-error-named parameter; a secret that flows through an arbitrarily named
- * non-error variable; a value formatted in a function other than the one
- * holding the caught binding. It trusts the choke-point NAME: a locally
- * defined no-op `scrub` counts as routed.
+ * non-arrow function; otherwise it is reported. A member call such as
+ * `redact.scrub(x)` is not recognised as a choke call (reported unrouted, probed).
+ * What it does NOT see (probed and missed): a caught error nested in an object
+ * literal passed to a logger, Response.json or new Response(JSON.stringify(...));
+ * an array spread; `const { message } = error`; a `.message` read through an
+ * alias variable (`const alias = error`) inside `new Error(...)` (probed: not
+ * reported); a helper with a non-error-named parameter; a secret that flows
+ * through a variable with an arbitrary name into a message; a value formatted
+ * in a function other than the one holding the caught binding. It trusts the
+ * choke-point NAME: a locally defined no-op `scrub` counts as routed (probed).
  */
 
 export type SiteKind =
@@ -68,14 +75,14 @@ export interface SinkWrapper {
 export interface ScanResult {
   files: string[];
   sites: Site[];
-  /** Every function that IS a log/audit sink wrapper (debugLog, createRequestLog): its body must apply the choke point. */
+  /** The functions that are a log/audit sink wrapper (debugLog, createRequestLog): the body must apply the choke point. */
   sinkWrappers: SinkWrapper[];
   sinkCalls: number;
   errorFormatCandidates: number;
 }
 
 export interface ScanOptions {
-  /** Repository root; every path in the result is relative to it. */
+  /** Repository root; the paths in the result are relative to it. */
   root: string;
   /** Source directories to scan, relative to root (see discoverSourceDirs). */
   dirs: readonly string[];
@@ -86,11 +93,11 @@ export interface ScanOptions {
 }
 
 /**
- * The `src` directory of each package under packages/* and
+ * The `src` directory of the packages under packages/* and
  * packages/providers/*, found by reading the tree: a package added under
  * those two globs is scanned without touching this file. Not read: the
  * `apps/*` glob that pnpm-workspace.yaml also lists (no apps/ directory exists
- * today), and any directory of a package other than its `src`.
+ * today), and the directories of a package other than its `src`.
  */
 export function discoverSourceDirs(root: string): string[] {
   const dirs: string[] = [];
@@ -118,7 +125,7 @@ const ERROR_NAME = /^(e|err|error|cause|reason|\w+Error|\w+Err)$/;
 // Callees that write somewhere an operator or a client can read.
 const LOG_LIKE = /log|warn|debug|info|trace|print|emit/i;
 const CREDENTIAL_NAME = /(token|secret|apikey|api_key|authorization|bearer|password|credential|passphrase)/i;
-// Names that carry credential words but never carry a credential value.
+// Names that carry credential words but are not treated as a credential value.
 const NON_SECRET_SUFFIX = /(Url|Endpoint|Path|Count|Type|Ids?|Expires\w*|Expiry|Status|Name|Headers?|Limit\w*|Ttl|Source|Present|Missing|Kind|Scope\w*|Flag|Configured|Reason|Response|Request|Result|Schema|Hint|Label|Mode|Expired|Required|Message|Prefix|Error|Failure\w*|Refresh\w*|Bucket|Lifetime|Window|Format|Param\w*|Length|Valid|Age)$/i;
 const AUTH_HEADER = /^(authorization|proxy-authorization|x-api-key)$/i;
 
@@ -268,8 +275,8 @@ export function scanSources(options: ScanOptions): ScanResult {
     ts.createSourceFile(file, readFileSync(file, "utf-8"), ts.ScriptTarget.ESNext, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const parsed = new Map(files.map((file) => [file, parse(file)] as const));
 
-  // Functions (by name, across the whole scanned tree) that apply the choke
-  // point to EVERY use of their parameters: a sink wrapper may delegate to one
+  // Functions (by name, across the scanned files) that apply the choke
+  // point to the uses of their parameters: a sink wrapper may delegate to one
   // of them. Iterated for at most three passes, so a wrapper may delegate to a
   // wrapper, but a long delegation chain can be reported as unrouted (a false
   // positive: probed, with the helpers declared after the wrapper, a chain of
@@ -315,10 +322,11 @@ export function scanSources(options: ScanOptions): ScanResult {
       return false;
     };
 
-    // Structural: an identifier is an error binding when its NEAREST declaration
-    // is a catch-clause binding (whatever its name, destructured or not), a
-    // parameter of a `.catch` / `.then(_, onRejected)` callback (whatever its
-    // name), or a parameter with an error-style name. A same-named local const
+    // Syntax-tree based, with a name match for parameters (ERROR_NAME): an
+    // identifier is an error binding when its nearest declaration is a
+    // catch-clause binding (its name is not matched; destructured or not), a
+    // parameter of a `.catch` / `.then(_, onRejected)` callback (its name is not
+    // matched), or a parameter with an error-style name. A same-named local const
     // or payload field shadows it and is not.
     const isErrorBinding = (identifier: ts.Identifier): boolean => {
       const name = identifier.text;
@@ -356,7 +364,7 @@ export function scanSources(options: ScanOptions): ScanResult {
     const visit = (node: ts.Node): void => {
       if ((ts.isCallExpression(node) && isOutputCallee(calleeText(node, sf))) || (ts.isNewExpression(node) && calleeText(node, sf) === "Response")) sinkCalls += 1;
 
-      // error-format: any stringifying use of a caught value, and any raw hand-off to a log-like call.
+      // error-format: a stringifying use of a caught value, and a raw hand-off to a log-like call.
       if (ts.isIdentifier(node) && isErrorBinding(node)) {
         const top = effectiveExpression(node);
         const parent = top.parent;
@@ -381,7 +389,7 @@ export function scanSources(options: ScanOptions): ScanResult {
         }
       }
 
-      // sink-argument: credential-named values, response bodies and `.message`/`.stack` of any object inside output arguments.
+      // sink-argument: credential-named values, response bodies and `.message`/`.stack` of an object inside output arguments.
       if ((ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node && ts.isIdentifier(node))) {
         const name = identifierName(node);
         const isPropertyNameOfAccess = ts.isIdentifier(node) && ts.isPropertyAccessExpression(node.parent) && node.parent.name === node;
@@ -445,8 +453,8 @@ export function scanSources(options: ScanOptions): ScanResult {
         record("log-sink", node, routed);
       }
 
-      // sink wrappers: functions that ARE the shared log/audit sink. EVERY use of
-      // every parameter must be scrubbed (or be the sink handle).
+      // sink wrappers: functions that are the shared log/audit sink. A use of a
+      // parameter must be scrubbed (or be the sink handle).
       const wrapperName = functionName(node);
       if (wrapperName && SINK_WRAPPER_NAMES.test(wrapperName) && functionBody(node)) {
         const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));

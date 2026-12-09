@@ -6,8 +6,8 @@ import { errorMessage } from "opencode-multi-account-core";
  * suffix) is a position the parser itself reported — an unanchored match
  * would let payload digits the parser echoes verbatim (a corrupt cell
  * reading "position 4242") masquerade as a parser position. Byte-consistent
- * mirror of the multi-account-core storage.ts helper (no dependency between
- * the packages). */
+ * mirror of the multi-account-core storage.ts helper (this file imports
+ * errorMessage from opencode-multi-account-core, not that helper). */
 export function getJsonErrorPosition(error: unknown): string {
   const message = errorMessage(error);
   const match = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message);

@@ -6,7 +6,7 @@ import { randomChars } from "./support/key-fixtures";
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
 
 describe("fabricated test keys are drawn without modulo bias", () => {
-  test("randomChars yields the requested length, only alphabet characters, every alphabet character, and differs per draw", () => {
+  test("randomChars yields the requested length, characters from the alphabet, the full alphabet in a 64 KiB sample, and differs between two draws", () => {
     const sample = randomChars(64 * 1024);
     expect(sample).toHaveLength(64 * 1024);
     expect([...sample].every((char) => ALPHABET.includes(char))).toBe(true);
@@ -15,7 +15,7 @@ describe("fabricated test keys are drawn without modulo bias", () => {
     expect(randomChars(0)).toBe("");
   });
 
-  test("no test or fixture source reduces random bytes with % or uses Math.random (what CodeQL flags)", () => {
+  test("the files under multi-account-core/tests and anthropic-multi-account/tests do not reduce random bytes with % or use Math.random (what CodeQL flags)", () => {
     const testsDir = join(import.meta.dirname);
     const files: string[] = [];
     const walk = (dir: string): void => {

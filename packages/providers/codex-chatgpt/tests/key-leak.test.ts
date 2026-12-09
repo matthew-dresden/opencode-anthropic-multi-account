@@ -38,7 +38,7 @@ class UnvalidatedAccountStore extends MemoryAccountStore {
   }
 }
 
-describe("a malformed access token never reaches an error, a trace event or a response (codex-chatgpt provider)", () => {
+describe("in these cases a malformed access token is absent from the error, the trace event and the response (codex-chatgpt provider)", () => {
   it.each(CASES.map((c) => [c.label, c] as const))("the upstream header build fails with output free of key text: %s", async (_label, testCase) => {
     const store = new UnvalidatedAccountStore(testCase.key);
     await store.create({
@@ -93,7 +93,7 @@ describe("a malformed access token never reaches an error, a trace event or a re
   });
 });
 
-describe("a credential straddling the truncation cut of an upstream error text is still scrubbed (reset credits)", () => {
+describe("an upstream error text that echoes a credential is scrubbed: a plain-text body, where summarizeText truncates and the credential straddles the cut, and a JSON message, which is not truncated (reset credits)", () => {
   it.each([["plain-text body", false], ["JSON message", true]])("%s", async (_label, asJson) => {
     const key = fabricateKey(48);
     const testCase = { label: "straddling key", key, segments: [key], hostRejects: false };

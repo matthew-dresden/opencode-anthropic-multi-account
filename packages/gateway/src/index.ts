@@ -2573,17 +2573,17 @@ function readJsonRecordValue(value: string): Record<string, unknown> | undefined
 }
 
 // A stable identifier of the caller's Authorization header, used
-// only to keep one caller on one session key (sticky account routing). It is
+// to keep one caller on one session key (sticky account routing). It is
 // the leading AUTH_FINGERPRINT_HEX_CHARS hex characters of the SHA-256 of the
-// whole header value: the key holds a hash of the header and no part of the
-// header itself, and the same credential always maps to the same identifier,
-// so affinity keeps working for sessions persisted from this change on. It is
-// an unsalted, truncated hash, so a low-entropy client key can be recovered by
-// guessing. Rows persisted under the earlier key format (the last 12
-// characters of the header) are orphaned: they are never matched again and
-// this change does not remove them. sticky_sessions rows go by age, key or
-// all at once through the sticky-session admin endpoints; request_logs rows
-// only through POST /admin/request-logs/clear (see the gateway README).
+// full header value: the key holds a hash of the header and not the header
+// text, and the same header value maps to the same identifier, so affinity
+// keeps working for sessions persisted from this change on. It is an unsalted,
+// truncated hash, so a low-entropy client key can be recovered by guessing.
+// Rows persisted under the earlier key format (the last 12 characters of the
+// header) are orphaned: they are not matched again and this change does not
+// remove them. sticky_sessions rows can be removed by age, by key or in one
+// call through the sticky-session admin endpoints; request_logs rows through
+// POST /admin/request-logs/clear (see the gateway README).
 const AUTH_FINGERPRINT_HEX_CHARS = 16;
 
 function readAuthFingerprint(headers: Headers): string | undefined {

@@ -193,7 +193,7 @@ export interface PublicAccountRecord {
 const CREDENTIAL_TOKEN_FIELDS = ["accessToken", "refreshToken"] as const;
 
 /**
- * Keeps the secret registry in step with ONE store's accounts: each account is
+ * Keeps the secret registry in step with the accounts of one store: an account is
  * an owner holding its current access and refresh tokens, so a rotation
  * releases the old token and a deletion releases the account's tokens (the
  * registry follows the credentials the store holds). Rows another process
@@ -212,7 +212,7 @@ class CredentialRegistration {
     reconcileSecrets(this.owner(account.id), CREDENTIAL_TOKEN_FIELDS.map((field) => account.credentials[field]));
   }
 
-  /** `complete`: `accounts` is the whole table, so owners of rows that are gone are released. */
+  /** `complete`: `accounts` is the full table read, so owners of rows that are gone are released. */
   syncAll(accounts: readonly AccountRecord[], complete: boolean): void {
     for (const account of accounts) this.sync(account);
     if (complete) releaseSecretsExcept(this.prefix, new Set(accounts.map((account) => this.owner(account.id))));
@@ -613,9 +613,9 @@ interface AccountRow {
 }
 
 // A malformed token is refused when it is WRITTEN too (create and update, both
-// stores; only accessToken and refreshToken are checked), so a write through
-// these stores does not produce a row that the SQLite load-time whole-set
-// refusal would then reject.
+// stores; the accessToken and refreshToken fields are the ones checked), so a write through
+// these stores does not produce a row that the SQLite load-time refusal
+// of the set would then reject.
 function assertWritableCredentials(credentials: Record<string, unknown>): void {
   assertWritableKeyShapes(
     "account credentials being stored",
@@ -1036,14 +1036,14 @@ function recordAccountFailure(
 }
 
 /**
- * Converts account rows to records, refusing the WHOLE set when any row
- * carries a malformed access or refresh token (typed KeyMaterialError naming
- * the source, the zero-based position in the set, the field and the reason
- * class - never key text; the row id is not a secret and is named in the
- * source for a single-row read). Every token is registered with the scrubber
- * first (each row is an owner holding its current tokens; subject to the
- * registry bound), so a refused one is covered too; `complete` marks the rows as the whole table, which also
- * releases the owners of rows that no longer exist.
+ * Converts account rows to records, refusing the set when a row carries a
+ * malformed access or refresh token (typed KeyMaterialError naming the
+ * source, the zero-based position in the set, the field and the reason class,
+ * with no key text; the row id is not a secret and is named in the source for
+ * a single-row read). The tokens are registered with the scrubber first (a
+ * row is an owner holding its current tokens; subject to the registry bound),
+ * so a refused one is covered too; `complete` marks the rows as the full
+ * table, which also releases the owners of rows that no longer exist.
  */
 function rowsToAccounts(
   rows: AccountRow[],

@@ -31,7 +31,7 @@ function describeCorruptReason(reason: CorruptStorageReason): string {
  * content: "schema"), the unreadable class (filesystem read errors:
  * "unreadable") and the refused-key class ("key-material": an access or
  * refresh token with a control character, whitespace, a non-ASCII character
- * or an excessive length; the WHOLE store is refused, no entry is dropped,
+ * or an excessive length; the store is refused as a set, no entry is dropped,
  * and the message carries the zero-based entry index, the field and the
  * reason class, and no key text). The store FAILS CLOSED: callers receive this error instead
  * of empty storage, and no load or save path ever overwrites a corrupt
@@ -160,15 +160,15 @@ function refuseMalformedKeyMaterial(path: string, parsed: unknown): void {
  * throws CorruptStorageError ("parse" for unparseable JSON, "schema" for
  * schema-invalid content, "unreadable" for filesystem read errors,
  * "key-material" for an entry whose access or refresh token is malformed):
- * callers must fail closed and must never replace the file with empty storage.
+ * callers must fail closed and must not replace the file with empty storage.
  *
  * @param backupOnCorrupt When true, a readable file that fails to parse or
  * fails the schema is backed up to `<targetPath>.corrupt.<timestamp>.bak` BEFORE the
  * typed failure is raised, so the original bytes survive for manual repair;
- * the original file itself is never modified. The flag applies to the parse
- * and schema classes only: an unreadable file cannot be backed up (its bytes
- * cannot be read), and a "key-material" refusal writes no backup (the
- * refused file stays in place and a copy would only duplicate the malformed
+ * the original file itself is not modified. The flag applies to the parse
+ * and schema classes: an unreadable file is not backed up (its bytes
+ * are not readable), and a "key-material" refusal writes no backup (the
+ * refused file stays in place and a copy would duplicate the malformed
  * credential). Default false.
  */
 export async function readStorageFromDisk(
@@ -202,7 +202,7 @@ export async function readStorageFromDisk(
 
   // Before schema validation, so a rejected key is registered (subject to the
   // registry bound) and scrubbed too. No backup is written for this class: the
-  // refused file stays in place untouched, and a copy would only duplicate the
+  // refused file stays in place untouched, and a copy would duplicate the
   // malformed credential.
   refuseMalformedKeyMaterial(targetPath, parsed);
 

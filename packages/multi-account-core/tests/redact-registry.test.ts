@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createTestDir } from "./helpers";
 import { fabricateKey, randomChars } from "./support/key-fixtures";
 
-// The registry is process-global module state, so every test loads a FRESH
+// The registry is process-global module state, so a test loads a FRESH
 // module graph: no test depends on what another registered or on test order.
 async function freshRedact() {
   vi.resetModules();
@@ -51,7 +51,7 @@ describe("the registry is bound to the credential lifecycle", () => {
     }
   });
 
-  test("account removal releases its secrets; two owners of one value do not unregister each other", async () => {
+  test("account removal releases its secrets; two owners of one value do not unregister the other's secret", async () => {
     const redact = await freshRedact();
     const shared = fabricateKey(48);
     const own = fabricateKey(48);
@@ -79,7 +79,7 @@ describe("the registry is bound to the credential lifecycle", () => {
     expect(redact.registryStats().entries).toBe(2);
   });
 
-  test("in-flight Authorization secrets are bounded per source by IN_FLIGHT_SECRETS_PER_SOURCE and never unregister a pool-held secret", async () => {
+  test("in-flight Authorization secrets are limited per source to IN_FLIGHT_SECRETS_PER_SOURCE and do not unregister a pool-held secret", async () => {
     const redact = await freshRedact();
     const pooled = fabricateKey(48);
     redact.reconcileSecrets("pool", [pooled]);
@@ -95,7 +95,7 @@ describe("the registry is bound to the credential lifecycle", () => {
     expect(redact.scrub(used[0]!)).toBe(used[0]);
   });
 
-  test("property: across randomised hold / rotate / release sequences no LIVE secret ever reaches an error or a log", async () => {
+  test("property: across the randomised hold / rotate / release sequences generated, a live secret does not appear in the errors and logs checked", async () => {
     const redact = await freshRedact();
     const OWNERS = ["pool:file", "pool:table:1", "pool:table:2", "pool:table:3"];
     const held = new Map<string, Set<string>>(OWNERS.map((owner) => [owner, new Set<string>()]));
@@ -130,7 +130,7 @@ describe("the registry is bound to the credential lifecycle", () => {
   });
 });
 
-describe("registering never refuses; at capacity the registry degrades to conservative logging", () => {
+describe("registering is not refused at capacity; the registry degrades to conservative logging", () => {
   async function saturate(redact: Awaited<ReturnType<typeof freshRedact>>) {
     for (let i = 0; i < redact.MAX_REGISTRY_ENTRIES; i += 1) redact.reconcileSecrets(`fill:${i}`, [filler(i, 24)]);
     expect(redact.registryStats().saturated).toBe(false);
@@ -140,13 +140,13 @@ describe("registering never refuses; at capacity the registry degrades to conser
     return pendingSecret;
   }
 
-  test("credential reads, writes and Authorization building keep working, logs go conservative and key-free, and exactly one key-free event is emitted", async () => {
+  test("credential reads, writes and Authorization building keep working, logs go conservative and key-free, and one key-free event is emitted", async () => {
     const redact = await freshRedact();
     const events: unknown[] = [];
     redact.subscribeRegistryEvents((event) => events.push(event));
     const pendingSecret = await saturate(redact);
 
-    // The credential path is never blocked.
+    // The credential path is not blocked.
     const header = redact.bearerAuthorization(fabricateKey(48), "saturated source");
     expect(header.startsWith("Bearer ")).toBe(true);
     expect(() => redact.assertPoolKeyMaterial("pool file", [{ index: 0, field: "accessToken", value: fabricateKey(48) }])).not.toThrow();
@@ -154,7 +154,7 @@ describe("registering never refuses; at capacity the registry degrades to conser
     expect(() => redact.assertPoolKeyMaterial("pool file", [{ index: 0, field: "accessToken", value: `${randomChars(12)}\n${randomChars(12)}` }])).toThrow(redact.KeyMaterialError);
     expect(() => redact.bearerAuthorization(`${randomChars(12)} ${randomChars(12)}`, "saturated source")).toThrow(redact.KeyMaterialError);
 
-    // Conservative logging: whole values of non-allowlisted fields are redacted.
+    // Conservative logging: the values of non-allowlisted fields are redacted.
     const error = new Error(`boom ${pendingSecret}`, { cause: new Error(`cause ${pendingSecret}`) });
     const logged = JSON.stringify(redact.redactValue({
       body: { service: "svc", level: "error", message: `failed ${pendingSecret}`, extra: { error, text: redact.errorMessage(error) } },
@@ -169,7 +169,7 @@ describe("registering never refuses; at capacity the registry degrades to conser
     expect(logged).not.toContain("failed");
     expect(redact.conservativeLoggingSafeFields).toEqual(expect.arrayContaining(["level", "status", "service"]));
 
-    // Exactly one typed, key-free event for the episode.
+    // One typed, key-free event for the episode.
     redact.reconcileSecrets("late-account-2", [fabricateKey(48)]);
     redact.reconcileSecrets("late-account-3", [fabricateKey(48)]);
     expect(events).toHaveLength(1);
@@ -211,7 +211,7 @@ describe("registering never refuses; at capacity the registry degrades to conser
 });
 
 describe("exact capacity boundaries (fresh registry per test)", () => {
-  test("entry bound: exactly MAX_REGISTRY_ENTRIES is accepted, one more saturates", async () => {
+  test("entry bound: MAX_REGISTRY_ENTRIES entries are accepted, one more saturates", async () => {
     const redact = await freshRedact();
     for (let i = 0; i < redact.MAX_REGISTRY_ENTRIES; i += 1) redact.reconcileSecrets(`o:${i}`, [filler(i, 16)]);
     expect(redact.registryStats()).toMatchObject({ entries: redact.MAX_REGISTRY_ENTRIES, saturated: false });
@@ -219,7 +219,7 @@ describe("exact capacity boundaries (fresh registry per test)", () => {
     expect(redact.registryStats()).toMatchObject({ entries: redact.MAX_REGISTRY_ENTRIES, saturated: true });
   });
 
-  test("character bound: exactly MAX_REGISTRY_CHARS is accepted, one more character saturates", async () => {
+  test("character bound: MAX_REGISTRY_CHARS characters are accepted, one more character saturates", async () => {
     const redact = await freshRedact();
     const BIG = 16_384;
     const fits = redact.MAX_REGISTRY_CHARS / BIG;
@@ -270,7 +270,7 @@ describe("rotation through the real file store (multi-account-core)", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  test("20 accounts x 5 rotations then removals leave only the live credentials registered", async () => {
+  test("20 accounts x 5 rotations then removals leave the live credentials registered and the removed ones not", async () => {
     vi.resetModules();
     const redact = await import("../src/redact");
     const { AccountStore } = await import("../src/account-store");

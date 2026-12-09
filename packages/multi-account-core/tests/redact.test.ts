@@ -27,7 +27,7 @@ import {
 } from "./support/key-fixtures";
 
 let ownerCount = 0;
-// Each registered value gets its own owner, so one never releases another.
+// A registered value gets its own owner, so one does not release another.
 function register(value: string): void {
   ownerCount += 1;
   reconcileSecrets(`redact-test:${ownerCount}`, [value]);
@@ -36,7 +36,7 @@ function register(value: string): void {
 const ALL = [...malformedKeyCases(), ...hostAcceptedMalformedKeyCases()];
 
 describe("scrub", () => {
-  test.each(ALL.map((c) => [c.label, c] as const))("a registered key and every segment of it are replaced, including the tail after an interior separator: %s", (_label, testCase) => {
+  test.each(ALL.map((c) => [c.label, c] as const))("a registered key and its segments are replaced, including the tail after an interior separator (the cases have 2 or 3 segments): %s", (_label, testCase) => {
     register(testCase.key);
     const text = `before ${testCase.key} middle ${JSON.stringify(testCase.key)} after ${testCase.segments.join(" | ")}`;
     const out = scrub(text);
@@ -46,7 +46,7 @@ describe("scrub", () => {
     expect(out).toContain("after");
   });
 
-  test("a value shorter than MIN_SECRET_CHARS is never registered (it would garble ordinary text)", () => {
+  test("a plain value shorter than MIN_SECRET_CHARS is not scrubbed (its JSON-escaped form is registered when that form reaches MIN_SECRET_CHARS; this value has no escapes)", () => {
     const short = randomChars(MIN_SECRET_CHARS - 1);
     register(short);
     expect(scrub(`keep ${short} intact`)).toBe(`keep ${short} intact`);
@@ -72,7 +72,7 @@ describe("scrub", () => {
     expect(scrub(42)).toBe("42");
   });
 
-  test("a 64 KiB key is scrubbed whole", () => {
+  test("a key of 64 KiB or more is replaced by one marker", () => {
     const key = `${randomChars(33 * 1024)}\n${randomChars(33 * 1024)}`;
     expect(key.length).toBeGreaterThanOrEqual(64 * 1024);
     register(key);
@@ -82,12 +82,12 @@ describe("scrub", () => {
 });
 
 describe("redactValue", () => {
-  test.each(malformedKeyCases().map((c) => [c.label, c] as const))("an error with the key in a 3-deep cause chain serializes without any key text (message, stack, cause, JSON): %s", (_label, testCase) => {
+  test.each(malformedKeyCases().map((c) => [c.label, c] as const))("an error with the key in a 3-deep cause chain serializes with no key text in the message, stack, cause and JSON renderings: %s", (_label, testCase) => {
     register(testCase.key);
     const error = nestedCauseError(testCase.key);
     const redacted = redactValue(error);
     assertNoKeyIn("redactValue json", testCase, JSON.stringify(redacted));
-    // The redacted copy rendered every way a log, an operator or a host might render it.
+    // The redacted copy rendered the ways serializeEverything renders a value.
     assertNoKeyIn("redactValue everything", testCase, serializeEverything(redacted));
     const asRecord = redacted as unknown as { cause: { cause: { message: string; stack: string } } };
     expect(asRecord.cause.cause.message).toContain(REDACTED);
@@ -102,7 +102,7 @@ describe("redactValue", () => {
     expect(out).not.toContain(key);
   });
 
-  test("cycles, excessive depth, binary values and throwing getters do not throw and never leak", () => {
+  test("cycles, depth beyond MAX_DEPTH, binary values and throwing getters do not throw, and the registered key is absent from the output", () => {
     const key = fabricateKey(40);
     register(key);
     const cyclic: Record<string, unknown> = { key };
@@ -132,7 +132,7 @@ describe("errorMessage", () => {
 });
 
 describe("maskKey", () => {
-  test("shows nothing below MASK_MIN_LENGTH and at most the last MASK_VISIBLE_CHARS characters above it, never a prefix", () => {
+  test("shows **** below MASK_MIN_LENGTH and the last MASK_VISIBLE_CHARS characters above it, with no prefix in the cases tested", () => {
     expect(MASK_MIN_LENGTH).toBeGreaterThanOrEqual(MASK_VISIBLE_CHARS * 4);
     const below = randomChars(MASK_MIN_LENGTH - 1);
     expect(maskKey(below)).toBe("****");
@@ -145,7 +145,7 @@ describe("maskKey", () => {
     expect(maskKey("")).toBe("****");
   });
 
-  test("counts Unicode code points, never splitting a multi-byte character", () => {
+  test("counts Unicode code points and keeps the emoji characters together in the case tested", () => {
     const key = `${"a".repeat(MASK_MIN_LENGTH - 2)}😀😀`;
     expect(Array.from(key)).toHaveLength(MASK_MIN_LENGTH);
     expect(maskKey(key)).toBe(`****...${"a".repeat(MASK_VISIBLE_CHARS - 2)}😀😀`);
@@ -176,7 +176,7 @@ describe("bearerAuthorization", () => {
     expect(bearerAuthorization(token, "test source")).toBe(`Bearer ${token}`);
   });
 
-  test.each(ALL.map((c) => [c.label, c] as const))("refuses a malformed token with a typed error naming the source and never the key: %s", (_label, testCase) => {
+  test.each(ALL.map((c) => [c.label, c] as const))("refuses a malformed token with a typed error that names the source and carries no key text: %s", (_label, testCase) => {
     let thrown: unknown;
     try {
       bearerAuthorization(testCase.key, "the test source");
@@ -190,7 +190,7 @@ describe("bearerAuthorization", () => {
 });
 
 describe("assertPoolKeyMaterial", () => {
-  test("refuses the whole pool, listing zero-based indices, fields and reason classes only", () => {
+  test("refuses the pool as a set, listing the zero-based indices, fields and reason classes of the malformed entries", () => {
     const bad = `${randomChars(20)}\n${randomChars(20)}`;
     const failure = (() => {
       try {
@@ -214,14 +214,14 @@ describe("assertPoolKeyMaterial", () => {
     for (const segment of bad.split("\n")) expect(text).not.toContain(segment);
   });
 
-  test("a rejected key is registered before the refusal, so it is scrubbed everywhere afterwards", () => {
+  test("a rejected key is registered before the refusal, so it and its segments are scrubbed afterwards", () => {
     const bad = `${randomChars(20)}\n${randomChars(20)}`;
     expect(() => assertPoolKeyMaterial("pool", [{ index: 0, field: "accessToken", value: bad }])).toThrow(KeyMaterialError);
     expect(scrub(`x ${bad} y`)).toBe(`x ${REDACTED} y`);
     for (const segment of bad.split("\n")) expect(scrub(segment)).toBe(REDACTED);
   });
 
-  test("the listing is bounded and the rest is counted", () => {
+  test("the listing stops at MAX_LISTED_FAILURES entries and counts the rest", () => {
     const entries = Array.from({ length: MAX_LISTED_FAILURES + 5 }, (_, index) => ({ index, field: "accessToken", value: `${randomChars(12)}\n${randomChars(12)}` }));
     let message = "";
     try {

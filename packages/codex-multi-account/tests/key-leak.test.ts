@@ -11,8 +11,8 @@ import {
 
 const CASES = malformedKeyCases();
 
-describe("a malformed key never reaches an error or a tool result (codex-multi-account)", () => {
-  test.each(CASES.map((c) => [c.label, c] as const))("fetchUsage returns a reason without any key text: %s", async (_label, testCase) => {
+describe("in these cases a malformed key is absent from the error and the tool result (codex-multi-account)", () => {
+  test.each(CASES.map((c) => [c.label, c] as const))("fetchUsage returns a reason with no key text: %s", async (_label, testCase) => {
     const result = await fetchUsage(testCase.key, "account-id-1");
     expect(result.ok).toBe(false);
     assertNoKeyIn("fetchUsage result", testCase, JSON.stringify(result));
@@ -48,7 +48,7 @@ describe("an upstream error body that echoes a well-formed key is scrubbed befor
   });
 });
 
-describe("a credential straddling the truncation cut of an upstream error text is still scrubbed (reset credits)", () => {
+describe("an upstream error text that echoes a credential is scrubbed: a plain-text body, where summarizeText truncates and the credential straddles the cut, and a JSON message, which is not truncated (reset credits)", () => {
   test.each([["plain-text body", false], ["JSON message", true]])("%s", async (_label, asJson) => {
     const key = fabricateKey(48);
     const testCase = { label: "straddling key", key, segments: [key], hostRejects: false };

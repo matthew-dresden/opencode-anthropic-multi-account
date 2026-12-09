@@ -451,7 +451,7 @@ async function filterCodexControlResponse(response: Response): Promise<Response>
     const fallbackMessage = bodyText.trim() ||
       `Upstream error: HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
     // The upstream error body is relayed to the client: its message and error object are
-    // scrubbed of known credentials here (this control-route error path only).
+    // scrubbed of known credentials here (this control-route error path).
     const message = scrub(readString(upstreamError?.message) ??
       readString(payload?.message) ??
       readString(payload?.detail) ??

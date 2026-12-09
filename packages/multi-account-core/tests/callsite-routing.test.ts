@@ -8,8 +8,8 @@ import { discoverSourceDirs, scanSources, type Site } from "./support/callsite-s
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
-// The choke-point functions of src/redact.ts. The test proves each exists as
-// an export; it does NOT list call sites - those are discovered below.
+// The choke-point functions of src/redact.ts. The test checks that these names exist as
+// exports; it does NOT list call sites - those are discovered below.
 const CHOKE_NAMES = redact.CHOKE_POINT_EXPORTS;
 // The implementation of the choke point itself is exempt from the scan.
 const CHOKE_POINT_FILE = "packages/multi-account-core/src/redact.ts";
@@ -22,7 +22,7 @@ describe("the call-site scanner finds no unrouted error-format, log, output or A
   const dirs = discoverSourceDirs(REPO_ROOT);
   const scan = scanSources({ root: REPO_ROOT, dirs, chokeNames: CHOKE_NAMES, exemptFiles: [CHOKE_POINT_FILE] });
 
-  test("the choke point exports every function the scan treats as routing", () => {
+  test("the choke point exports the functions the scan treats as routing", () => {
     expect(CHOKE_NAMES.length).toBeGreaterThan(0);
     for (const name of CHOKE_NAMES) {
       expect(typeof (redact as Record<string, unknown>)[name], `${name} must be an exported function of src/redact.ts`).toBe("function");
@@ -44,13 +44,13 @@ describe("the call-site scanner finds no unrouted error-format, log, output or A
     expect(unrouted, `unrouted ${kind} sites:\n${describeSites(unrouted)}`).toEqual([]);
   });
 
-  test("every shared log/audit sink wrapper (debugLog, createRequestLog) applies the choke point in its body", () => {
+  test("the shared log/audit sink wrappers the scan finds (debugLog, createRequestLog) apply the choke point to their parameter uses", () => {
     const unrouted = scan.sinkWrappers.filter((w) => !w.routed);
     expect(unrouted, `sink wrappers without a choke call:\n${unrouted.map((w) => `  ${w.name} ${w.file}:${w.line}`).join("\n")}`).toEqual([]);
   });
 });
 
-describe("the discovery can fail: it reports a planted unrouted site of every kind", () => {
+describe("the discovery can fail: it reports a planted unrouted site of the four kinds", () => {
   const planted = mkdtempSync(join(tmpdir(), "callsite-scan-"));
   afterAll(() => rmSync(planted, { recursive: true, force: true }));
 
@@ -92,8 +92,12 @@ describe("the discovery can fail: it reports a planted unrouted site of every ki
 });
 
 // ---------------------------------------------------------------------------
-// The detection is structural, not name-based: each shape below was proven to
-// evade a name-based scan, and each must be reported when unrouted.
+// The detection is syntax-tree based, with name matching in these places:
+// ERROR_NAME (parameter names), LOG_LIKE (callee text), CREDENTIAL_NAME with
+// NON_SECRET_SUFFIX, the choke-point names (matched by callee identifier text)
+// and the sink-wrapper names debugLog and createRequestLog. The shapes below
+// are the listed evasions of a scan that matches on the catch-variable name;
+// they must be reported when unrouted.
 // ---------------------------------------------------------------------------
 const PRELUDE = [
   "declare const client: { app: { log(entry: unknown): Promise<void> } };",
@@ -171,7 +175,7 @@ const ROUTED: Array<[string, string]> = [
   ["a wrapper that routes every use of its input", "export function createRequestLog(input: { message: string }, store: { insert(v: unknown): number }) { const safe = redactValue(input); if (safe.message.length > 3) return store.insert(safe); return store.insert(safe); }"],
 ];
 
-describe("the discovery is structural: each listed evasion shape is reported and each listed routed shape is accepted", () => {
+describe("the discovery is syntax-tree based: the listed evasion shapes are reported and the listed routed shapes are accepted", () => {
   test.each(EVASIONS)("reports: %s", (_label, source) => {
     expect(unroutedOf(scanSnippet(source)).length, `${_label} must be reported as unrouted`).toBeGreaterThan(0);
   });

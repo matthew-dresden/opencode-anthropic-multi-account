@@ -183,7 +183,7 @@ export * from "./usage-refresh";
 export * from "./model-registry";
 export * from "./model-catalog";
 // The key-material choke point (opencode-multi-account-core src/redact.ts):
-// exactly these seven names are re-exported, for the gateway, the CLI and the
+// these seven names are re-exported, for the gateway, the CLI and the
 // codex-chatgpt provider, which depend on this package and not on the shared
 // plugin core. The registry-lifecycle functions are imported from
 // opencode-multi-account-core directly (accounts.ts does); the claude-code

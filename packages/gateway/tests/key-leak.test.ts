@@ -26,7 +26,7 @@ function throwingProvider(error: unknown): ProviderAdapter {
   };
 }
 
-describe("a malformed key never reaches a gateway client response or the console (gateway)", () => {
+describe("in these cases a malformed key is absent from the gateway client response and the console (gateway)", () => {
   const THROWN: Array<[string, (key: string) => Error]> = [
     ["the real Node header error (key in the message)", (key) => nodeHeaderError(`Bearer ${key}`)],
     ["an error with the key in a 3-deep cause chain", (key) => nestedCauseError(key)],
@@ -64,8 +64,8 @@ describe("a malformed key never reaches a gateway client response or the console
   });
 });
 
-describe("the gateway never derives a session identifier from header characters (gateway)", () => {
-  it("the session key built from an Authorization header carries no prefix, suffix or substring of the key", async () => {
+describe("the Authorization-header fallback session key carries no 12-character window of the header; header:<value> ids from the explicit session headers are a separate documented branch (gateway)", () => {
+  it("the fallback session key built from an Authorization header carries no 12-character window of the key", async () => {
     const key = fabricateKey(64);
     let seen: GatewayRequestContext | undefined;
     const provider: ProviderAdapter = {

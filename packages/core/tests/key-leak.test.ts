@@ -45,7 +45,7 @@ async function loadPoolWithKey(databasePath: string, key: string, id: string, cr
   );
 }
 
-describe("the gateway audit log (request_logs) never stores key material (core)", () => {
+describe("in these cases the request-log stores (memory and sqlite) store the key scrubbed (core)", () => {
   test.each(CASES.map((c) => [c.label, c] as const))("a row whose message and session key carry the key is stored scrubbed (memory and sqlite): %s", async (_label, testCase) => {
     const thrown = testCase.hostRejects ? nestedCauseError(testCase.key) : keyCarryingError(testCase.key);
     const hostMessage = testCase.hostRejects ? nodeHeaderError(`Bearer ${testCase.key}`).message : "";
@@ -76,8 +76,8 @@ describe("the gateway audit log (request_logs) never stores key material (core)"
   });
 });
 
-describe("a malformed stored credential is refused at load, naming the source and index, never the key (core)", () => {
-  test.each(CASES.map((c) => [c.label, c] as const))("an accounts table holding one malformed token refuses the whole pool: %s", async (_label, testCase) => {
+describe("a malformed stored credential is refused at load with an error that names the source and index and carries no key text (core)", () => {
+  test.each(CASES.map((c) => [c.label, c] as const))("an accounts table holding one malformed token is refused as a set: %s", async (_label, testCase) => {
     const databasePath = join(dir, "accounts.db");
     await new SQLiteAccountStore(databasePath).create({ provider: "codex", kind: "oauth", name: "good-0", credentials: { accessToken: fabricateKey(40), refreshToken: fabricateKey(40) } });
     const failure = (await loadPoolWithKey(databasePath, testCase.key, "bad-row", "2999-01-01T00:00:00.000Z")) as { loaded: unknown } | { error: unknown };
@@ -90,7 +90,7 @@ describe("a malformed stored credential is refused at load, naming the source an
   });
 });
 
-describe("a persisted account failure message never stores key material (core)", () => {
+describe("in these cases a persisted account failure message is stored scrubbed (core)", () => {
   test.each(CASES.map((c) => [c.label, c] as const))("lastFailureMessage is scrubbed in the memory and sqlite stores: %s", async (_label, testCase) => {
     await loadPoolWithKey(join(dir, "seed.db"), testCase.key, "seed-row", "2999-01-01T00:00:00.000Z");
     const message = `upstream rejected ${testCase.key}`;
@@ -103,7 +103,7 @@ describe("a persisted account failure message never stores key material (core)",
   });
 });
 
-describe("a malformed token is refused on write as well, so the pool cannot lock itself (core)", () => {
+describe("a malformed token is refused on create and update as well (core)", () => {
   test.each(CASES.map((c) => [c.label, c] as const))("create and update refuse it with a typed error free of key text: %s", async (_label, testCase) => {
     for (const store of [new MemoryAccountStore(), new SQLiteAccountStore(join(dir, "write-guard.db"))]) {
       const refused = await store
@@ -123,7 +123,7 @@ describe("a malformed token is refused on write as well, so the pool cannot lock
 });
 
 describe("the registry follows the credential lifecycle in both account stores (core)", () => {
-  test.each(["memory", "sqlite"] as const)("%s store: rotations and deletions leave only the live credentials registered", async (kind) => {
+  test.each(["memory", "sqlite"] as const)("%s store: after rotations and deletions the registry holds the live credentials and not the rotated-out or deleted ones", async (kind) => {
     vi.resetModules();
     const redact = await import("opencode-multi-account-core");
     const core = await import("../src");

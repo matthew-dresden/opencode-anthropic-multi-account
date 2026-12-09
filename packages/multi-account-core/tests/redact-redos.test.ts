@@ -2,10 +2,10 @@ import { performance } from "node:perf_hooks";
 import { describe, expect, test } from "vitest";
 import { errorMessage, keyShapeReason, MAX_REGISTRY_ENTRIES, redactValue, reconcileSecrets, scrub } from "../src/redact";
 import { fabricateKey } from "./support/key-fixtures";
-import { ADVERSARIAL_INPUT_CHARS, LINEAR_SCALING_FACTOR, SCALING_FLOOR_MS, SCRUB_TIME_BOUND_MS } from "./support/perf-bounds";
+import { ADVERSARIAL_INPUT_CHARS, GROWTH_CEILING_FACTOR, SCALING_FLOOR_MS, SCRUB_TIME_BOUND_MS } from "./support/perf-bounds";
 
-// Every regex in the scrub paths (JWT, Bearer, sk-ant, the segment splitter,
-// the key shape checks) is probed with the shapes that make a naive pattern
+// The regexes in the scrub paths (JWT, Bearer, sk-ant, the segment splitter,
+// the key shape checks) are probed with the shapes that make a naive pattern
 // backtrack: repeated prefixes, near-miss separators, long runs of the
 // character class, and long separator runs.
 const SHAPES: Array<[string, (chars: number) => string]> = [
@@ -29,8 +29,8 @@ function timed(run: () => unknown): number {
   return performance.now() - start;
 }
 
-describe("scrubbing is linear on adversarial input", () => {
-  // A realistic registry (a pool's worth of credentials) is present for every probe.
+describe("scrubbing adversarial input stays under an absolute time bound and a coarse growth ceiling", () => {
+  // A registry with a pool's worth of credentials is present during the probes.
   reconcileSecrets("redos-probe-pool", Array.from({ length: 40 }, () => fabricateKey(60)));
 
   describe.each(SHAPES)("%s", (_label, build) => {
@@ -42,15 +42,15 @@ describe("scrubbing is linear on adversarial input", () => {
       ["redactValue", (text: string) => redactValue({ body: { message: text } })],
       ["errorMessage", (text: string) => errorMessage(new Error(text))],
       ["keyShapeReason", (text: string) => keyShapeReason(text)],
-    ] as const)("%s stays under the bound and scales linearly", (_name, run) => {
+    ] as const)("%s stays under the absolute time bound and the coarse growth ceiling", (_name, run) => {
       const first = timed(() => run(input));
       expect(first, `${_name} on ${input.length} characters`).toBeLessThan(SCRUB_TIME_BOUND_MS);
       const second = timed(() => run(doubled));
-      expect(second, `${_name} on ${doubled.length} characters`).toBeLessThan(Math.max(SCALING_FLOOR_MS, first * LINEAR_SCALING_FACTOR));
+      expect(second, `${_name} on ${doubled.length} characters`).toBeLessThan(Math.max(SCALING_FLOOR_MS, first * GROWTH_CEILING_FACTOR));
     });
   });
 
-  test("the registry's own segment splitting of a huge malformed value is linear too", () => {
+  test("the registry's segment splitting of a huge malformed value stays under the absolute time bound", () => {
     const hostile = " \n\r".repeat(ADVERSARIAL_INPUT_CHARS / 3);
     expect(timed(() => reconcileSecrets("redos-probe-hostile", [hostile]))).toBeLessThan(SCRUB_TIME_BOUND_MS);
   });

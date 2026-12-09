@@ -93,10 +93,10 @@ curl http://127.0.0.1:2021/admin/accounts/status \
    SHA-256 of that text, so the key carries no part of the text but is guessable for
    low-entropy text.
 4. **Caller fallback.** Otherwise `fallback:<caller>:<model>`. `<caller>` is the first 16 hex
-   characters of the SHA-256 of the whole `Authorization` header value, or the literal
+   characters of the SHA-256 of the full `Authorization` header value, or the literal
    `anonymous` when the request has no (or an empty) `Authorization` header (such requests
    share one key per model). `<model>` is the request model, or `unknown-model` when
-   there is none.
+   the request has no model.
 
 The fallback key contains a hash of the header value and no part of the value itself. The
 fingerprint is an unsalted, truncated SHA-256: a client key must be high-entropy, because a
@@ -109,14 +109,14 @@ of both:
 
 | Where | Column or field | Holds |
 |---|---|---|
-| `sticky_sessions` table (SQLite sticky-session store) | `key` (primary key) | `<provider>:<kind>:<session key>`, so the whole session key including `fallback:<fingerprint>:<model>` |
+| `sticky_sessions` table (SQLite sticky-session store) | `key` (primary key) | `<provider>:<kind>:<session key>`, so it includes the session key `fallback:<fingerprint>:<model>` |
 | `sticky_sessions` table | `session_key` | the session key |
 | `request_logs` table (SQLite request-log store) | `session_key` | the session key, after the audit-log write passed the row through `redactValue` (registered credentials replaced) |
 
 The in-memory stores hold the same values until the rows are removed or the process exits.
 `GET /admin/sticky-sessions` and `GET /admin/request-logs` return these values. When the log
 level is `debug`, the CLI's gateway trace prints the session key in the `console.debug` line of
-each of six trace events (`selected`, `metadata`, `response`, `retry`,
+the six trace events (`selected`, `metadata`, `response`, `retry`,
 `credential_unavailable` and `missing`, `packages/cli/src/index.ts`); those lines are not
 passed through the scrubber. See [Key material](../multi-account-core/README.md#key-material)
 for what the request-log scrubbing covers (and the conservative mode that blanks
@@ -128,12 +128,13 @@ sessions persisted from this change on. What happens to the old rows differs per
 
 - `sticky_sessions` (`key` and `session_key` both hold the old suffix): orphaned, not purged.
   `POST /admin/sticky-sessions/purge` removes rows by age (`maxAgeSeconds`; when it is
-  absent the default is 7 days, or 30 minutes restricted to `prompt_cache` rows when
-  `staleOnly` is `true`; `provider`, `kind` and `accountId` narrow it), `POST /admin/sticky-sessions/delete` removes
-  one row by its `key`, and `POST /admin/sticky-sessions/clear` removes all of them.
+  absent the default is 7 days, or 30 minutes when `staleOnly` is `true`; with `staleOnly`
+  `true` the purge is also restricted to `prompt_cache` rows, even when `maxAgeSeconds` is
+  supplied, unless `kind` overrides it; `provider`, `kind` and `accountId` narrow it), `POST /admin/sticky-sessions/delete` removes
+  one row by its `key`, and `POST /admin/sticky-sessions/clear` clears the table.
 - `request_logs.session_key`: rows written before this change still hold the old 12-character
   suffix. `POST /admin/sticky-sessions/purge` does not touch them, and the request-log store
-  offers only `POST /admin/request-logs/clear`, which deletes every request-log row.
+  offers `POST /admin/request-logs/clear` as its removal endpoint, which deletes the rows of the store (`clearRequestLogs` takes no filter).
 
 ## Backpressure
 

@@ -24,7 +24,7 @@ function fragmentsOf(key: string): string[] {
 
 describe("a token-endpoint error body that echoes a registered credential (claude-code provider)", () => {
   it.each([0, 1, 20, 100, EXCERPT_CHARS - FRAGMENT_CHARS - 1])(
-    "scrubs the credential before the excerpt is cut, whatever its offset (%i)",
+    "scrubs the credential before the excerpt is cut, at offset %i of the body",
     async (offset) => {
       const key = fabricateKey(48);
       bearerAuthorization(key, "claude-code key-leak test");

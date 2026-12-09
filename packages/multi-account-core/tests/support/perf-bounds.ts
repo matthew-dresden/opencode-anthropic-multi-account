@@ -7,7 +7,14 @@
 export const ADVERSARIAL_INPUT_CHARS = 240_000;
 /** Upper bound for scrubbing ADVERSARIAL_INPUT_CHARS characters, in milliseconds. */
 export const SCRUB_TIME_BOUND_MS = 1_500;
-/** Doubling the input may cost at most this many times the smaller run... */
-export const LINEAR_SCALING_FACTOR = 8;
+/**
+ * Coarse growth ceiling: the run on the doubled input may cost at most this
+ * many times the run on the smaller input. Doubling the input costs about 2x
+ * for a scan whose cost grows in proportion to the input and about 4x for a
+ * quadratic one, so this ceiling does not tell them apart; the absolute
+ * SCRUB_TIME_BOUND_MS is the guard that bites on a quadratic scan at 240 KB
+ * (the quadratic JWT pattern took about 13.5 s there)...
+ */
+export const GROWTH_CEILING_FACTOR = 8;
 /** ...once the smaller run exceeds this floor (milliseconds); below it timer jitter dominates. */
 export const SCALING_FLOOR_MS = 50;

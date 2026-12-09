@@ -23,7 +23,7 @@ vi.mock("../src/config", async (importOriginal) => ({
 
 const ALL_CASES = [...malformedKeyCases(), ...hostAcceptedMalformedKeyCases()];
 
-describe("a malformed stored key is refused at load as a whole pool (multi-account-core storage)", () => {
+describe("a malformed stored key is refused at load as a set (multi-account-core storage)", () => {
   let dir: string;
   let path: string;
 
@@ -53,7 +53,7 @@ describe("a malformed stored key is refused at load as a whole pool (multi-accou
   const FIELDS = ["accessToken", "refreshToken"] as const;
   const MATRIX = FIELDS.flatMap((field) => ALL_CASES.map((c) => [`${field}: ${c.label}`, field, c] as const));
 
-  test.each(MATRIX)("refuses the whole store naming path, zero-based index and field, never the key: %s", async (_label, field, testCase) => {
+  test.each(MATRIX)("refuses the store as a set with an error that names the path, zero-based index and field and carries no key text: %s", async (_label, field, testCase) => {
     const accounts = [account(0), account(1), account(2, { [field]: testCase.key })];
     await fs.writeFile(path, JSON.stringify({ version: 1, accounts }), "utf-8");
     const before = await fs.readFile(path, "utf-8");
@@ -81,7 +81,7 @@ describe("a malformed stored key is refused at load as a whole pool (multi-accou
     await expect(readStorageFromDisk(path, false)).rejects.toSatisfy((error: unknown) => isCorruptStorageError(error));
   });
 
-  test("the store refuses to WRITE a malformed token too, so it cannot lock itself", async () => {
+  test("the store refuses to WRITE a malformed token too", async () => {
     const testCase = ALL_CASES[0]!;
     const { AccountStore } = await import("../src/account-store");
     const previousConfigDir = process.env.OPENCODE_CONFIG_DIR;
@@ -134,7 +134,7 @@ describe("a malformed stored key is refused at load as a whole pool (multi-accou
   });
 });
 
-describe("the log sinks never carry key material (multi-account-core utils)", () => {
+describe("in these cases the log sinks carry no key material (multi-account-core utils)", () => {
   const CASES = malformedKeyCases();
 
   test.each(CASES.map((c) => [c.label, c] as const))("debugLog scrubs a 3-deep cause chain, stack and JSON: %s", async (_label, testCase) => {

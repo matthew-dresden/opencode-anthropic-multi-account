@@ -25,7 +25,7 @@ export function randomChars(length: number): string {
   return out;
 }
 
-/** A well-formed fabricated key: visible ASCII only, no separators. */
+/** A well-formed fabricated key: visible ASCII, no separators. */
 export function fabricateKey(length = 48): string {
   return `${randomChars(length)}`;
 }
@@ -33,9 +33,9 @@ export function fabricateKey(length = 48): string {
 export interface MalformedKeyCase {
   label: string;
   key: string;
-  /** The random segments the key is made of (none of them should surface). */
+  /** The random segments the key is made of (they should not surface). */
   segments: string[];
-  /** True when the Node runtime itself rejects the key as a header value (so a fetch never reaches the network). */
+  /** True when the Node runtime itself rejects the key as a header value (so a fetch does not reach the network). */
   hostRejects: boolean;
 }
 
@@ -47,7 +47,7 @@ function joined(label: string, separator: string, hostRejects: boolean, segmentC
 /**
  * The malformed keys Node's Headers.set rejects (interior LF, CR, CRLF, NUL,
  * mixed control characters, and one key of at least 64 KiB with an interior
- * newline), so the host refuses them before any network I/O.
+ * newline), so the host refuses them before network I/O.
  */
 export function malformedKeyCases(): MalformedKeyCase[] {
   // Memoized: the registry is process-global and has a size limit (a 66 KiB
@@ -73,7 +73,7 @@ function buildMalformedKeyCases(): MalformedKeyCase[] {
 
 /**
  * Malformed keys that Node's Headers.set accepts (probed with Node 22.23.2:
- * Headers.set rejects NUL, CR, LF and any character above U+00FF, and accepts
+ * Headers.set rejects NUL, CR, LF and a character above U+00FF, and accepts
  * tab, SOH, DEL, space and U+00E9). Do not hand these to a real fetch: it
  * would reach the network. They exercise the shape check at load and the
  * helpers.
@@ -93,8 +93,8 @@ let cachedAccepted: MalformedKeyCase[] | undefined;
 
 /**
  * The substrings of the key that must not appear in an output: the key, its
- * JSON-escaped form, each segment and its JSON-escaped form, and the
- * 8-character windows of each segment (a segment over 512 characters is
+ * JSON-escaped form, the segments and their JSON-escaped forms, and the
+ * 8-character windows of the segments (a segment over 512 characters is
  * sampled with a stride of 997, and its first and last window are included).
  */
 export function forbiddenFragments(testCase: MalformedKeyCase): string[] {
