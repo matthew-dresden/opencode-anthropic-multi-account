@@ -78,35 +78,57 @@ curl http://127.0.0.1:2021/admin/accounts/status \
 1. **Header id.** The first non-empty of these request headers, in this order:
    `x-kyoli-session-id`, `x-codex-turn-state`, `x-codex-session-id`,
    `x-codex-conversation-id`, `x-session-id`, `x-client-session-id`, `session_id`,
-   `session-id`. The key is `header:<value>`.
+   `session-id`. The key is `header:<value>`, the value as sent.
 2. **Body id.** The first non-empty string of `session_id`, `conversation_id` or
    `thread_id`, read from the top level of the JSON body and then from `metadata`. The key
-   is `body:<value>`. Failing that, the first non-empty `prompt_cache_key` or
-   `promptCacheKey` (top level, then `metadata`): the key is `prompt_cache:<value>`.
-3. **Claude Code first message.** For a model whose prefix is `anthropic/` or
-   `claude-code/` and a body whose first `user` message has text: the key is
-   `prompt_cache:claude_first_user:<hash>`, the first 16 hex characters of the SHA-256 of
-   that text.
+   is `body:<value>`, the value as sent, except that a value that itself starts with
+   `prompt_cache:` is used as the key unchanged (no `body:` prefix). Failing that, the first
+   non-empty `prompt_cache_key` or `promptCacheKey` (top level, then `metadata`): the key is
+   `prompt_cache:<value>`, the value as sent.
+3. **Claude Code first message.** For a model whose text before the first `/` is
+   `anthropic` or `claude-code`, and a body whose first `user` message has text (a string, or its text
+   blocks joined by a blank line; trimmed; a first user message without text skips this
+   branch, later user messages are not read): the key is
+   `prompt_cache:claude_first_user:<hash>`. `<hash>` is the first 16 hex characters of the
+   SHA-256 of that text, so the key carries no part of the text but is guessable for
+   low-entropy text.
 4. **Caller fallback.** Otherwise `fallback:<caller>:<model>`. `<caller>` is the first 16 hex
    characters of the SHA-256 of the whole `Authorization` header value, or the literal
-   `anonymous` when the request has no `Authorization` header (every such request shares
-   one key per model). `<model>` is the request model, or `unknown-model` when there is none.
+   `anonymous` when the request has no (or an empty) `Authorization` header (every such
+   request shares one key per model). `<model>` is the request model, or `unknown-model` when
+   there is none.
 
-No character of the credential (prefix, suffix or substring) is used in the fallback key.
-The fingerprint is an unsalted, truncated SHA-256: a client key must be high-entropy,
-because a low-entropy one can be recovered by hashing guesses against the 16 hex
-characters. The header, body and prompt-cache ids in branches 1 to 3 are stored as the
-client sent them, so a client must not put a credential in them.
+The fallback key contains a hash of the header value and no part of the value itself. The
+fingerprint is an unsalted, truncated SHA-256: a client key must be high-entropy, because a
+low-entropy one can be recovered by hashing guesses against the 16 hex characters. The ids in
+branches 1 and 2 are stored as the client sent them, so a client must not put a credential in
+them.
 
-The key is persisted in two places: `sticky_sessions.session_key` (the sticky-session
-table) and the `sessionKey` field of request-log rows (column `session_key`). Request-log
-rows are scrubbed of known credentials; see
-[Key material](../multi-account-core/README.md#key-material).
+The session key is written to these places, and the gateway returns two of them:
 
-Sessions persisted under the earlier fallback format (the last 12 characters of the
-header) are not matched: affinity re-forms on the next request and works for sessions
-persisted from this change on. The old rows are orphaned, not purged;
-`POST /admin/sticky-sessions/purge` removes them by age.
+| Where | Column or field | Holds |
+|---|---|---|
+| `sticky_sessions` table (SQLite sticky-session store) | `key` (primary key) | `<provider>:<kind>:<session key>`, so the whole session key including `fallback:<fingerprint>:<model>` |
+| `sticky_sessions` table | `session_key` | the session key |
+| `request_logs` table (SQLite request-log store) | `session_key` | the session key, scrubbed of known credentials by the audit-log write |
+
+The in-memory stores hold the same values for the life of the process. `GET
+/admin/sticky-sessions` and `GET /admin/request-logs` return these values, and the CLI's gateway
+trace prints the session key in its selection lines when its log level is `debug`. See
+[Key material](../multi-account-core/README.md#key-material) for what the scrubbing covers
+(and the conservative mode that blanks `sessionKey` in request-log rows).
+
+Rows persisted under the earlier fallback format (`fallback:<last 12 characters of the
+header>:<model>`) are not matched: affinity re-forms on the next request and works for
+sessions persisted from this change on. What happens to the old rows differs per place:
+
+- `sticky_sessions` (`key` and `session_key` both hold the old suffix): orphaned, not purged.
+  `POST /admin/sticky-sessions/purge` removes rows by age (`maxAgeSeconds`, default 7 days;
+  `provider`, `kind` and `accountId` narrow it), `POST /admin/sticky-sessions/delete` removes
+  one row by its `key`, and `POST /admin/sticky-sessions/clear` removes all of them.
+- `request_logs.session_key`: rows written before this change still hold the old 12-character
+  suffix. `POST /admin/sticky-sessions/purge` does not touch them, and the request-log store
+  offers only `POST /admin/request-logs/clear`, which deletes every request-log row.
 
 ## Backpressure
 

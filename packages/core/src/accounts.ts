@@ -196,7 +196,10 @@ const CREDENTIAL_TOKEN_FIELDS = ["accessToken", "refreshToken"] as const;
  * Keeps the secret registry in step with ONE store's accounts: each account is
  * an owner holding its current access and refresh tokens, so a rotation
  * releases the old token and a deletion releases the account's tokens (the
- * registry stays bounded by the live credentials).
+ * registry follows the credentials the store holds). Rows another process
+ * changed are reconciled on the next read through this store. A
+ * MemoryAccountStore has no dispose: a discarded instance keeps its holdings
+ * until the process exits.
  */
 class CredentialRegistration {
   constructor(private readonly prefix: string) {}
@@ -609,8 +612,10 @@ interface AccountRow {
   updated_at: string;
 }
 
-// A malformed token is refused when it is WRITTEN too, so the pool can never be
-// brought into a state that the load-time whole-pool refusal would then lock.
+// A malformed token is refused when it is WRITTEN too (create and update, both
+// stores; only accessToken and refreshToken are checked), so a write through
+// these stores does not produce a row that the SQLite load-time whole-set
+// refusal would then reject.
 function assertWritableCredentials(credentials: Record<string, unknown>): void {
   assertWritableKeyShapes(
     "account credentials being stored",
@@ -1036,8 +1041,8 @@ function recordAccountFailure(
  * the source, the zero-based position in the set, the field and the reason
  * class - never key text; the row id is not a secret and is named in the
  * source for a single-row read). Every token is registered with the scrubber
- * first (each row is an owner holding its current tokens), so a refused one
- * is covered too; `complete` marks the rows as the whole table, which also
+ * first (each row is an owner holding its current tokens; subject to the
+ * registry bound), so a refused one is covered too; `complete` marks the rows as the whole table, which also
  * releases the owners of rows that no longer exist.
  */
 function rowsToAccounts(

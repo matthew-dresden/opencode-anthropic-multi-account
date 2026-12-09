@@ -151,8 +151,8 @@ function mapCredit(value: unknown): CodexRateLimitResetCredit | undefined {
 }
 
 function readBackendErrorMessage(payload: unknown): string | undefined {
-  // The upstream body is surfaced in an error: scrubbed like every other error text,
-  // BEFORE it is truncated (a credential straddling the cut must not survive as a fragment).
+  // The upstream body is surfaced in an error: scrubbed of known credentials BEFORE
+  // it is truncated, so a credential straddling the cut is not left as a fragment.
   if (typeof payload === "string") return summarizeText(scrub(payload));
   const record = readRecord(payload);
   const error = readRecord(record?.error);

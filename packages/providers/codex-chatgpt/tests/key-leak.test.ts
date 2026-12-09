@@ -12,8 +12,9 @@ import {
 const CASES = malformedKeyCases();
 
 // A custom account store that does not validate (the production stores refuse a
-// malformed token on write and on load): it hands the provider a token that
-// bypassed both, so the request-time defence is exercised on its own.
+// malformed token on create and update, and the SQLite store also on read): it
+// hands the provider a token that bypassed those checks, so the request-time
+// defence is exercised on its own.
 class UnvalidatedAccountStore extends MemoryAccountStore {
   constructor(private readonly poisonedAccessToken: string) {
     super();

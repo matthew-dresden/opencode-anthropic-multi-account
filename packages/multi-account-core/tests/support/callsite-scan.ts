@@ -4,21 +4,40 @@ import ts from "typescript";
 
 /**
  * Programmatic discovery (TypeScript AST over the real source files; no
- * hand-written list of call sites) of every place the shipped sources
- *   - format a caught error (ANY catch-clause binding whatever its name,
- *     destructured catch bindings, `.catch` / `.then` rejection callbacks, and
- *     error-named parameters; seen through `as`, `!`, parentheses and `?.`),
- *   - hand a caught error to a log-like call (console.*, logger.*, log.*,
- *     app.log, any callee whose name matches LOG_LIKE),
- *   - write a log, audit, output or client-response value (app.log, console,
- *     stream writes, new Response, jsonResponse, WebSocket error senders),
- *   - or build an Authorization / x-api-key header value (a `Bearer` template,
- *     concatenation, join or concat, or a raw value set into the header).
- * Each discovered site must be routed through the key-material choke point
- * (src/redact.ts) or it is reported as a violation. What it does NOT see: a
- * secret that flows through an arbitrarily named non-error variable into a
- * message, and a value formatted in a function other than the one holding the
- * caught binding.
+ * hand-written list of call sites) of these places in the shipped sources:
+ *   - a caught error read as .message / .stack / .cause / .toString, or put in
+ *     a template, a `+`, a joined array, String(), JSON.stringify, inspect,
+ *     util.format or .concat. A caught error is any catch-clause binding
+ *     (whatever its name, destructured too), a `.catch` / `.then` rejection
+ *     callback parameter, or a parameter named e / err / error / cause /
+ *     reason / *Error / *Err; seen through `as`, `!`, parentheses and `?.`.
+ *   - a caught error passed as an argument to a log-like callee (a callee
+ *     whose text matches LOG_LIKE) or to an output callee (isOutputCallee).
+ *   - inside the arguments of an output call (console.*, *.app.log, stream and
+ *     socket writes, sendWebSocketError, writeUpgradeError, jsonResponse) or
+ *     `new Response(...)`: a `.message` / `.stack` / `.detail` read and a
+ *     zero-argument `.text()` call (also reported inside `new Error(...)` /
+ *     `new XError(...)` and a `throw`); and a credential-named value
+ *     (CREDENTIAL_NAME, minus NON_SECRET_SUFFIX) inside an output call other
+ *     than jsonResponse, a `new Error(...)` / `new XError(...)` or a `throw`.
+ *     The credential-named rule is NOT applied inside jsonResponse(...) or
+ *     new Response(...).
+ *   - an Authorization value: a `Bearer` template, `+`, array join or concat
+ *     outside a choke call, and a raw value set into an authorization /
+ *     proxy-authorization / x-api-key header.
+ *   - a `*.app.log(...)` argument that is not itself a choke call, and a
+ *     debugLog / createRequestLog wrapper with a parameter use that is not
+ *     scrubbed.
+ * A site is routed when it sits inside a call to an identifier named like a
+ * choke-point function (src/redact.ts CHOKE_POINT_EXPORTS) within the same
+ * non-arrow function; otherwise it is reported. What it does NOT see (each
+ * probed and missed): a caught error nested in an object literal passed to a
+ * logger, Response.json or new Response(JSON.stringify(...)); an array spread;
+ * `const { message } = error`; an alias variable; a helper with a
+ * non-error-named parameter; a secret that flows through an arbitrarily named
+ * non-error variable; a value formatted in a function other than the one
+ * holding the caught binding. It trusts the choke-point NAME: a locally
+ * defined no-op `scrub` counts as routed.
  */
 
 export type SiteKind =

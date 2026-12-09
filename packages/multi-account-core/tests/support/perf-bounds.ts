@@ -1,6 +1,7 @@
 /**
- * One place for the scrub timing bounds (generous: the probed fixed code takes
- * single-digit milliseconds, the quadratic code took seconds).
+ * One place for the scrub timing bounds (generous: a 240 KB scrub took tens of
+ * milliseconds or less when probed on the fixed code, while the quadratic JWT
+ * pattern took seconds).
  */
 /** Adversarial input size the scrub paths are probed with, in characters. */
 export const ADVERSARIAL_INPUT_CHARS = 240_000;

@@ -64,7 +64,8 @@ export class MemoryRequestLogStore implements RequestLogStore {
   private nextId = 1;
 
   createRequestLog(raw: RequestLogCreateInput): RequestLogRecord {
-    // The audit log is a log sink: every field is scrubbed before it is stored.
+    // The audit log is a log sink: the row goes through redactValue before it is stored
+    // (string fields scrubbed; in conservative mode fields outside the allowlist are replaced).
     const input = redactValue(raw);
     const log = {
       ...input,
@@ -122,7 +123,8 @@ export class SQLiteRequestLogStore implements RequestLogStore {
   }
 
   createRequestLog(raw: RequestLogCreateInput): RequestLogRecord {
-    // The audit log is a log sink: every field is scrubbed before it is stored.
+    // The audit log is a log sink: the row goes through redactValue before it is stored
+    // (string fields scrubbed; in conservative mode fields outside the allowlist are replaced).
     const input = redactValue(raw);
     const createdAt = new Date().toISOString();
     const requestId = input.requestId ?? crypto.randomUUID();

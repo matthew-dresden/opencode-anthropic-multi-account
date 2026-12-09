@@ -50,8 +50,9 @@ async function writeAtomicText(targetPath: string, content: string): Promise<voi
 }
 
 async function writeStorageAtomic(targetPath: string, storage: AccountStorage): Promise<void> {
-  // A malformed token is refused when written too, so the store can never be
-  // put into a state its own load-time whole-store refusal would then lock.
+  // A malformed token is refused when written too, so a write through this
+  // store does not produce a file its own load-time whole-store refusal would
+  // then reject.
   const entries = [...accountKeyEntries(storage)];
   assertWritableKeyShapes(targetPath, entries);
   const validation = v.safeParse(AccountStorageSchema, storage);
@@ -59,8 +60,9 @@ async function writeStorageAtomic(targetPath: string, storage: AccountStorage): 
     throw new Error("Invalid account storage payload");
   }
   await writeAtomicText(targetPath, `${JSON.stringify(validation.output, null, 2)}\n`);
-  // After the write: the file now holds exactly these credentials (a rotated-out
-  // or removed one is released, a failed write releases nothing).
+  // After the write: the file now holds these credentials (one that was rotated
+  // out or removed is released; a failed write throws before this line and
+  // releases nothing).
   reconcileSecrets(targetPath, entries.map((entry) => entry.value));
 }
 
