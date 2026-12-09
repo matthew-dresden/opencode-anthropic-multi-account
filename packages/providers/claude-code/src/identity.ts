@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getJsonErrorPosition } from "./json-parse-error";
+import { errorMessage } from "opencode-multi-account-core";
 
 export interface ClaudeCodeIdentity {
   accountUuid?: string;
@@ -136,7 +137,7 @@ function describeCause(error: unknown): string {
       ? "JSON parse failed (invalid JSON)"
       : `JSON parse failed at position ${position}`;
   }
-  return error instanceof Error ? error.message : String(error);
+  return errorMessage(error);
 }
 
 function readIdentityFile(path: string): IdentityFileOutcome {

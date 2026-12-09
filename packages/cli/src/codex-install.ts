@@ -2,6 +2,7 @@ import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/pro
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CliConfig } from "./config";
+import { errorMessage } from "@kyoli-gam/core";
 
 export interface CodexInstallOptions {
   configDir?: string;
@@ -257,7 +258,7 @@ async function findLatestBackupPath(configPath: string): Promise<string | undefi
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw new Error(
-      `The backup directory ${dir} is unreadable (${(error as Error).message}); the restore refuses to report "no backup found" over an unreadable directory`,
+      `The backup directory ${dir} is unreadable (${errorMessage(error)}); the restore refuses to report "no backup found" over an unreadable directory`,
     );
   }
   const prefix = `${base}.bak-`;

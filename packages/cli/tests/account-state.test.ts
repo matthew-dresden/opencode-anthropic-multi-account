@@ -9,7 +9,7 @@ async function createAccount(name: string) {
     kind: "oauth",
     name,
     credentials: {
-      accessToken: `access-token-${name}`,
+      accessToken: `access-token-${name.replaceAll(" ", "-")}`,
       expiresAt: Date.now() + 3_600_000,
     },
   });

@@ -1,24 +1,17 @@
+import { errorMessage } from "opencode-multi-account-core";
+
 /** The sanitized parse position (the V8 message's offset figure only —
  * never the message itself, which embeds a content snippet). Tail-anchored:
  * only a message-final "at position N" (optionally with V8's line/column
  * suffix) is a position the parser itself reported — an unanchored match
  * would let payload digits the parser echoes verbatim (a corrupt cell
  * reading "position 4242") masquerade as a parser position. Byte-consistent
- * mirror of the multi-account-core storage.ts helper (no dependency between
- * the packages). */
+ * mirror of the multi-account-core parse-error.ts helper (this file imports
+ * errorMessage from opencode-multi-account-core, not that helper). */
 export function getJsonErrorPosition(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   const match = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message);
   return match === null ? "unknown" : match[1] ?? "unknown";
-}
-
-export function sanitizeError(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
-
-  return msg
-    .replace(/sk-ant-[a-zA-Z0-9_-]+/g, "[REDACTED]")
-    .replace(/eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+/g, "[REDACTED_JWT]")
-    .replace(/Bearer\s+[^\s,;]+/gi, "Bearer [REDACTED]");
 }
 
 export function enrich429(body: string, headers: Headers): string {

@@ -12,6 +12,7 @@ import {
   listRateLimitedAccounts,
   summarizeAccountStatus,
 } from "./account-status";
+import { errorMessage } from "opencode-multi-account-core";
 
 interface AccountExecutionTraceBase {
   requestId: string;
@@ -142,7 +143,7 @@ export async function executeWithAccountFailover(
             kind: input.kind,
             sessionKey: input.sessionKey,
             accountId: error.accountId,
-            message: error.message,
+            message: errorMessage(error),
             route: input.traceRoute,
             model: input.traceModel,
           });

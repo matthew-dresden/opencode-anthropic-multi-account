@@ -1,7 +1,7 @@
 import { AccountStore } from "../accounts/store";
 import { ANTHROPIC_OAUTH_ADAPTER } from "../shared/constants";
 import { isTokenExpired, refreshToken } from "../oauth/token";
-import { TokenRefreshError } from "opencode-multi-account-core";
+import { bearerAuthorization, errorMessage, redactValue, TokenRefreshError } from "opencode-multi-account-core";
 import {
   applyRequestToolMasking,
   extractModelIdFromBody,
@@ -45,7 +45,7 @@ import { claudeCodeIntegration, type ClaudeIdentity } from "../claude-code";
 import type { PluginClient, StoredAccount } from "../shared/types";
 import { recordObservedToolNames } from "../tools/observation";
 import { debugLog } from "../shared/utils";
-import { enrich429, sanitizeError } from "../shared/error-utils";
+import { enrich429 } from "../shared/error-utils";
 import { computePacingDelay, resolvePacingConfig } from "./pacing";
 
 type BaseFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -213,7 +213,7 @@ function transformBodyToUpstream(
     // body upstream - it would carry the wrong client identity, skip the
     // tool masking, and lose the response name mapping. The caller answers
     // with a typed internal error instead.
-    const cause = error instanceof Error ? error.message : String(error);
+    const cause = errorMessage(error);
     throw new Error(
       `the outbound request transform failed; the original body is never sent upstream: ${cause}`,
     );
@@ -260,7 +260,7 @@ async function applyResponseReverseLookup(
     // be parsed is never returned un-remapped - the client would receive
     // upstream masked tool names its pending tool lookups can never
     // resolve, stranding the tool call silently.
-    const cause = error instanceof Error ? error.message : String(error);
+    const cause = errorMessage(error);
     return new Response(JSON.stringify({
       error: {
         message: `the upstream response could not be reverse-remapped to the client tool names; serving it un-remapped would strand the pending tool lookup: ${cause}`,
@@ -449,23 +449,23 @@ export class AccountRuntimeFactory {
         // persisted to the OpenCode auth store are never a silent no-op -
         // the next process would reload the stale token with no signal
         // anywhere. The request still proceeds with the fresh token.
-        this.client.app.log({
+        this.client.app.log(redactValue({
           body: {
             service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
             level: "error",
             message: `refreshed credentials for account ${uuid} could not be persisted to the OpenCode auth store`,
             extra: {
               accountUuid: uuid,
-              error: sanitizeError(error),
+              error: errorMessage(error),
             },
           },
-        }).catch((logError) => {
+        })).catch((logError) => {
           // Fail loud (B-W7-125): the client log channel itself is down, so
           // the undeliverable persistence-failure report escalates to stderr -
           // the terminal channel that cannot fail. The delivery failure never
           // vanishes silently on top of the persistence failure.
           console.error(
-            `[anthropic-multi-account] client log delivery failed; refreshed credentials for account ${uuid} could not be reported as un-persisted (${sanitizeError(logError)})`,
+            `[anthropic-multi-account] client log delivery failed; refreshed credentials for account ${uuid} could not be reported as un-persisted (${errorMessage(logError)})`,
           );
         });
       });
@@ -489,7 +489,7 @@ export class AccountRuntimeFactory {
       ...incomingHeaders,
       ...getStaticHeaders(),
       ...getPerRequestHeaders(sessionId),
-      "authorization": `Bearer ${accessToken}`,
+      "authorization": bearerAuthorization(accessToken, "anthropic runtime request"),
       "anthropic-beta": filterBillableBetas(mergedBetas),
     };
     delete outbound["x-api-key"];
@@ -525,22 +525,22 @@ export class AccountRuntimeFactory {
         // Fail typed (B-W7-125): the observation stays best-effort - it must
         // never break the request - but a lost observation is never silent:
         // the names that were not recorded and the cause surface typed.
-        this.client.app.log({
+        this.client.app.log(redactValue({
           body: {
             service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
             level: "warn",
             message: `observed-tool inventory update failed; observation lost for ${observedToolNames.length} tool(s): ${observedToolNames.join(", ") || "(none)"}`,
             extra: {
               toolNames: observedToolNames,
-              error: sanitizeError(error),
+              error: errorMessage(error),
             },
           },
-        }).catch((logError) => {
+        })).catch((logError) => {
           // Fail loud (B-W7-125): the client log channel itself is down, so
           // the lost observation escalates to stderr - the terminal channel
           // that cannot fail.
           console.error(
-            `[anthropic-multi-account] client log delivery failed; observed-tool inventory update lost (${sanitizeError(logError)}); tools: ${observedToolNames.join(", ") || "(none)"}`,
+            `[anthropic-multi-account] client log delivery failed; observed-tool inventory update lost (${errorMessage(logError)}); tools: ${observedToolNames.join(", ") || "(none)"}`,
           );
         });
       });
@@ -558,7 +558,7 @@ export class AccountRuntimeFactory {
     } catch (error) {
       // Fail typed (B-W7-12): the transform failure is answered as a typed
       // internal error; the original body never reaches the upstream.
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       return new Response(JSON.stringify({
         error: {
           message,
@@ -622,7 +622,7 @@ export class AccountRuntimeFactory {
         return await enrichRateLimitResponse(await blockNonSubscriptionBillingClaim(response));
       } catch (error) {
         debugLog(this.client, "Anthropic upstream fetch failed", {
-          error: sanitizeError(error),
+          error: errorMessage(error),
         });
         throw error;
       }

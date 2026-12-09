@@ -5,6 +5,7 @@ import {
   CLAUDE_CODE_CACHED_USAGE_FORMAT,
   type AccountRecord,
   type AccountStore,
+  errorMessage,
   type ProviderId,
 } from "@kyoli-gam/core";
 import { loadClaudeCodeIdentity, type ClaudeCodeIdentity } from "@kyoli-gam/provider-claude-code";
@@ -225,7 +226,7 @@ async function readOpenCodeAccounts(path: string): Promise<OpenCodeStoredAccount
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw new Error(
-      `The OpenCode account source ${path} is unreadable (${(error as Error).message}); the import refuses to report zero accounts over an unreadable source`,
+      `The OpenCode account source ${path} is unreadable (${errorMessage(error)}); the import refuses to report zero accounts over an unreadable source`,
     );
   }
   let parsed: OpenCodeStorage;

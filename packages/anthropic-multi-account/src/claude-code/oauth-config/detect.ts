@@ -9,6 +9,7 @@ import { compareVersions } from "../fingerprint/capture";
 import { getConfigDir } from "../../shared/utils";
 import { getJsonErrorPosition } from "../../shared/error-utils";
 import { resolveConfiguredFallback } from "../configured-fallback";
+import { errorMessage } from "opencode-multi-account-core";
 
 export interface DetectedOAuthConfig {
   clientId: string;
@@ -406,7 +407,7 @@ function describeCause(cause: unknown): string {
   const code = typeof (cause as NodeJS.ErrnoException | null)?.code === "string"
     ? ` (${(cause as NodeJS.ErrnoException).code})`
     : "";
-  const message = cause instanceof Error ? cause.message : String(cause);
+  const message = errorMessage(cause);
   return `${message}${code}`;
 }
 
@@ -566,7 +567,7 @@ async function loadManualOverride(): Promise<Partial<DetectedOAuthConfigPayload>
     if (isMissingPathError(error)) {
       return {};
     }
-    if (error instanceof Error && /recognizable fields/.test(error.message)) {
+    if (error instanceof Error && /recognizable fields/.test(errorMessage(error))) {
       throw error;
     }
     if (error instanceof SyntaxError) {
@@ -579,7 +580,7 @@ async function loadManualOverride(): Promise<Partial<DetectedOAuthConfigPayload>
       );
     }
     throw new Error(
-      `The OAuth override file ${getOverridePath()} is unreadable (${error instanceof Error ? error.message : String(error)}); the detection refuses to silently ignore a set override`,
+      `The OAuth override file ${getOverridePath()} is unreadable (${errorMessage(error)}); the detection refuses to silently ignore a set override`,
     );
   }
 }
@@ -793,8 +794,8 @@ export async function detectOAuthConfig(): Promise<DetectedOAuthConfig> {
     // prod fallback endpoints - memoized stays unset so a retry re-runs the
     // detection. Only the no-binary-found path resolves the fallback.
     memoizedConfig = null;
-    const cause = error instanceof Error ? error.message : String(error);
-    throw new Error(`the Claude Code OAuth config detection failed; the fallback endpoints are not silently applied: ${cause}`);
+    const cause = errorMessage(error);
+    throw new Error(`the Claude Code OAuth config detection failed; the fallback endpoints are not silently applied: ${errorMessage(cause)}`);
   }
 }
 

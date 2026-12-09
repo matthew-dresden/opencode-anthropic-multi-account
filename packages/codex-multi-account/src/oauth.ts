@@ -7,6 +7,7 @@ import {
 } from "./constants";
 import { TokenResponseSchema } from "./types";
 import type { TokenResponse } from "./types";
+import { errorMessage, scrub } from "opencode-multi-account-core";
 
 const OAUTH_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -152,7 +153,7 @@ async function postTokenForm(body: URLSearchParams): Promise<TokenResponse> {
  * of the multi-account-core parse-error.ts helper (the helper is not in the
  * core package's public API, so per-package mirrors are the landed shape). */
 function getJsonErrorPosition(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   const match = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message);
   return match === null ? "unknown" : match[1] ?? "unknown";
 }
@@ -292,11 +293,11 @@ export async function startOAuthServer(): Promise<{ port: number; redirectUri: s
       const result = handleOAuthRequest(`http://localhost:${OAUTH_PORT}${request.url ?? "/"}`);
       response.statusCode = result.status;
       for (const [key, value] of result.headers) response.setHeader(key, value);
-      response.end(await result.text());
+      response.end(scrub(await result.text()));
     } catch (error) {
       response.statusCode = 400;
       response.setHeader("content-type", "text/plain");
-      response.end(`bad oauth callback request: ${error instanceof Error ? error.message : String(error)}`);
+      response.end(`bad oauth callback request: ${errorMessage(error)}`);
     }
   });
   await listen(server, OAUTH_PORT);

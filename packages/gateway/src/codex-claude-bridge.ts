@@ -7,7 +7,7 @@ import type {
   ModelInfo,
   ProviderAdapter,
 } from "@kyoli-gam/core";
-import { jsonResponse } from "@kyoli-gam/core";
+import { jsonResponse, scrub, scrubIfString } from "@kyoli-gam/core";
 
 const VIRTUAL_CODEX_CLAUDE_PREFIX = "kyoli-claude/";
 const DEFAULT_CLAUDE_MAX_TOKENS = 4096;
@@ -172,8 +172,9 @@ export async function handleCodexClaudeBridgeWebSocket(input: {
       // Fail typed (B-W7-19): a transport error surfaces to the client as a
       // typed failure frame with the cause, then the socket closes - never
       // repackaged as a clean close.
-      await sendWebSocketError(input.context, "upstream_error", message.message);
-      await input.context.websocket.close(1011, message.message);
+      const failureMessage = scrub(message.message);
+      await sendWebSocketError(input.context, "upstream_error", failureMessage);
+      await input.context.websocket.close(1011, failureMessage);
       return;
     }
     if (message.type === "close") {
@@ -347,7 +348,7 @@ async function sendResponseOverWebSocket(
         status: "failed",
         error: {
           type: "upstream_error",
-          message: await response.text().catch(() => "Claude bridge request failed."),
+          message: scrub(await response.text().catch(() => "Claude bridge request failed.")),
         },
       },
     });
@@ -994,7 +995,7 @@ function normalizeBridgeFailure(
   return {
     ...error,
     type: readString(error?.type) ?? "upstream_error",
-    message: readString(error?.message) ?? fallbackMessage,
+    message: readString(scrubIfString(error?.message)) ?? fallbackMessage,
   };
 }
 

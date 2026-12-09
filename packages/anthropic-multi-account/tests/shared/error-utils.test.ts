@@ -1,20 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
-import { enrich429, sanitizeError } from "../../src/shared/error-utils";
+import { enrich429 } from "../../src/shared/error-utils";
 
 describe("error-utils", () => {
-  test("sanitizeError redacts sk-ant tokens, JWTs, and bearer tokens", () => {
-    const sanitized = sanitizeError(
-      "Failed: sk-ant-abc123-xyz eyJheader.eyJpayload.signature Bearer secret-token",
-    );
-
-    expect(sanitized).toContain("[REDACTED]");
-    expect(sanitized).toContain("[REDACTED_JWT]");
-    expect(sanitized).toContain("Bearer [REDACTED]");
-    expect(sanitized).not.toContain("sk-ant-");
-    expect(sanitized).not.toContain("eyJheader.eyJpayload.signature");
-    expect(sanitized).not.toContain("secret-token");
-  });
-
   test("enrich429 upgrades generic rate-limit payloads with header details", () => {
     const nowMs = 1_700_000_000_000;
     const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(nowMs);

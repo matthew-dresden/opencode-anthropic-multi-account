@@ -12,6 +12,8 @@ import type {
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  bearerAuthorization,
+  errorMessage,
   executeWithAccountFailover,
   CredentialUnavailableError,
   captureRateLimitRevision,
@@ -23,6 +25,9 @@ import {
   isCodexStartupOutputEvent,
   jsonResponse,
   parseCodexRetryAfterSeconds,
+  redactValue,
+  scrub,
+  scrubIfString,
   stripProviderPrefix,
   superviseCodexResponseStartup,
   type SelectedCredential,
@@ -181,7 +186,7 @@ interface CodexOAuthRefreshResult {
 const codexOAuthRefreshesByGrant = new Map<string, CodexOAuthRefreshEntry>();
 class CodexOAuthPersistenceError extends Error {
   constructor(readonly originalError: unknown) {
-    super(originalError instanceof Error ? originalError.message : String(originalError));
+    super(errorMessage(originalError));
     this.name = "CodexOAuthPersistenceError";
   }
 }
@@ -445,14 +450,16 @@ async function filterCodexControlResponse(response: Response): Promise<Response>
     const upstreamError = readRecord(payload?.error);
     const fallbackMessage = bodyText.trim() ||
       `Upstream error: HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
-    const message = readString(upstreamError?.message) ??
+    // The upstream error body is relayed to the client: its message and error object are
+    // scrubbed of known credentials here (this control-route error path).
+    const message = scrub(readString(upstreamError?.message) ??
       readString(payload?.message) ??
       readString(payload?.detail) ??
       readString(payload?.error) ??
-      fallbackMessage;
-    const error = upstreamError && readString(upstreamError.message)
+      fallbackMessage);
+    const error = redactValue(upstreamError && readString(upstreamError.message)
       ? upstreamError
-      : { message, type: "server_error", code: "upstream_error" };
+      : { message, type: "server_error", code: "upstream_error" });
     headers.delete("etag");
     headers.delete("last-modified");
     headers.set("content-type", "application/json; charset=utf-8");
@@ -578,7 +585,7 @@ async function openInitialResponsesWebSocket(
     await sendWebSocketError(
       state.context,
       "upstream_unavailable",
-      upstreamResult.error?.message ?? "Codex WebSocket upstream connection failed.",
+      scrubIfString(upstreamResult.error?.message) ?? "Codex WebSocket upstream connection failed.",
     );
     await safeCloseDownstreamWebSocket(state.context, 1011, "Upstream unavailable");
     return { status: "closed" };
@@ -626,7 +633,7 @@ async function openResponsesWebSocketWithFailover(input: {
           kind: "oauth",
           sessionKey: input.context.sessionKey,
           accountId: error.accountId,
-          message: error.message,
+          message: errorMessage(error),
           route: input.context.route,
           model: input.traceModel,
         });
@@ -702,7 +709,7 @@ async function openResponsesWebSocketWithFailover(input: {
       return { credential, upstream };
     } catch (error) {
       safeCloseUpstreamWebSocket(upstream);
-      lastError = error instanceof Error ? error : new Error(String(error));
+      lastError = error instanceof Error ? error : new Error(errorMessage(error));
       if (!credential.accountId) return { credential, error: lastError };
       await input.options.accounts?.recordFailure(credential.accountId, {
         status: 502,
@@ -1020,7 +1027,7 @@ async function postCompactRequest(input: {
   } catch (error) {
     return compactTransientResponse(
       error instanceof DOMException && error.name === "AbortError" ? 504 : 502,
-      error instanceof Error ? error.message : "Codex compact upstream request failed.",
+      errorMessage(error, "Codex compact upstream request failed."),
     );
   }
 }
@@ -1045,7 +1052,7 @@ async function normalizeCompactUpstreamResponse(
   } catch (error) {
     return compactTransientResponse(
       error instanceof Error && error.name === "AbortError" ? 504 : 502,
-      error instanceof Error ? error.message : "Codex compact upstream response body could not be read.",
+      errorMessage(error, "Codex compact upstream response body could not be read."),
     );
   }
 
@@ -1065,7 +1072,7 @@ async function normalizeCompactUpstreamResponse(
     ));
   }
 
-  return new Response(bodyText, {
+  return new Response(response.status >= 400 ? scrub(bodyText) : bodyText, {
     status: response.status,
     statusText: response.statusText,
     headers: filterCompactResponseHeaders(response.headers),
@@ -1123,7 +1130,7 @@ async function isCompactBudgetExhaustedResponse(response: Response): Promise<boo
   const payload = await readJsonRecord(response.clone());
   const error = readRecord(payload?.error);
   const code = readString(error?.code) ?? readString(error?.type) ?? readString(payload?.code);
-  const message = readString(error?.message) ?? readString(payload?.message);
+  const message = scrubIfString(readString(error?.message) ?? readString(payload?.message));
   return code === "compact_budget_exhausted" ||
     (code === "upstream_unavailable" && message === "Proxy request budget exhausted");
 }
@@ -1167,7 +1174,7 @@ function isCompactPreviousResponseNotFound(payload: Record<string, unknown> | un
   const error = readRecord(payload?.error);
   const code = readString(error?.code) ?? readString(error?.type) ?? readString(payload?.code);
   const param = readString(error?.param) ?? readString(payload?.param);
-  const message = readString(error?.message) ?? readString(payload?.message) ?? "";
+  const message = scrubIfString(readString(error?.message) ?? readString(payload?.message)) ?? "";
   const normalized = `${code ?? ""} ${param ?? ""} ${message}`.toLowerCase();
   return normalized.includes("previous_response_not_found") ||
     (normalized.includes("previous_response") && normalized.includes("not found"));
@@ -1511,8 +1518,7 @@ async function compactRetryExhaustedFailure(response: Response): Promise<Account
     readString(error?.type) ??
     readString(payload?.code) ??
     (response.status >= 500 ? "server_error" : `http_${response.status}`);
-  const message = readString(error?.message) ??
-    readString(payload?.message) ??
+  const message = scrubIfString(readString(error?.message) ?? readString(payload?.message)) ??
     `Codex compact upstream returned ${response.status}`;
   const failureClass = classifyCodexFailure(code, message);
   const retryAfterSeconds = readHeaderRetryAfterSeconds(response.headers) ?? parseCodexRetryAfterSeconds(message);
@@ -1996,7 +2002,7 @@ async function refreshCodexUsageForAccount(input: {
   }
 
   let usage = await input.usageRefresh(accessToken, chatgptAccountId).catch((error) => ({
-    error: error instanceof CodexUsageFetchError ? error : new CodexUsageFetchError(0, error instanceof Error ? error.message : String(error)),
+    error: error instanceof CodexUsageFetchError ? error : new CodexUsageFetchError(0, errorMessage(error)),
   }));
   if ("error" in usage && usage.error.status === 401 && refreshToken) {
     const refresh = await refreshTokenForUsage().catch((error) => {
@@ -2023,7 +2029,7 @@ async function refreshCodexUsageForAccount(input: {
         planTier: refreshed.planTier ?? metadata.planTier,
       };
       usage = await input.usageRefresh(accessToken, chatgptAccountId).catch((error) => ({
-        error: error instanceof CodexUsageFetchError ? error : new CodexUsageFetchError(0, error instanceof Error ? error.message : String(error)),
+        error: error instanceof CodexUsageFetchError ? error : new CodexUsageFetchError(0, errorMessage(error)),
       }));
     }
   }
@@ -2069,7 +2075,7 @@ async function fetchCodexUsage(
 ): Promise<CodexUsageRefreshResult> {
   const headers: Record<string, string> = {
     accept: "application/json",
-    authorization: `Bearer ${accessToken}`,
+    authorization: bearerAuthorization(accessToken, "codex usage refresh"),
     "user-agent": CODEX_USER_AGENT,
   };
   if (chatgptAccountId) headers["ChatGPT-Account-Id"] = chatgptAccountId;
@@ -2140,11 +2146,11 @@ function readUsageResetAt(window: Record<string, unknown>): string | null {
 function readCodexUsageError(payload: unknown): string | undefined {
   const record = readRecord(payload);
   const error = readRecord(record?.error);
-  return readString(error?.message) ?? readString(record?.message);
+  return scrubIfString(readString(error?.message) ?? readString(record?.message));
 }
 
 function isPermanentCodexUsageAuthFailure(error: CodexUsageFetchError): boolean {
-  const message = error.message.toLowerCase();
+  const message = errorMessage(error).toLowerCase();
   return error.status === 402 || error.status === 404 ||
     (error.status === 401 && (message.includes("deactivated") || message.includes("invalidated")));
 }
@@ -2202,7 +2208,7 @@ function codexOAuthRefreshFailureInput(error: unknown): {
 } {
   return {
     status: readErrorStatus(error) ?? 401,
-    message: error instanceof Error ? error.message : String(error),
+    message: errorMessage(error),
     failureCode: readErrorCode(error) ?? "oauth_refresh_failed",
   };
 }
@@ -2325,7 +2331,7 @@ function convertChatCompletionBodyToResponses(
 
     return { ok: true, value: converted };
   } catch (error) {
-    return validationError(error instanceof Error ? error.message : String(error));
+    return validationError(errorMessage(error));
   }
 }
 
@@ -3709,7 +3715,7 @@ function buildUpstreamHeaders(
     : new Headers(headers);
   deleteBlockedUpstreamHeaders(upstream);
   deleteInternalRoutingHeaders(upstream);
-  upstream.set("authorization", `Bearer ${accessToken}`);
+  upstream.set("authorization", bearerAuthorization(accessToken, "codex upstream request"));
   upstream.set("originator", nativeCodex
     ? headers.get("originator") ?? CODEX_ORIGINATOR
     : options.bridge
@@ -3735,7 +3741,7 @@ function buildUpstreamMultipartHeaders(
   accountId: string | undefined,
 ): Headers {
   const upstream = new Headers();
-  upstream.set("authorization", `Bearer ${accessToken}`);
+  upstream.set("authorization", bearerAuthorization(accessToken, "codex upstream multipart request"));
   upstream.set("originator", headers.get("originator") ?? CODEX_ORIGINATOR);
   upstream.set("user-agent", headers.get("user-agent") ?? CODEX_USER_AGENT);
   for (const [key, value] of headers.entries()) {
@@ -3800,7 +3806,7 @@ function buildUpstreamWebSocketHeaders(
   const upstream = new Headers(headers);
   for (const header of WEBSOCKET_HOP_BY_HOP_HEADERS) upstream.delete(header);
 
-  upstream.set("authorization", `Bearer ${accessToken}`);
+  upstream.set("authorization", bearerAuthorization(accessToken, "codex upstream file request"));
   upstream.set("originator", headers.get("originator") ?? CODEX_ORIGINATOR);
   upstream.set("user-agent", headers.get("user-agent") ?? CODEX_USER_AGENT);
   upstream.set("openai-beta", appendOpenAIBetaHeader(upstream.get("openai-beta")));
@@ -3870,7 +3876,7 @@ function relayUpstreamMessages(
     guardRelayHandler(
       state,
       "upstream-error",
-      sendWebSocketError(state.context, "upstream_error", readWebSocketError(event).message)
+      sendWebSocketError(state.context, "upstream_error", scrub(readWebSocketError(event).message))
         .finally(() => safeCloseDownstreamWebSocket(state.context, 1011, "Upstream error")),
     );
   });
@@ -3884,7 +3890,7 @@ function guardRelayHandler(
   void handler.catch((error: unknown) => {
     // B-W7-42: a relay handler rejection must surface typed and loud - never
     // die as a silent unhandled rejection with the in-flight frame dropped.
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     state.options.onTrace?.({
       requestId: state.traceRequestId,
       type: "metadata",
@@ -3956,7 +3962,7 @@ async function tryReplayWebSocketFailure(
     await sendWebSocketError(
       state.context,
       "upstream_unavailable",
-      next.error?.message ?? "All Codex accounts are exhausted; the relay cannot continue.",
+      scrubIfString(next.error?.message) ?? "All Codex accounts are exhausted; the relay cannot continue.",
     );
     await safeCloseDownstreamWebSocket(state.context, 1011, "All Codex accounts exhausted");
     return true;
@@ -4175,7 +4181,7 @@ function readWebSocketError(event: unknown): Error {
   const record = readRecord(event);
   const error = record?.error;
   if (error instanceof Error) return error;
-  if (error !== undefined) return new Error(String(error));
+  if (error !== undefined) return new Error(errorMessage(error));
   return new Error("Codex WebSocket upstream emitted an error.");
 }
 
@@ -4183,7 +4189,7 @@ function readWebSocketCloseError(event: unknown): Error {
   const record = readRecord(event);
   const code = readNumber(record?.code);
   const reason = readString(record?.reason);
-  return new Error(`Codex WebSocket upstream closed before open${code ? ` (${code})` : ""}${reason ? `: ${reason}` : "."}`);
+  return new Error(`Codex WebSocket upstream closed before open${code ? ` (${code})` : ""}${reason ? `: ${errorMessage(reason)}` : "."}`);
 }
 
 function createUpstreamUrl(route: string): string {
@@ -4335,7 +4341,7 @@ function readOAuthErrorMessage(value: unknown): string | undefined {
   if (!record) return undefined;
   const description = readString(record.error_description);
   const error = readString(record.error);
-  if (description && error) return `${error}: ${description}`;
+  if (description && error) return `${errorMessage(error)}: ${description}`;
   return description ?? error;
 }
 

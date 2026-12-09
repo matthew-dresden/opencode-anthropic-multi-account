@@ -15,6 +15,7 @@ import type {
   TokenRefreshResult,
   UsageLimits,
 } from "./types";
+import { errorMessage } from "./redact";
 
 const STARTUP_REFRESH_CONCURRENCY = 3;
 const RECENT_429_COOLDOWN_MS = 30_000;
@@ -32,7 +33,7 @@ export class AddAccountError extends Error {
 
   constructor(reason: string, options?: { cause?: unknown }) {
     super(
-      `The account was NOT added to the pool (${reason}). `
+      `The account was NOT added to the pool (${errorMessage(reason)}). `
         + "addAccount never silently no-ops: credentials without a refresh token cannot produce a usable account. "
         + "Remediation: pass OAuth credentials that include a refresh token.",
       options,
@@ -178,7 +179,7 @@ export function createAccountManagerForProvider(dependencies: AccountManagerDepe
     // operation, the cause, and the consequence.
     return (error) => {
       console.error(
-        `[multi-account-core] background ${operation} failed; the failure is NOT silently ignored: ${error instanceof Error ? error.message : String(error)}`,
+        `[multi-account-core] background ${operation} failed; the failure is NOT silently ignored: ${errorMessage(error)}`,
       );
     };
   }

@@ -1,6 +1,7 @@
 import { AccountStore, type DiskCredentials } from "./account-store";
 import type { PluginClient, PluginConfig, StoredAccount, TokenRefreshResult } from "./types";
 import { getClearedOAuthBody } from "./utils";
+import { errorMessage } from "./redact";
 
 const INITIAL_DELAY_MS = 5_000;
 
@@ -133,7 +134,7 @@ export function createProactiveRefreshQueueForProvider(dependencies: ProactiveRe
         // aging toward expiry with no visible cause - this is never a
         // debug-only event.
         console.error(
-          `[multi-account-core] proactive refresh check failed; tokens may silently expire: ${error instanceof Error ? error.message : String(error)}`,
+          `[multi-account-core] proactive refresh check failed; tokens may silently expire: ${errorMessage(error)}`,
         );
       } finally {
         if (token === this.runToken) {

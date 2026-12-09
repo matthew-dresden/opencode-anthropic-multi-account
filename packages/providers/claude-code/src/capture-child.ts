@@ -1,5 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { writeSync } from "node:fs";
+import { errorMessage } from "opencode-multi-account-core";
 
 /**
  * Shared spawn + teardown for short-lived child processes: the throwaway
@@ -115,7 +116,7 @@ function isPermissionError(error: unknown): boolean {
 }
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return errorMessage(error);
 }
 
 // True while the group still has a member that is running. A zombie (Z), a
@@ -207,7 +208,7 @@ function killLiveGroupsSync(): void {
     try {
       signalGroup(pid, "SIGKILL", graceMs);
     } catch (cause) {
-      failures.push(cause instanceof Error ? cause : new Error(String(cause)));
+      failures.push(cause instanceof Error ? cause : new Error(errorMessage(cause)));
     }
   }
   liveCaptureGroups.clear();
@@ -340,7 +341,7 @@ export async function runCaptureChild(options: CaptureChildOptions): Promise<Cap
       try {
         signalGroup(pid, signal, graceMs);
       } catch (cause) {
-        terminationFailure = cause instanceof Error ? cause : new Error(String(cause));
+        terminationFailure = cause instanceof Error ? cause : new Error(errorMessage(cause));
         // Termination itself failed, so no close event can be guaranteed:
         // surface the failure now rather than hanging the caller.
         finish(() => reject(terminationFailure));

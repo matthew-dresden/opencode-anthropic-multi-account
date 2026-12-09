@@ -20,6 +20,7 @@ import {
   withClaudeCaptureSettings,
 } from "./capture-environment";
 import { describeCaptureChildExit, runCaptureChild } from "./capture-child";
+import { errorMessage } from "opencode-multi-account-core";
 
 export interface ClaudeCodeTemplateDriftReport {
   binaryPath?: string;
@@ -211,7 +212,7 @@ async function captureClaudeCodeRequest(
       });
       response.end(createSseResponseBody());
     } catch (cause) {
-      captureFailure.serverError = cause instanceof Error ? cause : new Error(String(cause));
+      captureFailure.serverError = cause instanceof Error ? cause : new Error(errorMessage(cause));
       response.writeHead(500, { "content-type": "application/json" });
       response.end('{"error":"capture_failed"}');
     }
@@ -229,9 +230,7 @@ async function captureClaudeCodeRequest(
     // typed by runClaudeCapture and reported as the capture reason - the
     // child's crash is never treated as a trustworthy (or absent) capture.
     return {
-      captureError: cause instanceof Error
-        ? cause.message
-        : `the drift-check claude spawn failed: ${String(cause)}`,
+      captureError: errorMessage(cause, `the drift-check claude spawn failed: ${String(cause)}`),
     };
   } finally {
     await new Promise<void>((resolve) => {

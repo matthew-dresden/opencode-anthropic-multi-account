@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { getConfig } from "./config";
+import { errorMessage, redactValue } from "./redact";
 import type { ManagedAccount, PluginClient } from "./types";
 
 // ─── Shared Filesystem Utilities ─────────────────────────────────
@@ -61,15 +62,15 @@ export async function showToast(
     // B-W7-142: the toast DELIVERY failure is never invisible - the
     // quiet_mode gate above stays (pinned contract), but the failure
     // itself is named on the app log channel.
-    const failure = error instanceof Error ? error.message : String(error);
-    await client.app.log({
+    const failure = errorMessage(error);
+    await client.app.log(redactValue({
       body: {
         service: "claude-multiauth",
         level: "error",
         message: `Toast delivery failed (TUI may be unavailable): ${failure}`,
         extra: { toastMessage: message, variant },
       },
-    }).catch(() => {});
+    })).catch(() => {});
   }
 }
 
@@ -79,9 +80,9 @@ export function debugLog(
   extra?: Record<string, unknown>,
 ): void {
   if (!getConfig().debug) return;
-  client.app.log({
+  client.app.log(redactValue({
     body: { service: "claude-multiauth", level: "debug", message, extra },
-  }).catch(() => {});
+  })).catch(() => {});
 }
 
 export function createMinimalClient(): PluginClient {

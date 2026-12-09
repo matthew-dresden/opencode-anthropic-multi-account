@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { getErrorCode, getConfigDir } from "./utils";
 import { getJsonErrorPosition } from "./parse-error";
 import { LockAcquisitionError } from "./file-lock";
+import { errorMessage } from "./redact";
 
 const CLAIMS_FILENAME = "multiauth-claims.json";
 const CLAIM_EXPIRY_MS = 60_000;
@@ -264,7 +265,7 @@ export function createClaimsManager(filename: string = CLAIMS_FILENAME): ClaimsM
         // the read succeeds - but the opportunistic cleanup rewrite is
         // never silently dropped.
         console.error(
-          `[multi-account-core] claims cleanup rewrite failed for ${claimsPath}; the claims were read but expired entries remain on disk: ${error instanceof Error ? error.message : String(error)}`,
+          `[multi-account-core] claims cleanup rewrite failed for ${claimsPath}; the claims were read but expired entries remain on disk: ${errorMessage(error)}`,
         );
       }
     }

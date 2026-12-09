@@ -3,12 +3,21 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import {
+  assertKeyShapes,
+  assertWritableKeyShapes,
+  reconcileSecrets,
+  releaseSecrets,
+  releaseSecretsExcept,
+  scrubIfString,
+} from "opencode-multi-account-core";
+import {
   readUsageRateLimitBoundary,
   shouldRecoverRateLimitStateAfterUsage,
 } from "./account-state";
 import type { ProviderId } from "./index";
 import type { AccountFailureClass, AccountFailurePhase } from "./provider-executor";
 import { Database } from "./sqlite";
+import { errorMessage } from "opencode-multi-account-core";
 
 export type AccountKind = "oauth";
 
@@ -181,8 +190,44 @@ export interface PublicAccountRecord {
   updatedAt: string;
 }
 
+const CREDENTIAL_TOKEN_FIELDS = ["accessToken", "refreshToken"] as const;
+
+/**
+ * Keeps the secret registry in step with the accounts of one store: an account is
+ * an owner holding its current access and refresh tokens, so a rotation
+ * releases the old token and a deletion releases the account's tokens (the
+ * registry follows the credentials the store holds). Rows another process
+ * changed are reconciled on the next read through this store. A
+ * MemoryAccountStore has no dispose: a discarded instance keeps its holdings
+ * until the process exits.
+ */
+class CredentialRegistration {
+  constructor(private readonly prefix: string) {}
+
+  private owner(id: string): string {
+    return `${this.prefix}${id}`;
+  }
+
+  sync(account: AccountRecord): void {
+    reconcileSecrets(this.owner(account.id), CREDENTIAL_TOKEN_FIELDS.map((field) => account.credentials[field]));
+  }
+
+  /** `complete`: `accounts` is the full table read, so owners of rows that are gone are released. */
+  syncAll(accounts: readonly AccountRecord[], complete: boolean): void {
+    for (const account of accounts) this.sync(account);
+    if (complete) releaseSecretsExcept(this.prefix, new Set(accounts.map((account) => this.owner(account.id))));
+  }
+
+  forget(id: string): void {
+    releaseSecrets(this.owner(id));
+  }
+}
+
+let memoryStoreCount = 0;
+
 export class MemoryAccountStore implements AccountStore {
   private readonly accounts = new Map<string, AccountRecord>();
+  private readonly registration = new CredentialRegistration(`memory-accounts:${(memoryStoreCount += 1)}:`);
 
   async list(): Promise<AccountRecord[]> {
     return [...this.accounts.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -199,6 +244,7 @@ export class MemoryAccountStore implements AccountStore {
   async create(input: AccountCreateInput): Promise<AccountRecord> {
     const account = createAccountRecord(input);
     this.accounts.set(account.id, account);
+    this.registration.sync(account);
     return account;
   }
 
@@ -209,6 +255,7 @@ export class MemoryAccountStore implements AccountStore {
 
     const updated = updateAccountRecord(existing, input);
     this.accounts.set(id, updated);
+    this.registration.sync(updated);
     return updated;
   }
 
@@ -249,15 +296,18 @@ export class MemoryAccountStore implements AccountStore {
   }
 
   async delete(id: string): Promise<boolean> {
+    this.registration.forget(id);
     return this.accounts.delete(id);
   }
 }
 
 export class SQLiteAccountStore implements AccountStore {
   private readonly db: Database;
+  private readonly registration: CredentialRegistration;
 
   constructor(path = defaultDatabasePath()) {
     mkdirSync(dirname(path), { recursive: true });
+    this.registration = new CredentialRegistration(`sqlite-accounts:${path}:`);
     this.db = new Database(path);
     this.db.exec(`
       create table if not exists accounts (
@@ -306,7 +356,7 @@ export class SQLiteAccountStore implements AccountStore {
     const rows = this.db
       .query("select * from accounts order by created_at asc")
       .all() as AccountRow[];
-    return rows.map(rowToAccount);
+    return rowsToAccounts(rows, "accounts table", this.registration, true);
   }
 
   async get(id: string): Promise<AccountRecord | undefined> {
@@ -317,14 +367,14 @@ export class SQLiteAccountStore implements AccountStore {
     const row = this.db
       .query("select * from accounts where id = ?")
       .get(id) as AccountRow | null;
-    return row ? rowToAccount(row) : undefined;
+    return row ? rowsToAccounts([row], `accounts table row ${row.id}`, this.registration, false)[0] : undefined;
   }
 
   async listByProvider(provider: ProviderId): Promise<AccountRecord[]> {
     const rows = this.db
       .query("select * from accounts where provider = ? order by created_at asc")
       .all(provider) as AccountRow[];
-    return rows.map(rowToAccount);
+    return rowsToAccounts(rows, `accounts table (provider ${provider})`, this.registration, false);
   }
 
   async create(input: AccountCreateInput): Promise<AccountRecord> {
@@ -367,6 +417,7 @@ export class SQLiteAccountStore implements AccountStore {
         account.createdAt,
         account.updatedAt,
       );
+    this.registration.sync(account);
     return account;
   }
 
@@ -400,6 +451,7 @@ export class SQLiteAccountStore implements AccountStore {
         );
       if (result.changes > 0) this.persistAccountState(updated);
       this.db.exec("commit");
+      if (result.changes > 0) this.registration.sync(updated);
       return result.changes > 0 ? updated : undefined;
     } catch (error) {
       this.db.exec("rollback");
@@ -430,6 +482,7 @@ export class SQLiteAccountStore implements AccountStore {
 
   async delete(id: string): Promise<boolean> {
     const result = this.db.query("delete from accounts where id = ?").run(id);
+    if (result.changes > 0) this.registration.forget(id);
     return result.changes > 0;
   }
 
@@ -559,7 +612,19 @@ interface AccountRow {
   updated_at: string;
 }
 
+// A malformed token is refused when it is WRITTEN too (create and update, both
+// stores; the accessToken and refreshToken fields are the ones checked), so a write through
+// these stores does not produce a row that the SQLite load-time refusal
+// of the set would then reject.
+function assertWritableCredentials(credentials: Record<string, unknown>): void {
+  assertWritableKeyShapes(
+    "account credentials being stored",
+    CREDENTIAL_TOKEN_FIELDS.map((field) => ({ index: 0, field, value: credentials[field] })),
+  );
+}
+
 function createAccountRecord(input: AccountCreateInput): AccountRecord {
+  assertWritableCredentials(input.credentials ?? {});
   const now = new Date().toISOString();
   const id = crypto.randomUUID();
   return {
@@ -587,6 +652,7 @@ function updateAccountRecord(
   const credentials = input.credentialsPatch
     ? { ...baseCredentials, ...input.credentialsPatch }
     : baseCredentials;
+  assertWritableCredentials(credentials);
   const credentialUpdateKind = classifyCredentialUpdate(existing.credentials, credentials, input);
   const metadata = input.metadata ?? existing.metadata;
   const metadataPatched = input.metadataPatch
@@ -953,8 +1019,8 @@ function recordAccountFailure(
       ? existing.lastFailureCode ?? input.failureCode
       : input.failureCode,
     lastFailureMessage: preserveExistingReauthFailure
-      ? existing.lastFailureMessage ?? input.message
-      : input.message,
+      ? existing.lastFailureMessage ?? scrubIfString(input.message)
+      : scrubIfString(input.message),
     lastFailurePhase: preserveExistingReauthFailure
       ? existing.lastFailurePhase ?? input.failurePhase
       : input.failurePhase,
@@ -967,6 +1033,33 @@ function recordAccountFailure(
     reauthRequiredReason,
     updatedAt: now,
   };
+}
+
+/**
+ * Converts account rows to records, refusing the set when a row carries a
+ * malformed access or refresh token (typed KeyMaterialError naming the
+ * source, the zero-based position in the set, the field and the reason class,
+ * with no key text; the row id is not a secret and is named in the source for
+ * a single-row read). The tokens are registered with the scrubber first (a
+ * row is an owner holding its current tokens; subject to the registry bound),
+ * so a refused one is covered too; `complete` marks the rows as the full
+ * table, which also releases the owners of rows that no longer exist.
+ */
+function rowsToAccounts(
+  rows: AccountRow[],
+  source: string,
+  registration: CredentialRegistration,
+  complete: boolean,
+): AccountRecord[] {
+  const accounts = rows.map(rowToAccount);
+  registration.syncAll(accounts, complete);
+  assertKeyShapes(
+    source,
+    accounts.flatMap((account, index) =>
+      CREDENTIAL_TOKEN_FIELDS.map((field) => ({ index, field, value: account.credentials[field] })),
+    ),
+  );
+  return accounts;
 }
 
 function rowToAccount(row: AccountRow): AccountRecord {
@@ -1062,7 +1155,7 @@ function redactJsonParseError(error: unknown): Error {
     // "position 4242" would surface 4242 as a fake parser position). Only a
     // message-final "at position N" (optionally with V8's line/column
     // suffix) is a position the parser itself reported.
-    const position = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(error.message)?.[1];
+    const position = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(errorMessage(error))?.[1];
     return new SyntaxError(
       position ? `JSON parse failed at position ${position}` : "JSON parse failed (invalid JSON)",
     );

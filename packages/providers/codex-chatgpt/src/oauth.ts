@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { scrub } from "@kyoli-gam/core";
 
 const OAUTH_ISSUER = "https://auth.openai.com";
 const OPENAI_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -57,7 +58,7 @@ async function startOAuthServer(): Promise<{ redirectUri: string }> {
     const result = handleOAuthRequest(`http://localhost:${OAUTH_PORT}${request.url ?? "/"}`);
     response.statusCode = result.status;
     for (const [key, value] of result.headers) response.setHeader(key, value);
-    response.end(await result.text());
+    response.end(scrub(await result.text()));
   });
   await listen(server, OAUTH_PORT);
   oauthServer = {

@@ -14,6 +14,7 @@ import {
   type CredentialRefreshPatch,
   type TokenRefreshResult,
 } from "./types";
+import { errorMessage, redactValue } from "opencode-multi-account-core";
 
 const PERMANENT_FAILURE_STATUSES = new Set([400, 401, 403]);
 const refreshMutexByAccountId = new Map<string, Promise<TokenRefreshResult>>();
@@ -28,14 +29,14 @@ function logRefreshFailure(
   accountId: string,
 ): Promise<void> {
   return client.app
-    .log({
+    .log(redactValue({
       body: {
         service: OPENAI_OAUTH_ADAPTER.serviceLogName,
         level,
         message,
         extra: { accountId },
       },
-    })
+    }))
     .catch(() => {
       process.stderr.write(
         `[codex-multi-account] ${level}: ${message} (accountId: ${accountId})\n`,
@@ -101,7 +102,7 @@ export async function refreshToken(
       await logRefreshFailure(
         client,
         "warn",
-        `Token refresh network error: ${error instanceof Error ? error.message : String(error)}`,
+        `Token refresh network error: ${errorMessage(error)}`,
         accountId,
       );
       return { ok: false, permanent: false };

@@ -1,5 +1,6 @@
 import type { UsageRefreshErrorEvent } from "@kyoli-gam/core";
 import type { LogLevel } from "./config";
+import { scrub } from "@kyoli-gam/core";
 
 /**
  * The logger is a pure formatter: it names whatever provider label the event
@@ -24,7 +25,7 @@ export function createUsageRefreshErrorLogger(
     if (logLevel === "silent") return;
     console.warn(
       `usage refresh failed account=${event.accountId} provider=${event.provider}` +
-        `${event.status !== undefined ? ` status=${event.status}` : ""}: ${event.message}`,
+        `${event.status !== undefined ? ` status=${event.status}` : ""}: ${scrub(event.message)}`,
     );
   };
 }

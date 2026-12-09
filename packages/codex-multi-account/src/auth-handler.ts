@@ -28,7 +28,7 @@ import {
 import { OAUTH_ISSUER, OPENAI_CLIENT_ID } from "./constants";
 import type { ManagedAccount, OAuthCredentials, PluginClient, StoredAccount, TokenResponse } from "./types";
 import { TokenResponseSchema } from "./types";
-import { captureRateLimitRevision } from "opencode-multi-account-core";
+import { captureRateLimitRevision, errorMessage } from "opencode-multi-account-core";
 
 type OAuthCallbackResponse =
   | ({ type: "success" } & { refresh: string; access: string; expires: number; accountId?: string })
@@ -358,7 +358,7 @@ export function openBrowser(url: string): void {
   execFile(command, args, { windowsHide: true }, (error) => {
     if (error) {
       console.error(
-        `[codex-multi-account] failed to open the browser with ${command}: ${error.message}. Open the OAuth URL manually: ${url}`,
+        `[codex-multi-account] failed to open the browser with ${command}: ${errorMessage(error)}. Open the OAuth URL manually: ${url}`,
       );
     }
   });
@@ -759,8 +759,8 @@ async function handleResetCreditForAccount(
     await refreshAndPrintQuotaAfterReset(manager, freshAccount.uuid, chatgptAccountId);
   } catch (error) {
     const message = error instanceof CodexRateLimitResetError
-      ? `${error.message} (HTTP ${error.status})`
-      : error instanceof Error ? error.message : "Unknown error";
+      ? `${errorMessage(error)} (HTTP ${error.status})`
+      : errorMessage(error, "Unknown error");
     console.log(`\n❌ Reset credit redemption failed for ${getAccountLabel(freshAccount)}: ${message}\n`);
     await showResetCreditToast(client, "error", `${getAccountLabel(freshAccount)} reset credit redemption failed`);
   }

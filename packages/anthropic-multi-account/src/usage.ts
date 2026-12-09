@@ -8,6 +8,7 @@ import { formatWaitTime } from "./shared/utils";
 import * as v from "valibot";
 import { UsageLimitsSchema } from "./shared/types";
 import type { ManagedAccount, UsageLimits } from "./shared/types";
+import { bearerAuthorization, errorMessage } from "opencode-multi-account-core";
 
 const OAUTH_BETA_HEADER = ANTHROPIC_OAUTH_ADAPTER.oauthBetaHeader;
 
@@ -37,7 +38,7 @@ export async function fetchUsage(accessToken: string): Promise<FetchUsageResult>
     const response = await fetch(ANTHROPIC_USAGE_ENDPOINT, {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: bearerAuthorization(accessToken, "anthropic usage lookup"),
         "anthropic-beta": OAUTH_BETA_HEADER,
       },
     });
@@ -53,7 +54,7 @@ export async function fetchUsage(accessToken: string): Promise<FetchUsageResult>
 
     return { ok: true, data: result.output };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = errorMessage(error, "Unknown error");
     return { ok: false, reason: message };
   }
 }
@@ -63,7 +64,7 @@ export async function fetchProfile(accessToken: string): Promise<FetchProfileRes
     const response = await fetch(ANTHROPIC_PROFILE_ENDPOINT, {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: bearerAuthorization(accessToken, "anthropic profile lookup"),
         "anthropic-beta": OAUTH_BETA_HEADER,
       },
     });
@@ -83,7 +84,7 @@ export async function fetchProfile(accessToken: string): Promise<FetchProfileRes
 
     return { ok: true, data: { email: result.output.account.email, planTier } };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = errorMessage(error, "Unknown error");
     return { ok: false, reason: message };
   }
 }

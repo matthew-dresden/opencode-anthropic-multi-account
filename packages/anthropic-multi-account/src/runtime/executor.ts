@@ -1,4 +1,4 @@
-import { createExecutorForProvider, getClearedOAuthBody } from "opencode-multi-account-core";
+import { createExecutorForProvider, errorMessage, getClearedOAuthBody, redactValue } from "opencode-multi-account-core";
 import { ANTHROPIC_OAUTH_ADAPTER } from "../shared/constants";
 import type {
   CascadeStateManager,
@@ -13,7 +13,6 @@ import { handleRateLimitResponse as handleRateLimitResponseForProvider } from ".
 import { executeWithPoolChainRotation } from "./pool-chain";
 import type { PoolChainAccountManager } from "./pool-chain";
 import { formatWaitTime, getAccountLabel, showToast, sleep } from "../shared/utils";
-import { sanitizeError } from "../shared/error-utils";
 
 const { executeWithAccountRotation: executeWithCoreAccountRotation } = createExecutorForProvider("Anthropic", {
   handleRateLimitResponse: async (manager, client, account, response) =>
@@ -37,7 +36,7 @@ interface PoolChainExecutorOptions {
 
 function isAllAccountsTerminalError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return error.message.includes("All Anthropic accounts");
+  return errorMessage(error).includes("All Anthropic accounts");
 }
 
 async function clearAuthIfNoUsableAccount(
@@ -57,16 +56,16 @@ async function clearAuthIfNoUsableAccount(
       // OpenCode auth must be cleared; a failed clear is never a silent
       // no-op - the stale credentials would survive with no signal
       // anywhere. The rotation error still propagates to the caller.
-      client.app.log({
+      client.app.log(redactValue({
         body: {
           service: ANTHROPIC_OAUTH_ADAPTER.serviceLogName,
           level: "error",
           message: "stale OpenCode auth could not be cleared after all Anthropic accounts were exhausted",
           extra: {
-            error: sanitizeError(error),
+            error: errorMessage(error),
           },
         },
-      }).catch(() => {});
+      })).catch(() => {});
     });
 }
 

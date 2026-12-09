@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { errorMessage } from "@kyoli-gam/core";
 
 export type OAuthBrowserMode = "browser" | "manual" | "headless";
 
@@ -50,9 +51,9 @@ export function openOAuthBrowser(url: string): void {
   };
   try {
     execFile(command, args, { windowsHide: true }, (error) => {
-      if (error) reportFailure(error.message);
+      if (error) reportFailure(errorMessage(error));
     });
   } catch (error) {
-    reportFailure(error instanceof Error ? error.message : String(error));
+    reportFailure(errorMessage(error));
   }
 }

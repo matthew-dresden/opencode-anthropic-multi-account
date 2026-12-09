@@ -1,5 +1,5 @@
 import type { AccountExecutionTraceEvent, AccountRecord, AccountStore } from "@kyoli-gam/core";
-import { StickyAccountPool, stripProviderPrefix } from "@kyoli-gam/core";
+import { errorMessage, scrub, StickyAccountPool, stripProviderPrefix } from "@kyoli-gam/core";
 import { createGateway, serveGateway } from "@kyoli-gam/gateway";
 import { createCodexChatGPTProvider } from "@kyoli-gam/provider-codex-chatgpt";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -876,7 +876,7 @@ async function runOpenCodeE2E(input: {
     const output = readExecErrorOutput(error);
     return {
       ok: false,
-      detail: output ? excerpt(output) : error instanceof Error ? error.message : String(error),
+      detail: output ? excerpt(output) : errorMessage(error),
     };
   } finally {
     if (!input.keepTemp) {
@@ -958,7 +958,7 @@ async function runCodexCliE2E(input: {
     const output = readExecErrorOutput(error);
     return {
       ok: false,
-      detail: output ? excerpt(output) : error instanceof Error ? error.message : String(error),
+      detail: output ? excerpt(output) : errorMessage(error),
     };
   } finally {
     if (!input.keepTemp) {
@@ -1006,7 +1006,7 @@ async function runCodexCliToolE2E(input: {
     const output = readExecErrorOutput(error);
     return {
       ok: false,
-      detail: output ? excerpt(output) : error instanceof Error ? error.message : String(error),
+      detail: output ? excerpt(output) : errorMessage(error),
     };
   } finally {
     if (!input.keepTemp) {
@@ -1195,8 +1195,8 @@ function extractUnknownText(value: unknown): string {
 function readWebSocketErrorDetail(event: unknown): string {
   const record = readRecord(event);
   const error = record?.error;
-  if (error instanceof Error) return error.message;
-  return error === undefined ? "WebSocket error" : String(error);
+  if (error instanceof Error) return errorMessage(error);
+  return error === undefined ? "WebSocket error" : errorMessage(error);
 }
 
 function extractCodexCliAgentText(output: string): string {
@@ -1416,7 +1416,7 @@ function report(name: string, checks: CodexSmokeReport["checks"]): CodexSmokeRep
 }
 
 function excerpt(value: string): string {
-  const compact = value.replace(/\s+/g, " ").trim();
+  const compact = scrub(value).replace(/\s+/g, " ").trim();
   return compact.length > 500 ? `${compact.slice(0, 500)}...` : compact;
 }
 

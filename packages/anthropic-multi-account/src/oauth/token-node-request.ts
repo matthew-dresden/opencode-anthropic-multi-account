@@ -1,4 +1,5 @@
 import * as childProcess from "node:child_process";
+import { errorMessage } from "opencode-multi-account-core";
 
 export interface NodeTokenRequestOptions {
   body: string;
@@ -93,7 +94,7 @@ async function defaultRunNodeTokenRequest(options: NodeTokenRequestOptions): Pro
         const trimmedStdout = stdout.trim();
 
         if (error) {
-          reject(new Error(stderr.trim() || error.message));
+          reject(new Error(stderr.trim() || errorMessage(error)));
           return;
         }
 

@@ -8,6 +8,7 @@ import type {
   ProviderId,
   ProviderUsageRefreshResult,
 } from "./index";
+import { errorMessage, scrub } from "opencode-multi-account-core";
 
 export interface UsageRefreshServiceOptions {
   accounts: AccountStore;
@@ -40,7 +41,7 @@ const DEFAULT_AUTH_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 // cause anywhere in the logs.
 function defaultOnUsageRefreshError(event: UsageRefreshErrorEvent): void {
   console.error(
-    `[kyoli-gam/core] usage refresh failed account=${event.accountId} provider=${event.provider}${event.status !== undefined ? ` status=${event.status}` : ""}: ${event.message}`,
+    `[kyoli-gam/core] usage refresh failed account=${event.accountId} provider=${event.provider}${event.status !== undefined ? ` status=${event.status}` : ""}: ${scrub(event.message)}`,
   );
 }
 
@@ -142,7 +143,7 @@ export class UsageRefreshService {
       // Fail loud (B-W7-33): a crashing cycle means usage data silently
       // ages toward staleness with no visible cause - never a silent death.
       console.error(
-        `[kyoli-gam/core] scheduled usage refresh crashed: ${error instanceof Error ? error.message : String(error)}`,
+        `[kyoli-gam/core] scheduled usage refresh crashed: ${errorMessage(error)}`,
       );
     } finally {
       this.scheduleNext();
@@ -203,7 +204,7 @@ export class UsageRefreshService {
       this.cooldownUntilByAccount.delete(account.id);
       return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       this.onError({ accountId: account.id, provider: account.provider, message });
       return false;
     }

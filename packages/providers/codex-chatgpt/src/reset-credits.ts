@@ -1,3 +1,4 @@
+import { bearerAuthorization, scrub, scrubIfString } from "@kyoli-gam/core";
 const CODEX_BACKEND_API_BASE = "https://chatgpt.com/backend-api";
 const CODEX_USER_AGENT = "codex_cli_rs/0.0.0";
 
@@ -96,7 +97,7 @@ export async function consumeCodexRateLimitResetCredit(input: {
 function buildCodexResetHeaders(accessToken: string, chatgptAccountId: string): Record<string, string> {
   return {
     accept: "application/json",
-    authorization: `Bearer ${accessToken}`,
+    authorization: bearerAuthorization(accessToken, "codex reset credits"),
     "ChatGPT-Account-Id": chatgptAccountId,
     "user-agent": CODEX_USER_AGENT,
   };
@@ -150,10 +151,12 @@ function mapCredit(value: unknown): CodexRateLimitResetCredit | undefined {
 }
 
 function readBackendErrorMessage(payload: unknown): string | undefined {
-  if (typeof payload === "string") return summarizeText(payload);
+  // The upstream body is surfaced in an error: scrubbed of known credentials BEFORE
+  // it is truncated, so a credential straddling the cut is not left as a fragment.
+  if (typeof payload === "string") return summarizeText(scrub(payload));
   const record = readRecord(payload);
   const error = readRecord(record?.error);
-  return readString(error?.message) ?? readString(record?.message);
+  return scrubIfString(readString(error?.message) ?? readString(record?.message));
 }
 
 function summarizeText(value: string, limit = 240): string {

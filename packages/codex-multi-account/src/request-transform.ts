@@ -1,4 +1,5 @@
 import { CODEX_API_ENDPOINT, OPENAI_CLI_USER_AGENT } from "./constants";
+import { bearerAuthorization } from "opencode-multi-account-core";
 
 function mergeHeaders(base: Headers, incoming?: HeadersInit): void {
   if (!incoming) return;
@@ -36,7 +37,7 @@ export function buildRequestHeaders(
 
   headers.delete("authorization");
   headers.delete("Authorization");
-  headers.set("authorization", `Bearer ${accessToken}`);
+  headers.set("authorization", bearerAuthorization(accessToken, "codex request"));
   headers.set("originator", "opencode");
   headers.set("User-Agent", OPENAI_CLI_USER_AGENT);
 

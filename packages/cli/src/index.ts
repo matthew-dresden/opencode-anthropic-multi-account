@@ -2,7 +2,9 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import {
+  errorMessage,
   MemoryAccountStore,
+  scrub,
   SQLiteRequestLogStore,
   SQLiteAccountStore,
   SQLiteStickySessionStore,
@@ -991,7 +993,7 @@ function printCodexResetCredit(credit: CodexRateLimitResetCredit, prefix = ""): 
 
 function printCodexUsageSummary(usage: Awaited<ReturnType<typeof refreshCodexUsageForStatus>>): void {
   if (!usage.ok) {
-    console.log(`  unavailable: ${usage.message}`);
+    console.log(`  unavailable: ${scrub(usage.message)}`);
     return;
   }
 
@@ -2298,7 +2300,7 @@ async function runClaudeSmokeDoctor(
   const payload = await response.clone().json().catch(async () => ({ text: await response.text().catch(() => "") }));
   const selected = trace.filter((event) => event.type === "selected");
   const responseEvents = trace.filter((event) => event.type === "response");
-  const statusDetail = `status=${response.status} ${truncate(JSON.stringify(payload), 240)}`;
+  const statusDetail = `status=${response.status} ${truncate(scrub(JSON.stringify(payload)), 240)}`;
 
   const checks: DoctorCheck[] = [
     check("account inventory", accounts.length > 0, `${accounts.length} claude-code account(s) found`),
@@ -2357,7 +2359,7 @@ function binaryContains(path: string, marker: string): boolean {
     // probe against an unreadable binary silently degraded the doctor
     // verdict. Warn typed with the path and the cause, then keep the
     // boolean contract.
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = errorMessage(error);
     console.warn(`Binary probe failed for ${path}: ${reason}; treating the marker as absent`);
     return false;
   }
@@ -2403,7 +2405,7 @@ function summarizeChecks(checks: DoctorCheck[]): DoctorReport["summary"] {
 function printDoctorReport(report: DoctorReport): void {
   console.log(`${report.name}: ${report.summary.pass} pass, ${report.summary.warn} warn, ${report.summary.fail} fail`);
   for (const check of report.checks) {
-    console.log(`${check.status.toUpperCase().padEnd(4)}  ${check.name} - ${check.detail}`);
+    console.log(`${check.status.toUpperCase().padEnd(4)}  ${check.name} - ${scrub(check.detail)}`);
   }
 }
 
