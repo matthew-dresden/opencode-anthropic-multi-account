@@ -172,8 +172,9 @@ export async function handleCodexClaudeBridgeWebSocket(input: {
       // Fail typed (B-W7-19): a transport error surfaces to the client as a
       // typed failure frame with the cause, then the socket closes - never
       // repackaged as a clean close.
-      await sendWebSocketError(input.context, "upstream_error", message.message);
-      await input.context.websocket.close(1011, message.message);
+      const failureMessage = scrub(message.message);
+      await sendWebSocketError(input.context, "upstream_error", failureMessage);
+      await input.context.websocket.close(1011, failureMessage);
       return;
     }
     if (message.type === "close") {

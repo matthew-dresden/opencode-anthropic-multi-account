@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { bearerAuthorization, errorMessage } from "opencode-multi-account-core";
+import { bearerAuthorization, errorMessage, scrub } from "opencode-multi-account-core";
 import { CLAUDE_CODE_CACHED_USAGE_FORMAT } from "@kyoli-gam/core";
 import { getJsonErrorPosition } from "./json-parse-error";
 import { detectClaudeCodeOAuthConfig } from "./oauth-config";
@@ -291,7 +291,7 @@ export class ClaudeCodeTokenEndpointError extends Error {
 }
 
 function bodyExcerpt(bodyText: string): string {
-  return bodyText.trim().replace(/\s+/g, " ").slice(0, 200);
+  return scrub(bodyText).trim().replace(/\s+/g, " ").slice(0, 200);
 }
 
 async function postTokenEndpoint(

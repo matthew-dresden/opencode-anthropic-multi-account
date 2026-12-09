@@ -796,7 +796,7 @@ async function findLatestBackupPath(configPath: string): Promise<string | undefi
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw new Error(
-      `The backup directory ${dir} is unreadable (${(error as Error).message}); the restore refuses to report "no backup found" over an unreadable directory`,
+      `The backup directory ${dir} is unreadable (${errorMessage(error)}); the restore refuses to report "no backup found" over an unreadable directory`,
     );
   }
   const prefix = `${base}.bak-`;

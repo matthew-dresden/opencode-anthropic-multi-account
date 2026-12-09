@@ -307,7 +307,7 @@ without calling ChatGPT/OpenAI or Anthropic.
 
 | Area | Kyoli behavior |
 |---|---|
-| Credentials | Stored locally. Tokens are scrubbed from every error and log field, and a malformed token is refused at load (see [Key material](./packages/multi-account-core/README.md#key-material)). |
+| Credentials | Stored locally. Registered live credentials (those the stores loaded or wrote and the `Authorization` values the code built), `Bearer` values, `sk-ant-` tokens and JWTs are scrubbed from error text, log entries, request-log rows and relayed error responses; a value shorter than 8 characters is not registered, and a secret in none of those forms is not recognised. A malformed token (control character, whitespace, non-ASCII, over 16384 characters) is refused at load and at write. If the scrubber's registry is ever full, logging redacts every field outside a short allowlist instead of failing the request (see [Key material](./packages/multi-account-core/README.md#key-material)). |
 | Network scope | Server binds to `127.0.0.1` by default. |
 | Auth model | OAuth-only. No API-key pooling. |
 | Server Mode storage | SQLite under kyoli config/data paths. |

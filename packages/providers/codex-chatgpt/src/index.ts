@@ -25,6 +25,8 @@ import {
   isCodexStartupOutputEvent,
   jsonResponse,
   parseCodexRetryAfterSeconds,
+  redactValue,
+  scrub,
   scrubIfString,
   stripProviderPrefix,
   superviseCodexResponseStartup,
@@ -448,14 +450,15 @@ async function filterCodexControlResponse(response: Response): Promise<Response>
     const upstreamError = readRecord(payload?.error);
     const fallbackMessage = bodyText.trim() ||
       `Upstream error: HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
-    const message = readString(upstreamError?.message) ??
+    // The upstream body is relayed to the client: scrubbed of known credentials like every other error text.
+    const message = scrub(readString(upstreamError?.message) ??
       readString(payload?.message) ??
       readString(payload?.detail) ??
       readString(payload?.error) ??
-      fallbackMessage;
-    const error = upstreamError && readString(upstreamError.message)
+      fallbackMessage);
+    const error = redactValue(upstreamError && readString(upstreamError.message)
       ? upstreamError
-      : { message, type: "server_error", code: "upstream_error" };
+      : { message, type: "server_error", code: "upstream_error" });
     headers.delete("etag");
     headers.delete("last-modified");
     headers.set("content-type", "application/json; charset=utf-8");
@@ -581,7 +584,7 @@ async function openInitialResponsesWebSocket(
     await sendWebSocketError(
       state.context,
       "upstream_unavailable",
-      upstreamResult.error?.message ?? "Codex WebSocket upstream connection failed.",
+      scrubIfString(upstreamResult.error?.message) ?? "Codex WebSocket upstream connection failed.",
     );
     await safeCloseDownstreamWebSocket(state.context, 1011, "Upstream unavailable");
     return { status: "closed" };
@@ -1068,7 +1071,7 @@ async function normalizeCompactUpstreamResponse(
     ));
   }
 
-  return new Response(bodyText, {
+  return new Response(response.status >= 400 ? scrub(bodyText) : bodyText, {
     status: response.status,
     statusText: response.statusText,
     headers: filterCompactResponseHeaders(response.headers),
@@ -1126,7 +1129,7 @@ async function isCompactBudgetExhaustedResponse(response: Response): Promise<boo
   const payload = await readJsonRecord(response.clone());
   const error = readRecord(payload?.error);
   const code = readString(error?.code) ?? readString(error?.type) ?? readString(payload?.code);
-  const message = readString(scrubIfString(error?.message)) ?? readString(payload?.message);
+  const message = scrubIfString(readString(error?.message) ?? readString(payload?.message));
   return code === "compact_budget_exhausted" ||
     (code === "upstream_unavailable" && message === "Proxy request budget exhausted");
 }
@@ -1170,7 +1173,7 @@ function isCompactPreviousResponseNotFound(payload: Record<string, unknown> | un
   const error = readRecord(payload?.error);
   const code = readString(error?.code) ?? readString(error?.type) ?? readString(payload?.code);
   const param = readString(error?.param) ?? readString(payload?.param);
-  const message = readString(scrubIfString(error?.message)) ?? readString(payload?.message) ?? "";
+  const message = scrubIfString(readString(error?.message) ?? readString(payload?.message)) ?? "";
   const normalized = `${code ?? ""} ${param ?? ""} ${message}`.toLowerCase();
   return normalized.includes("previous_response_not_found") ||
     (normalized.includes("previous_response") && normalized.includes("not found"));
@@ -1514,8 +1517,7 @@ async function compactRetryExhaustedFailure(response: Response): Promise<Account
     readString(error?.type) ??
     readString(payload?.code) ??
     (response.status >= 500 ? "server_error" : `http_${response.status}`);
-  const message = readString(scrubIfString(error?.message)) ??
-    readString(payload?.message) ??
+  const message = scrubIfString(readString(error?.message) ?? readString(payload?.message)) ??
     `Codex compact upstream returned ${response.status}`;
   const failureClass = classifyCodexFailure(code, message);
   const retryAfterSeconds = readHeaderRetryAfterSeconds(response.headers) ?? parseCodexRetryAfterSeconds(message);
@@ -2143,7 +2145,7 @@ function readUsageResetAt(window: Record<string, unknown>): string | null {
 function readCodexUsageError(payload: unknown): string | undefined {
   const record = readRecord(payload);
   const error = readRecord(record?.error);
-  return readString(scrubIfString(error?.message)) ?? readString(record?.message);
+  return scrubIfString(readString(error?.message) ?? readString(record?.message));
 }
 
 function isPermanentCodexUsageAuthFailure(error: CodexUsageFetchError): boolean {
@@ -3873,7 +3875,7 @@ function relayUpstreamMessages(
     guardRelayHandler(
       state,
       "upstream-error",
-      sendWebSocketError(state.context, "upstream_error", readWebSocketError(event).message)
+      sendWebSocketError(state.context, "upstream_error", scrub(readWebSocketError(event).message))
         .finally(() => safeCloseDownstreamWebSocket(state.context, 1011, "Upstream error")),
     );
   });
@@ -3959,7 +3961,7 @@ async function tryReplayWebSocketFailure(
     await sendWebSocketError(
       state.context,
       "upstream_unavailable",
-      next.error?.message ?? "All Codex accounts are exhausted; the relay cannot continue.",
+      scrubIfString(next.error?.message) ?? "All Codex accounts are exhausted; the relay cannot continue.",
     );
     await safeCloseDownstreamWebSocket(state.context, 1011, "All Codex accounts exhausted");
     return true;

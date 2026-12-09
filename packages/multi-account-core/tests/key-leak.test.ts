@@ -121,6 +121,12 @@ describe("a malformed stored key is refused at load as a whole pool (multi-accou
     }
   });
 
+  test("isCorruptStorageError recognises a key-material error built by another copy of the module", () => {
+    const foreign = Object.assign(new Error("refused"), { name: "CorruptStorageError", path: "/accounts.json", reason: "key-material" });
+    expect(isCorruptStorageError(foreign)).toBe(true);
+    expect(isCorruptStorageError(Object.assign(new Error("x"), { name: "CorruptStorageError", path: "/p", reason: "other" }))).toBe(false);
+  });
+
   test("well-formed keys still load", async () => {
     await fs.writeFile(path, JSON.stringify({ version: 1, accounts: [account(0), account(1)] }), "utf-8");
     const storage = await loadAccounts(path);

@@ -1,6 +1,7 @@
 import type { PluginClient } from "../shared/types";
 import { HostContractError } from "./errors";
 import type { PluginContext } from "./types";
+import { scrub } from "opencode-multi-account-core";
 
 const STDERR_PREFIX = "[anthropic-multi-account]";
 
@@ -22,12 +23,12 @@ export function createStderrClient(): PluginClient {
     },
     tui: {
       showToast: async (params) => {
-        process.stderr.write(`${STDERR_PREFIX} ${params.body.variant}: ${params.body.message}\n`);
+        process.stderr.write(`${STDERR_PREFIX} ${params.body.variant}: ${scrub(params.body.message)}\n`);
       },
     },
     app: {
       log: async (params) => {
-        process.stderr.write(`${STDERR_PREFIX} ${params.body.level}: ${params.body.message}\n`);
+        process.stderr.write(`${STDERR_PREFIX} ${params.body.level}: ${scrub(params.body.message)}\n`);
       },
     },
   };

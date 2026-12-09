@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import * as v from "valibot";
 import { accountKeyEntries, loadAccounts, readStorageFromDisk } from "./storage";
-import { assertPoolKeyMaterial } from "./redact";
+import { assertWritableKeyShapes, reconcileSecrets } from "./redact";
 import { ACCOUNTS_FILENAME } from "./constants";
 import { withDirectoryLock } from "./file-lock";
 import { AccountStorageSchema } from "./types";
@@ -52,12 +52,16 @@ async function writeAtomicText(targetPath: string, content: string): Promise<voi
 async function writeStorageAtomic(targetPath: string, storage: AccountStorage): Promise<void> {
   // A malformed token is refused when written too, so the store can never be
   // put into a state its own load-time whole-store refusal would then lock.
-  assertPoolKeyMaterial(targetPath, accountKeyEntries(storage));
+  const entries = [...accountKeyEntries(storage)];
+  assertWritableKeyShapes(targetPath, entries);
   const validation = v.safeParse(AccountStorageSchema, storage);
   if (!validation.success) {
     throw new Error("Invalid account storage payload");
   }
   await writeAtomicText(targetPath, `${JSON.stringify(validation.output, null, 2)}\n`);
+  // After the write: the file now holds exactly these credentials (a rotated-out
+  // or removed one is released, a failed write releases nothing).
+  reconcileSecrets(targetPath, entries.map((entry) => entry.value));
 }
 
 async function ensureStorageFileExists(targetPath: string): Promise<void> {

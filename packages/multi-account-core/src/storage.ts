@@ -81,7 +81,8 @@ export function isCorruptStorageError(error: unknown): error is CorruptStorageEr
     && typeof candidate.path === "string"
     && (candidate.reason === "parse"
       || candidate.reason === "schema"
-      || candidate.reason === "unreadable");
+      || candidate.reason === "unreadable"
+      || candidate.reason === "key-material");
 }
 
 async function backupCorruptFile(targetPath: string, content: string): Promise<void> {

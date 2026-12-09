@@ -81,11 +81,103 @@ describe("the discovery can fail: it reports a planted unrouted site of every ki
     );
     const result = scanSources({ root: planted, dirs: discoverSourceDirs(planted), chokeNames: CHOKE_NAMES });
     const unrouted = (kind: string) => result.sites.filter((s) => s.kind === kind && !s.routed);
-    expect(unrouted("authorization-header")).toHaveLength(1);
+    expect(unrouted("authorization-header").length).toBeGreaterThanOrEqual(1);
     expect(unrouted("error-format").length).toBeGreaterThanOrEqual(2);
-    expect(unrouted("sink-argument")).toHaveLength(1);
+    // the `.message` of the caught value inside console.error, and the token inside the Error message
+    expect(unrouted("sink-argument").map((site) => site.text).sort()).toEqual(["accessToken", "error.message"]);
     expect(unrouted("log-sink")).toHaveLength(2);
     expect(result.sinkWrappers.filter((w) => !w.routed)).toHaveLength(1);
     expect(result.sites.filter((s) => s.routed).length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The detection is structural, not name-based: each shape below was proven to
+// evade a name-based scan, and each must be reported when unrouted.
+// ---------------------------------------------------------------------------
+const PRELUDE = [
+  "declare const client: { app: { log(entry: unknown): Promise<void> } };",
+  "declare const logger: { warn(...args: unknown[]): void; info(...args: unknown[]): void };",
+  "declare const log: { error(...args: unknown[]): void };",
+  "declare function emit(...args: unknown[]): void;",
+  "declare function scrub(text: unknown): string;",
+  "declare function errorMessage(error: unknown): string;",
+  "declare function redactValue<T>(value: T): T;",
+  "declare function bearerAuthorization(token: string, source: string): string;",
+  "declare function work(): Promise<void>;",
+  "declare const token: string;",
+  "declare const headers: { set(name: string, value: string): void; [name: string]: unknown };",
+].join("\n");
+
+function scanSnippet(body: string) {
+  const root = mkdtempSync(join(tmpdir(), "callsite-seed-"));
+  try {
+    mkdirSync(join(root, "packages", "x", "src"), { recursive: true });
+    writeFileSync(join(root, "packages", "x", "src", "seed.ts"), `${PRELUDE}\n${body}\n`);
+    return scanSources({ root, dirs: discoverSourceDirs(root), chokeNames: CHOKE_NAMES });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const unroutedOf = (result: ReturnType<typeof scanSnippet>): Site[] => [
+  ...result.sites.filter((s) => !s.routed),
+  ...result.sinkWrappers.filter((w) => !w.routed).map((w) => ({ kind: "log-sink" as const, file: w.file, line: w.line, text: w.name, routed: false })),
+];
+
+const EVASIONS: Array<[string, string]> = [
+  ["(error as Error).message", "export async function f() { try { await work(); } catch (error) { return (error as Error).message; } }"],
+  ["(error as Error).stack", "export async function f() { try { await work(); } catch (error) { return `${(error as Error).stack}`; } }"],
+  ["error!.message", "export async function f() { try { await work(); } catch (error) { return error!.message; } }"],
+  ["(error)?.message", "export async function f() { try { await work(); } catch (error) { return (error)?.message; } }"],
+  ["catch variable named ex", "export async function f() { try { await work(); } catch (ex) { return String(ex); } }"],
+  ["catch variable named failure", "export async function f() { try { await work(); } catch (failure) { return `bad: ${failure}`; } }"],
+  ["destructured catch binding", "export async function f() { try { await work(); } catch ({ message }) { return `bad: ${message}`; } }"],
+  ["string concatenation of a caught value", "export async function f() { try { await work(); } catch (boom) { return 'x' + boom; } }"],
+  ["array join of a caught value", "export async function f() { try { await work(); } catch (boom) { return ['x', boom].join(' '); } }"],
+  [".catch callback parameter", "export const f = work().catch((x) => console.error(x.message));"],
+  [".catch function expression parameter", "export const f = work().catch(function (oops) { return String(oops); });"],
+  ["raw error to logger.warn", "export async function f() { try { await work(); } catch (error) { logger.warn('x', error); } }"],
+  ["raw error to console.error under another name", "export async function f() { try { await work(); } catch (failure) { console.error('x', failure); } }"],
+  ["raw error to log.error", "export async function f() { try { await work(); } catch (ex) { log.error(ex); } }"],
+  ["raw error to emit", "export async function f() { try { await work(); } catch (err) { emit(err); } }"],
+  ["raw error to a log-named function", "declare function auditLogEntry(e: unknown): void;\nexport async function f() { try { await work(); } catch (ex) { auditLogEntry(ex); } }"],
+  ['"Bearer " + token', "export const header = 'Bearer ' + token;"],
+  ['["Bearer", t].join(" ")', "export const header = ['Bearer', token].join(' ');"],
+  ['"Bearer ".concat(t)', "export const header = 'Bearer '.concat(token);"],
+  ["authorization header set from a raw value", "export function f() { headers.set('authorization', token); }"],
+  ["x-api-key header set from a raw value", "export function f() { headers['x-api-key'] = token; }"],
+  ["authorization property from a raw value", "export const h = { authorization: token };"],
+  ["new Response body with a caught value", "export async function f() { try { await work(); } catch (ex) { return new Response(`bad ${ex}`); } }"],
+  ["sendWebSocketError with an upstream .message", "declare function sendWebSocketError(ctx: unknown, code: string, message: string): Promise<void>;\nexport async function f(r: { error?: { message?: string } }) { await sendWebSocketError({}, 'x', r.error?.message ?? 'd'); }"],
+  ["new Response body with a payload .message", "export function f(r: { message: string }) { return new Response(JSON.stringify({ error: { message: r.message } })); }"],
+  ["log sink with one scrubbed argument and one raw", "export function f(a: unknown, b: unknown) { return client.app.log(redactValue(a), b); }"],
+  ["log sink with a choke call only inside a field", "export function f(e: unknown) { return client.app.log({ body: { error: errorMessage(e), raw: String(e) } }); }"],
+  ["wrapper that scrubs one field but writes another", "export function debugLog(c: typeof client, message: string, extra?: unknown) { c.app.log(redactValue({ body: { message } })); c.app.log({ body: { extra } }); }"],
+  ["wrapper with a scrubbed path and a raw return", "export function createRequestLog(input: { message: string }, store: { insert(v: unknown): number }) { if (input.message.length > 3) return store.insert(input); const safe = redactValue(input); return store.insert(safe); }"],
+];
+
+const ROUTED: Array<[string, string]> = [
+  ["errorMessage on a cast catch variable", "export async function f() { try { await work(); } catch (error) { return errorMessage(error as Error); } }"],
+  ["scrubbed string of a catch variable named ex", "export async function f() { try { await work(); } catch (ex) { return scrub(String(ex)); } }"],
+  ["a .catch callback routed through the choke point", "export const f = work().catch((x) => console.error(errorMessage(x)));"],
+  ["rethrow and cause use only", "export async function f() { try { await work(); } catch (ex) { throw new Error('wrapped', { cause: ex }); } }"],
+  ["a logger call with a scrubbed error", "export async function f() { try { await work(); } catch (error) { logger.warn('x', errorMessage(error)); } }"],
+  ["sendWebSocketError with a scrubbed upstream message", "declare function sendWebSocketError(ctx: unknown, code: string, message: string): Promise<void>;\ndeclare function scrubIfString<T>(v: T): T;\nexport async function f(r: { error?: { message?: string } }) { await sendWebSocketError({}, 'x', scrubIfString(r.error?.message) ?? 'd'); }"],
+  ["bearerAuthorization", "export const h = { authorization: bearerAuthorization(token, 'seed') };"],
+  ["a literal header value", "export function f() { headers.set('authorization', 'Bearer'); }"],
+  ["deleting the header", "export function f() { delete headers['x-api-key']; }"],
+  ["a fully scrubbed wrapper", "export function debugLog(c: typeof client, message: string, extra?: unknown) { c.app.log(redactValue({ body: { message, extra } })); }"],
+  ["a wrapper that routes every use of its input", "export function createRequestLog(input: { message: string }, store: { insert(v: unknown): number }) { const safe = redactValue(input); if (safe.message.length > 3) return store.insert(safe); return store.insert(safe); }"],
+];
+
+describe("the discovery is structural: every evasion shape is reported, every routed shape is accepted", () => {
+  test.each(EVASIONS)("reports: %s", (_label, source) => {
+    expect(unroutedOf(scanSnippet(source)).length, `${_label} must be reported as unrouted`).toBeGreaterThan(0);
+  });
+
+  test.each(ROUTED)("accepts: %s", (_label, source) => {
+    const unrouted = unroutedOf(scanSnippet(source));
+    expect(unrouted, describeSites(unrouted)).toEqual([]);
   });
 });

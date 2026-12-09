@@ -8,7 +8,7 @@ import type {
   ProviderId,
   ProviderUsageRefreshResult,
 } from "./index";
-import { errorMessage } from "opencode-multi-account-core";
+import { errorMessage, scrub } from "opencode-multi-account-core";
 
 export interface UsageRefreshServiceOptions {
   accounts: AccountStore;
@@ -41,7 +41,7 @@ const DEFAULT_AUTH_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 // cause anywhere in the logs.
 function defaultOnUsageRefreshError(event: UsageRefreshErrorEvent): void {
   console.error(
-    `[kyoli-gam/core] usage refresh failed account=${event.accountId} provider=${event.provider}${event.status !== undefined ? ` status=${event.status}` : ""}: ${event.message}`,
+    `[kyoli-gam/core] usage refresh failed account=${event.accountId} provider=${event.provider}${event.status !== undefined ? ` status=${event.status}` : ""}: ${scrub(event.message)}`,
   );
 }
 

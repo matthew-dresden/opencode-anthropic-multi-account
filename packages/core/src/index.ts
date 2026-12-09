@@ -186,13 +186,11 @@ export * from "./model-catalog";
 // re-exported so the gateway, the CLI and the providers - which depend on this
 // package, not on the shared plugin core - use the one implementation.
 export {
-  assertPoolKeyMaterial,
   bearerAuthorization,
   errorMessage,
   KeyMaterialError,
   maskKey,
   redactValue,
-  registerSecret,
   scrub,
   scrubIfString,
 } from "opencode-multi-account-core";

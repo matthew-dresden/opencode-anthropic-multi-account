@@ -3,13 +3,21 @@
  *
  * Every credential the plugins and the gateway handle (OAuth access and
  * refresh tokens, the Authorization header value built from them) is made
- * known to this module when it enters the process (storage load, account
- * table load, or the moment an Authorization header is built). Every error
- * message and every log, audit or output field is then routed through
- * scrub() / redactValue() / errorMessage(), so a known credential does not
- * reach a thrown message, a stack, a cause chain, a JSON-serialized error,
- * the host log channel, the request audit log or a client response, whatever
- * code path produced the text.
+ * known to this module while it is live: at storage load and write, at
+ * account-table load and write, and when an Authorization header is built.
+ * Error text built with errorMessage(), every client.app.log entry (through
+ * redactValue()), every request audit-log row, and the error text the
+ * providers and the gateway put into a client response (a rebuilt upstream
+ * error body, an error frame, a status message) are then scrubbed of the known
+ * credentials, so a known credential does not reach a thrown message, a stack,
+ * a cause chain, a JSON-serialized error, the host log channel, the request
+ * audit log or those error responses. NOT covered: an upstream response body
+ * that is streamed through to the client unread (a success body, or an error
+ * body of a route that is not rebuilt), and a secret that is neither
+ * registered nor in the Bearer / sk-ant / JWT shapes below. The call-site
+ * routing test (tests/callsite-routing.test.ts) enforces the routing for the
+ * shapes its scanner discovers (see the README); this header does not claim
+ * more than that.
  *
  * Why: on Node 22 the host's own Headers.set / fetch error embeds the whole
  * offending header VALUE (the credential) in its message when the value
@@ -22,47 +30,78 @@
  * ---------------------------------------------------------------------------
  * Constants (documented here, nowhere else):
  *
- *   MIN_SECRET_CHARS       8      shortest value or segment the registry will
- *                                 hold. A shorter string is NOT registered:
- *                                 replacing a handful of characters everywhere
- *                                 would garble ordinary text. Real credentials
- *                                 are never that short; values shorter than
- *                                 this are not scrubbed.
- *   MAX_KEY_CHARS          16384  longest credential the load check accepts;
- *                                 a longer one is refused as `too-long` (it is
- *                                 still registered, with its segments, before
- *                                 the refusal, so the refusal cannot leak it;
- *                                 a value too large for the registry budget
- *                                 below is refused as `registry-full`).
- *   MAX_SEGMENTS_PER_SECRET 16    separator-delimited segments registered per
- *                                 credential (a malformed credential echoed by
- *                                 a runtime may be split at any character
- *                                 outside visible ASCII (whitespace, control
- *                                 or non-ASCII); each long piece is still
- *                                 recognisable).
- *   MAX_REGISTRY_ENTRIES   4096   strings the registry holds in total.
- *   MAX_REGISTRY_CHARS     1 MiB  characters the registry holds in total.
- *   MAX_LISTED_FAILURES    10     entries a refusal message lists before it
- *                                 counts the rest ("and N more").
- *   MASK_MIN_LENGTH        16     a credential shorter than this is masked
- *                                 entirely (nothing of it is shown).
- *   MASK_VISIBLE_CHARS     4      the most a mask ever shows: the LAST four
- *                                 characters, never any leading character.
+ *   MIN_SECRET_CHARS        8      shortest value or segment the registry will
+ *                                  hold. A shorter string is NOT registered:
+ *                                  replacing a handful of characters everywhere
+ *                                  would garble ordinary text. Real credentials
+ *                                  are never that short; values shorter than
+ *                                  this are not scrubbed.
+ *   MAX_KEY_CHARS           16384  longest credential the shape check accepts;
+ *                                  a longer one is refused as `too-long` (it is
+ *                                  still registered, with its segments, before
+ *                                  the refusal, so the refusal cannot leak it).
+ *   MAX_SEGMENTS_PER_SECRET 16     segments registered per credential (a
+ *                                  malformed credential echoed by a runtime may
+ *                                  be split at any character outside visible
+ *                                  ASCII: whitespace, control or non-ASCII; each
+ *                                  long piece is still recognisable).
+ *   MAX_REGISTRY_ENTRIES    4096   registered strings (credential forms), in
+ *                                  total.
+ *   MAX_REGISTRY_CHARS      1 MiB  characters of registered strings, in total
+ *                                  (1048576).
+ *   IN_FLIGHT_SECRETS_PER_SOURCE 8 credentials remembered per Authorization
+ *                                  call-site label (see "In-flight margin").
+ *   MAX_LISTED_FAILURES     10     entries a refusal message lists before it
+ *                                  counts the rest ("and N more").
+ *   MASK_MIN_LENGTH         16     a credential shorter than this is masked
+ *                                  entirely (nothing of it is shown).
+ *   MASK_VISIBLE_CHARS      4      the most a mask ever shows: the LAST four
+ *                                  characters, never any leading character.
  *
- * Registry eviction policy: NONE, deliberately, and it fails closed. The
- * registry never evicts: evicting a credential that is still live would let it
- * leak. When registering a credential would exceed MAX_REGISTRY_ENTRIES or
- * MAX_REGISTRY_CHARS, registerSecret() registers NOTHING for it and returns
- * false, and the loader refuses the whole pool with a typed KeyMaterialError
- * naming the bound and the index (never the credential). The registry is
- * process-global; a restart clears it.
+ * Registry lifecycle (redaction must never break or block the credential path):
+ *
+ *   - The registry is not a growing set. Each holder (an "owner": an accounts
+ *     file path, an account-table row, a store) declares the credentials it
+ *     currently holds with reconcileSecrets(owner, values); a value it held
+ *     before and no longer lists (rotated out, account removed) is released,
+ *     and releaseSecrets(owner) releases everything an owner held. A derived
+ *     string is reference counted across owners, so two holders of one value
+ *     never unregister each other's secret. The size is therefore bounded by
+ *     the live credentials (accounts x fields, times the few derived forms of
+ *     each) plus the in-flight margin below, not by how many rotations ran.
+ *   - Registering NEVER throws and never refuses the surrounding operation:
+ *     a load, a write and bearerAuthorization() all keep working. Only the
+ *     SHAPE refusal of a malformed credential (control character, whitespace,
+ *     non-ASCII, too long) remains.
+ *   - A live secret is NEVER evicted. Only credentials a holder released
+ *     (rotated out or removed) leave the registry.
+ *   - In-flight margin: bearerAuthorization() remembers the last
+ *     IN_FLIGHT_SECRETS_PER_SOURCE distinct credentials per call-site label
+ *     (a few dozen static labels), so a token that was just refreshed and is
+ *     not yet persisted is scrubbed. Older in-flight entries are dropped; a
+ *     credential that a pool owner also holds stays registered.
+ *   - Saturation: if registering a credential would exceed MAX_REGISTRY_ENTRIES
+ *     or MAX_REGISTRY_CHARS (a bug or hostile input), that credential is kept
+ *     PENDING (still held by its owner, not yet matchable) and the registry
+ *     degrades to the safe side for LOGGING ONLY: conservative mode. In
+ *     conservative mode redactValue() replaces the whole value of every field
+ *     whose name is not in conservativeLoggingSafeFields (below, the one
+ *     allowlist) with [REDACTED]; numbers, booleans and null are kept. Error
+ *     text built by errorMessage() and scrub() keeps working from the
+ *     registered secrets, because control flow reads it. ONE typed, key-free
+ *     `registry-saturated` event is emitted per saturation episode (to the
+ *     listeners added with subscribeRegistryEvents, or to stderr when there is
+ *     none). When a release frees capacity the pending credentials are
+ *     registered and conservative mode ends; a later saturation is a new
+ *     episode and emits again.
+ *   The registry is process-global; a restart clears it.
  * ---------------------------------------------------------------------------
  *
  * Belt and braces for a credential that was never registered: any `Bearer
  * <token>`, `sk-ant-...` token and JWT is scrubbed regardless. A credential
  * that is neither registered nor in one of those shapes is NOT recognised:
- * the guarantee is "registered credentials, Bearer values, sk-ant tokens and
- * JWTs", not "any secret-looking text".
+ * the guarantee is "registered live credentials, Bearer values, sk-ant tokens
+ * and JWTs", not "any secret-looking text".
  */
 import { types } from "node:util";
 
@@ -80,6 +119,7 @@ export const MAX_KEY_CHARS = 16_384;
 export const MAX_SEGMENTS_PER_SECRET = 16;
 export const MAX_REGISTRY_ENTRIES = 4096;
 export const MAX_REGISTRY_CHARS = 1_048_576;
+export const IN_FLIGHT_SECRETS_PER_SOURCE = 8;
 export const MAX_LISTED_FAILURES = 10;
 export const MASK_MIN_LENGTH = 16;
 export const MASK_VISIBLE_CHARS = 4;
@@ -93,7 +133,10 @@ const MAX_DEPTH = 16;
 const SEGMENT_SEPARATOR = /[^\u0021-\u007e]+/;
 const BEARER = /Bearer\s+[^\s,;]+/gi;
 const SK_ANT = /sk-ant-[a-zA-Z0-9_-]+/g;
-const JWT = /eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+/g;
+// The left-boundary lookbehind keeps the match linear: without it every "eyJ"
+// inside a long run of the character class is a fresh start that rescans the
+// run (quadratic on "eyJ" repeated). A JWT starts where the class run starts.
+const JWT = /(?<![a-zA-Z0-9_-])eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+/g;
 
 /**
  * The functions that route text through the choke point. The call-site
@@ -109,28 +152,115 @@ export const CHOKE_POINT_EXPORTS: readonly string[] = [
   "bearerAuthorization",
 ];
 
-const secrets = new Set<string>();
-let registeredChars = 0;
-let ordered: string[] = []; // registered values, longest first; rebuilt lazily by scrub
-let orderDirty = false;
+/**
+ * The field names whose values conservative mode still shows (scrubbed as
+ * usual): structurally safe, never free text. The one allowlist.
+ */
+export const conservativeLoggingSafeFields: readonly string[] = [
+  "body",
+  "service",
+  "level",
+  "ts",
+  "timestamp",
+  "createdAt",
+  "name",
+  "code",
+  "status",
+  "statusCode",
+  "reason",
+  "label",
+  "index",
+  "accountIndex",
+  "attempt",
+  "retryable",
+  "eventType",
+  "phase",
+  "provider",
+  "route",
+  "requestId",
+  "consecutiveFailures",
+];
+const SAFE_FIELDS: ReadonlySet<string> = new Set(conservativeLoggingSafeFields);
 
-/** The number of registered strings (a test hook and an operability aid). */
-export function registeredSecretCount(): number {
-  return secrets.size;
+export interface RegistryStats {
+  /** Registered strings (derived forms of the held credentials). */
+  readonly entries: number;
+  /** Characters of the registered strings. */
+  readonly chars: number;
+  /** Owners that hold at least one credential. */
+  readonly owners: number;
+  /** Held credentials that did not fit and are not yet matchable. */
+  readonly pending: number;
+  /** True while any credential is pending (conservative logging mode). */
+  readonly saturated: boolean;
 }
 
-/**
- * Registers a secret (and its derived forms: the JSON-escaped form and the
- * separator-delimited segments), all or nothing. Non-strings and the empty
- * string are ignored (true). Returns false, registering nothing, when the
- * registry bound would be exceeded.
- */
-export function registerSecret(value: unknown): boolean {
-  if (typeof value !== "string" || value.length === 0) return true;
-  if (secrets.has(value)) return true;
-  const fresh = new Set<string>();
+/** The typed, key-free event of a saturation episode. */
+export interface RegistryEvent {
+  readonly type: "registry-saturated";
+  readonly entries: number;
+  readonly chars: number;
+  readonly maxEntries: number;
+  readonly maxChars: number;
+  readonly pending: number;
+}
+
+interface Holding {
+  readonly forms: readonly string[];
+  registered: boolean;
+}
+
+// derived string -> number of holdings that need it
+const refs = new Map<string, number>();
+let registeredChars = 0;
+// owner -> held value -> holding
+const owners = new Map<string, Map<string, Holding>>();
+// in-flight source label -> its remembered values, oldest first
+const inFlight = new Map<string, string[]>();
+let saturated = false;
+let ordered: string[] = []; // registered strings, longest first; rebuilt lazily by scrub
+let orderDirty = false;
+const listeners = new Set<(event: RegistryEvent) => void>();
+
+/** Counts of the registry, for tests and operability. */
+export function registryStats(): RegistryStats {
+  let pending = 0;
+  for (const held of owners.values()) for (const holding of held.values()) if (!holding.registered) pending += 1;
+  return { entries: refs.size, chars: registeredChars, owners: owners.size, pending, saturated };
+}
+
+/** Subscribes to registry events; returns the unsubscribe function. */
+export function subscribeRegistryEvents(listener: (event: RegistryEvent) => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function emitSaturated(): void {
+  const stats = registryStats();
+  const event: RegistryEvent = {
+    type: "registry-saturated",
+    entries: stats.entries,
+    chars: stats.chars,
+    maxEntries: MAX_REGISTRY_ENTRIES,
+    maxChars: MAX_REGISTRY_CHARS,
+    pending: stats.pending,
+  };
+  // Observability must not break the credential path: a throwing listener or a
+  // closed stderr never propagates out of a load, a write or a request.
+  try {
+    if (listeners.size === 0) process.stderr.write(`${JSON.stringify(event)}\n`);
+    else for (const listener of listeners) listener(event);
+  } catch {
+    // intentionally swallowed: see above
+  }
+}
+
+function formsOf(value: string): string[] {
+  const forms = new Set<string>();
   const want = (candidate: string): void => {
-    if (candidate.length >= MIN_SECRET_CHARS && !secrets.has(candidate)) fresh.add(candidate);
+    if (candidate.length >= MIN_SECRET_CHARS) forms.add(candidate);
   };
   want(value);
   want(JSON.stringify(value).slice(1, -1));
@@ -142,13 +272,125 @@ export function registerSecret(value: unknown): boolean {
     want(segment);
     want(JSON.stringify(segment).slice(1, -1));
   }
+  return [...forms];
+}
+
+// All-or-nothing: registers a holding's forms unless that would pass a bound.
+function tryRegister(holding: Holding): boolean {
+  let freshEntries = 0;
   let freshChars = 0;
-  for (const candidate of fresh) freshChars += candidate.length;
-  if (secrets.size + fresh.size > MAX_REGISTRY_ENTRIES || registeredChars + freshChars > MAX_REGISTRY_CHARS) return false;
-  for (const candidate of fresh) secrets.add(candidate);
+  for (const form of holding.forms) {
+    if (!refs.has(form)) {
+      freshEntries += 1;
+      freshChars += form.length;
+    }
+  }
+  if (refs.size + freshEntries > MAX_REGISTRY_ENTRIES || registeredChars + freshChars > MAX_REGISTRY_CHARS) return false;
+  for (const form of holding.forms) refs.set(form, (refs.get(form) ?? 0) + 1);
   registeredChars += freshChars;
-  if (fresh.size > 0) orderDirty = true;
+  if (freshEntries > 0) orderDirty = true;
+  holding.registered = true;
   return true;
+}
+
+function unregister(holding: Holding): void {
+  if (!holding.registered) return;
+  for (const form of holding.forms) {
+    const count = (refs.get(form) ?? 0) - 1;
+    if (count > 0) {
+      refs.set(form, count);
+    } else {
+      refs.delete(form);
+      registeredChars -= form.length;
+      orderDirty = true;
+    }
+  }
+  holding.registered = false;
+}
+
+function hold(owner: string, value: string): void {
+  let held = owners.get(owner);
+  if (held === undefined) {
+    held = new Map();
+    owners.set(owner, held);
+  }
+  if (held.has(value)) return;
+  const holding: Holding = { forms: formsOf(value), registered: false };
+  held.set(value, holding);
+  if (holding.forms.length === 0 || tryRegister(holding)) {
+    holding.registered = true;
+    return;
+  }
+  if (!saturated) {
+    saturated = true;
+    emitSaturated();
+  }
+}
+
+function retryPending(): void {
+  if (!saturated) return;
+  let stillPending = false;
+  for (const held of owners.values()) {
+    for (const holding of held.values()) {
+      if (!holding.registered && !tryRegister(holding)) stillPending = true;
+    }
+  }
+  saturated = stillPending;
+}
+
+function releaseValue(owner: string, value: string): void {
+  const held = owners.get(owner);
+  const holding = held?.get(value);
+  if (held === undefined || holding === undefined) return;
+  unregister(holding);
+  held.delete(value);
+  if (held.size === 0) owners.delete(owner);
+}
+
+/**
+ * Declares the credentials `owner` holds NOW: new values are registered, values
+ * the owner held before and no longer lists are released (rotated out or
+ * removed). Never throws. Non-strings and empty strings are ignored.
+ */
+export function reconcileSecrets(owner: string, values: Iterable<unknown>): void {
+  const next = new Set<string>();
+  for (const value of values) if (typeof value === "string" && value.length > 0) next.add(value);
+  const current = owners.get(owner);
+  if (current !== undefined) for (const value of [...current.keys()]) if (!next.has(value)) releaseValue(owner, value);
+  for (const value of next) hold(owner, value);
+  retryPending();
+}
+
+/** Releases everything `owner` held (an account removed, a store closed). */
+export function releaseSecrets(owner: string): void {
+  const held = owners.get(owner);
+  if (held === undefined) return;
+  for (const value of [...held.keys()]) releaseValue(owner, value);
+  retryPending();
+}
+
+/** Releases every owner whose name starts with `prefix` and is not in `liveOwners` (removed rows). */
+export function releaseSecretsExcept(prefix: string, liveOwners: ReadonlySet<string>): void {
+  for (const owner of [...owners.keys()]) {
+    if (owner.startsWith(prefix) && !liveOwners.has(owner)) releaseSecrets(owner);
+  }
+}
+
+/** Remembers an in-flight credential for `source` (bounded by IN_FLIGHT_SECRETS_PER_SOURCE). Never throws. */
+export function holdInFlightSecret(source: string, value: unknown): void {
+  if (typeof value !== "string" || value.length === 0) return;
+  const owner = `in-flight:${source}`;
+  const recent = inFlight.get(source) ?? [];
+  if (!recent.includes(value)) {
+    recent.push(value);
+    hold(owner, value);
+    while (recent.length > IN_FLIGHT_SECRETS_PER_SOURCE) {
+      const oldest = recent.shift();
+      if (oldest !== undefined) releaseValue(owner, oldest);
+    }
+    inFlight.set(source, recent);
+    retryPending();
+  }
 }
 
 function textOf(value: unknown): string {
@@ -167,7 +409,7 @@ function textOf(value: unknown): string {
 export function scrub(text: unknown): string {
   let out = textOf(text);
   if (orderDirty) {
-    ordered = [...secrets].sort((a, b) => b.length - a.length);
+    ordered = [...refs.keys()].sort((a, b) => b.length - a.length);
     orderDirty = false;
   }
   for (const secret of ordered) {
@@ -216,21 +458,27 @@ function isBinary(value: unknown): boolean {
   return ArrayBuffer.isView(value) || types.isAnyArrayBuffer(value);
 }
 
-function readProperty(source: object, key: string | number, depth: number, ancestors: Set<unknown>): unknown {
+// `fieldSafe` is true when the field that holds `value` may be shown (always, in
+// normal mode; only for conservativeLoggingSafeFields in conservative mode).
+function readProperty(source: object, key: string | number, depth: number, ancestors: Set<unknown>, fieldSafe: boolean): unknown {
   let raw: unknown;
   try {
     raw = (source as Record<string | number, unknown>)[key];
   } catch {
     return UNREADABLE_PLACEHOLDER;
   }
-  return walk(raw, depth + 1, ancestors);
+  return walk(raw, depth + 1, ancestors, fieldSafe);
+}
+
+function fieldIsSafe(key: string): boolean {
+  return !saturated || SAFE_FIELDS.has(key);
 }
 
 function plainObject(source: object, depth: number, ancestors: Set<unknown>, skip: readonly string[] = []): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(source)) {
     if (skip.includes(key)) continue;
-    out[scrub(key)] = readProperty(source, key, depth, ancestors);
+    out[scrub(key)] = readProperty(source, key, depth, ancestors, fieldIsSafe(key));
   }
   return out;
 }
@@ -239,33 +487,31 @@ function plainObject(source: object, depth: number, ancestors: Set<unknown>, ski
 // JSON.stringify never collapses it to {} and the message/stack/cause chain
 // are covered. AggregateError members ride along as `errors`.
 function errorObject(err: Error, depth: number, ancestors: Set<unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {
-    name: readProperty(err, "name", depth, ancestors),
-    code: readProperty(err, "code", depth, ancestors),
-    message: readProperty(err, "message", depth, ancestors),
-    stack: readProperty(err, "stack", depth, ancestors),
-    cause: readProperty(err, "cause", depth, ancestors),
-  };
-  if ("errors" in err) out.errors = readProperty(err, "errors", depth, ancestors);
+  const out: Record<string, unknown> = {};
+  for (const key of ["name", "code", "message", "stack", "cause"]) {
+    out[key] = readProperty(err, key, depth, ancestors, fieldIsSafe(key));
+  }
+  if ("errors" in err) out.errors = readProperty(err, "errors", depth, ancestors, fieldIsSafe("errors"));
   return { ...plainObject(err, depth, ancestors, [...Object.keys(out), "errors"]), ...out };
 }
 
-function walk(value: unknown, depth: number, ancestors: Set<unknown>): unknown {
+function walk(value: unknown, depth: number, ancestors: Set<unknown>, fieldSafe: boolean): unknown {
   switch (typeof value) {
     case "string":
-      return scrub(value);
+      return fieldSafe ? scrub(value) : REDACTED;
     case "number":
     case "boolean":
     case "undefined":
       return value;
     case "bigint":
     case "symbol":
-      return scrub(textOf(value));
+      return fieldSafe ? scrub(textOf(value)) : REDACTED;
     case "function":
       return "[function]";
     default:
   }
   if (value === null) return null;
+  if (!fieldSafe) return REDACTED;
   if (depth >= MAX_DEPTH) return MAX_DEPTH_PLACEHOLDER;
   if (isBinary(value)) return BINARY_PLACEHOLDER;
   if (ancestors.has(value)) return CIRCULAR_PLACEHOLDER;
@@ -273,11 +519,11 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>): unknown {
   try {
     const object = value as object;
     if (object instanceof Error || types.isNativeError(object)) return errorObject(object as Error, depth, ancestors);
-    if (Array.isArray(object)) return object.map((_, index) => readProperty(object, index, depth, ancestors));
-    if (object instanceof Map) return [...object].map(([k, v]) => [walk(k, depth + 1, ancestors), walk(v, depth + 1, ancestors)]);
-    if (object instanceof Set) return [...object].map((v) => walk(v, depth + 1, ancestors));
+    if (Array.isArray(object)) return object.map((_, index) => readProperty(object, index, depth, ancestors, fieldSafe));
+    if (object instanceof Map) return [...object].map(([k, v]) => [walk(k, depth + 1, ancestors, fieldSafe), walk(v, depth + 1, ancestors, fieldSafe)]);
+    if (object instanceof Set) return [...object].map((v) => walk(v, depth + 1, ancestors, fieldSafe));
     const toJSON = (object as { toJSON?: unknown }).toJSON;
-    if (typeof toJSON === "function") return walk((toJSON as () => unknown).call(object), depth + 1, ancestors);
+    if (typeof toJSON === "function") return walk((toJSON as () => unknown).call(object), depth + 1, ancestors, fieldSafe);
     return plainObject(object, depth, ancestors);
   } finally {
     ancestors.delete(value);
@@ -290,12 +536,16 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>): unknown {
  * scrubbed, Errors become plain objects (cause chain and AggregateError
  * members included), binary values become a fixed placeholder. The return
  * type is the input type so a log body keeps its declared shape; at run time
- * an Error inside it is a plain object. Ordinary values never throw; a value
- * whose structure cannot even be enumerated (a hostile Proxy) throws, and the
- * caller must drop the line rather than write it unscrubbed.
+ * an Error inside it is a plain object. In conservative mode (see the header)
+ * the whole value of every field not in conservativeLoggingSafeFields is
+ * [REDACTED]. Ordinary values never throw; a value whose structure cannot even
+ * be enumerated (a hostile Proxy) throws, and the caller must drop the line
+ * rather than write it unscrubbed.
  */
 export function redactValue<T>(value: T): T {
-  return walk(value, 0, new Set()) as T;
+  // The root envelope is always walked key by key; a bare string root is free text.
+  const rootSafe = typeof value === "object" && value !== null ? true : !saturated;
+  return walk(value, 0, new Set(), rootSafe) as T;
 }
 
 // --------------------------------------------------------------------------
@@ -303,7 +553,7 @@ export function redactValue<T>(value: T): T {
 // --------------------------------------------------------------------------
 
 export type KeyShapeReason = "too-long" | "control-character" | "whitespace" | "non-ascii";
-export type KeyRefusalReason = KeyShapeReason | "registry-full";
+export type KeyRefusalReason = KeyShapeReason;
 
 export interface KeyFailure {
   /** Zero-based position of the entry in its source (absent for a single value). */
@@ -350,16 +600,6 @@ function describeFailure(failure: KeyFailure): string {
   return failure.index === undefined ? `${where}: ${failure.reason}` : where;
 }
 
-function registryFullError(source: string, failure: KeyFailure): KeyMaterialError {
-  return new KeyMaterialError(
-    source,
-    [failure],
-    `${source}: the secret registry cannot take the ${failure.field} of index ${failure.index ?? 0}: it is full `
-      + `(limit ${MAX_REGISTRY_ENTRIES} entries / ${MAX_REGISTRY_CHARS} characters). `
-      + "Reduce the pool or remove oversized values, then restart the host to clear the registry",
-  );
-}
-
 export interface KeyMaterialEntry {
   /** Zero-based position of the entry in its source. */
   index: number;
@@ -368,19 +608,15 @@ export interface KeyMaterialEntry {
 }
 
 /**
- * The load-time check. Registers every string value (BEFORE validating, so a
- * rejected key is scrubbed too), then refuses the WHOLE source when any value
- * is malformed: there is no partial pool and no fallback to the other
- * entries. Empty strings and non-strings are ignored (an absent token is the
+ * The shape check alone: refuses the WHOLE source when any string value is
+ * malformed (no partial pool, no fallback to the other entries). Registers
+ * nothing. Empty strings and non-strings are ignored (an absent token is the
  * caller's own concern).
  */
-export function assertPoolKeyMaterial(source: string, entries: Iterable<KeyMaterialEntry>): void {
+export function assertKeyShapes(source: string, entries: Iterable<KeyMaterialEntry>): void {
   const failures: KeyFailure[] = [];
   for (const entry of entries) {
     if (typeof entry.value !== "string" || entry.value.length === 0) continue;
-    if (!registerSecret(entry.value)) {
-      throw registryFullError(source, { index: entry.index, field: entry.field, reason: "registry-full" });
-    }
     const reason = keyShapeReason(entry.value);
     if (reason !== null) failures.push({ index: entry.index, field: entry.field, reason });
   }
@@ -396,16 +632,44 @@ export function assertPoolKeyMaterial(source: string, entries: Iterable<KeyMater
 }
 
 /**
+ * The write-time check: the shape check, and when it refuses, the offending
+ * values are remembered in-flight first so the refusal (and any error text
+ * the caller builds) cannot leak them. Persisting and registering the values
+ * that pass is the caller's job (reconcileSecrets) AFTER the write succeeded,
+ * so a failed write never releases a credential that is still on disk.
+ */
+export function assertWritableKeyShapes(source: string, entries: Iterable<KeyMaterialEntry>): void {
+  const all = [...entries];
+  try {
+    assertKeyShapes(source, all);
+  } catch (error) {
+    for (const entry of all) holdInFlightSecret(source, entry.value);
+    throw error;
+  }
+}
+
+/**
+ * The load-time check for a source that is one owner (an accounts file): the
+ * owner's held credentials become exactly the string values of `entries`
+ * (every value, malformed ones included, is registered BEFORE the check so a
+ * rejected key is scrubbed too, and values no longer present are released),
+ * then the shape check refuses the whole source. Registering never throws.
+ */
+export function assertPoolKeyMaterial(source: string, entries: Iterable<KeyMaterialEntry>): void {
+  const all = [...entries];
+  reconcileSecrets(source, all.map((entry) => entry.value));
+  assertKeyShapes(source, all);
+}
+
+/**
  * The only way an Authorization header value is built from a credential. The
- * credential is registered first, then its shape is checked, so the host's
- * own header error (which embeds the value on Node) can never be produced
- * for a malformed credential: it is refused here with a typed error naming
- * only the source.
+ * credential is remembered first (in-flight margin), then its shape is
+ * checked, so the host's own header error (which embeds the value on Node)
+ * can never be produced for a malformed credential: it is refused here with a
+ * typed error naming only the source. Never refuses for registry capacity.
  */
 export function bearerAuthorization(token: string, source: string): string {
-  if (!registerSecret(token)) {
-    throw registryFullError(source, { field: "credential", reason: "registry-full" });
-  }
+  holdInFlightSecret(source, token);
   const reason = keyShapeReason(token);
   if (reason !== null) {
     throw new KeyMaterialError(

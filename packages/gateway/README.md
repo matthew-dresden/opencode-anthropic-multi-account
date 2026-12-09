@@ -73,14 +73,40 @@ curl http://127.0.0.1:2021/admin/accounts/status \
 
 ## Session affinity key
 
-A request with no explicit session id is keyed `fallback:<caller>:<model>` so one caller
-stays on one account. `<caller>` is the first 16 hex characters of the SHA-256 of the
-caller's whole `Authorization` header value: no character of the credential (prefix,
-suffix or substring) is stored, logged or shown in request logs, and the same credential
-always maps to the same key. Sessions persisted under the earlier key format (the last 12
-characters of the header) are not matched once, and affinity re-forms on the next request.
-Error responses and request-log rows are scrubbed of known credentials; see
+`createSessionKey` (`@kyoli-gam/core`) picks the first branch that applies:
+
+1. **Header id.** The first non-empty of these request headers, in this order:
+   `x-kyoli-session-id`, `x-codex-turn-state`, `x-codex-session-id`,
+   `x-codex-conversation-id`, `x-session-id`, `x-client-session-id`, `session_id`,
+   `session-id`. The key is `header:<value>`.
+2. **Body id.** The first non-empty string of `session_id`, `conversation_id` or
+   `thread_id`, read from the top level of the JSON body and then from `metadata`. The key
+   is `body:<value>`. Failing that, the first non-empty `prompt_cache_key` or
+   `promptCacheKey` (top level, then `metadata`): the key is `prompt_cache:<value>`.
+3. **Claude Code first message.** For a model whose prefix is `anthropic/` or
+   `claude-code/` and a body whose first `user` message has text: the key is
+   `prompt_cache:claude_first_user:<hash>`, the first 16 hex characters of the SHA-256 of
+   that text.
+4. **Caller fallback.** Otherwise `fallback:<caller>:<model>`. `<caller>` is the first 16 hex
+   characters of the SHA-256 of the whole `Authorization` header value, or the literal
+   `anonymous` when the request has no `Authorization` header (every such request shares
+   one key per model). `<model>` is the request model, or `unknown-model` when there is none.
+
+No character of the credential (prefix, suffix or substring) is used in the fallback key.
+The fingerprint is an unsalted, truncated SHA-256: a client key must be high-entropy,
+because a low-entropy one can be recovered by hashing guesses against the 16 hex
+characters. The header, body and prompt-cache ids in branches 1 to 3 are stored as the
+client sent them, so a client must not put a credential in them.
+
+The key is persisted in two places: `sticky_sessions.session_key` (the sticky-session
+table) and the `sessionKey` field of request-log rows (column `session_key`). Request-log
+rows are scrubbed of known credentials; see
 [Key material](../multi-account-core/README.md#key-material).
+
+Sessions persisted under the earlier fallback format (the last 12 characters of the
+header) are not matched: affinity re-forms on the next request and works for sessions
+persisted from this change on. The old rows are orphaned, not purged;
+`POST /admin/sticky-sessions/purge` removes them by age.
 
 ## Backpressure
 

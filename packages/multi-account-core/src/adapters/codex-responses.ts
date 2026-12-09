@@ -1,3 +1,4 @@
+import { scrubIfString } from "../redact";
 import {
   superviseSseResponseStartup,
   type SupervisedTurnResponse,
@@ -166,7 +167,7 @@ function codexFailureResponse(failure: TurnFailureSignal): Response {
   return new Response(JSON.stringify({
     error: {
       type: failure.code ?? "upstream_response_failed",
-      message: failure.message ?? "Codex upstream failed before producing output.",
+      message: scrubIfString(failure.message) ?? "Codex upstream failed before producing output.",
       upstream_status: "response.failed",
     },
   }), {

@@ -5,6 +5,7 @@ import { AccountStore } from "../src/accounts/store";
 import { AccountRuntimeFactory } from "../src/runtime/factory";
 import { ACCOUNTS_FILENAME } from "../src/shared/constants";
 import { loadConfig, resetConfigCache } from "../src/shared/config";
+import { deliverLogWithStderrFallback } from "../src/shared/log-delivery";
 import { debugLog } from "../src/shared/utils";
 import { fetchProfile, fetchUsage } from "../src/usage";
 import {
@@ -14,6 +15,7 @@ import {
 import {
   assertNoKeyIn,
   enterProcess,
+  fabricateKey,
   malformedKeyCases,
   nestedCauseError,
   nodeHeaderError,
@@ -139,5 +141,25 @@ describe("a malformed stored key is refused at load and never reaches the upstre
     expect(thrown, "a malformed key must fail loudly, never succeed").toBeDefined();
     assertNoKeyIn("thrown error", testCase, serializeEverything(thrown));
     assertNoKeyIn("client log", testCase, logged.join("\n"));
+  });
+});
+
+describe("the stderr fallback of the log delivery carries no key text (anthropic-multi-account)", () => {
+  test("a rejected log sink re-emits the message to stderr scrubbed", async () => {
+    const key = fabricateKey(48);
+    const testCase = { label: "echoed key", key, segments: [key], hostRejects: false };
+    enterProcess(testCase);
+    const writes: string[] = [];
+    vi.spyOn(process.stderr, "write").mockImplementation(((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    const client = createMockClient();
+    client.app.log = async () => {
+      throw new Error("log sink down");
+    };
+    await deliverLogWithStderrFallback(client, { level: "error", message: `upstream said ${key}`, extra: { key } });
+    expect(writes.join("")).toContain("upstream said");
+    assertNoKeyIn("stderr fallback", testCase, writes.join(""));
   });
 });

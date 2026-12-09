@@ -3,11 +3,22 @@ import { join, relative } from "node:path";
 import ts from "typescript";
 
 /**
- * Programmatic discovery of every place the shipped sources format an error,
- * write a log/output line, build an Error message, or build an Authorization
- * header value (TypeScript AST over the real source files; no hand-written
- * list of call sites). Each discovered site is routed through the key-material
- * choke point (src/redact.ts) or it is reported as a violation.
+ * Programmatic discovery (TypeScript AST over the real source files; no
+ * hand-written list of call sites) of every place the shipped sources
+ *   - format a caught error (ANY catch-clause binding whatever its name,
+ *     destructured catch bindings, `.catch` / `.then` rejection callbacks, and
+ *     error-named parameters; seen through `as`, `!`, parentheses and `?.`),
+ *   - hand a caught error to a log-like call (console.*, logger.*, log.*,
+ *     app.log, any callee whose name matches LOG_LIKE),
+ *   - write a log, audit, output or client-response value (app.log, console,
+ *     stream writes, new Response, jsonResponse, WebSocket error senders),
+ *   - or build an Authorization / x-api-key header value (a `Bearer` template,
+ *     concatenation, join or concat, or a raw value set into the header).
+ * Each discovered site must be routed through the key-material choke point
+ * (src/redact.ts) or it is reported as a violation. What it does NOT see: a
+ * secret that flows through an arbitrarily named non-error variable into a
+ * message, and a value formatted in a function other than the one holding the
+ * caught binding.
  */
 
 export type SiteKind =
@@ -79,9 +90,12 @@ export function discoverSourceDirs(root: string): string[] {
 }
 
 const ERROR_NAME = /^(e|err|error|cause|reason|\w+Error|\w+Err)$/;
+// Callees that write somewhere an operator or a client can read.
+const LOG_LIKE = /log|warn|debug|info|trace|print|emit/i;
 const CREDENTIAL_NAME = /(token|secret|apikey|api_key|authorization|bearer|password|credential|passphrase)/i;
 // Names that carry credential words but never carry a credential value.
 const NON_SECRET_SUFFIX = /(Url|Endpoint|Path|Count|Type|Ids?|Expires\w*|Expiry|Status|Name|Headers?|Limit\w*|Ttl|Source|Present|Missing|Kind|Scope\w*|Flag|Configured|Reason|Response|Request|Result|Schema|Hint|Label|Mode|Expired|Required|Message|Prefix|Error|Failure\w*|Refresh\w*|Bucket|Lifetime|Window|Format|Param\w*|Length|Valid|Age)$/i;
+const AUTH_HEADER = /^(authorization|proxy-authorization|x-api-key)$/i;
 
 function listSources(dir: string, out: string[]): void {
   for (const entry of readdirSync(dir)) {
@@ -106,11 +120,21 @@ function calleeText(call: ts.CallExpression | ts.NewExpression, sf: ts.SourceFil
   return call.expression.getText(sf).replace(/\s+/g, "");
 }
 
-function isSinkCall(text: string): boolean {
+function isChokeCall(node: ts.Node, choke: ReadonlySet<string>): node is ts.CallExpression {
+  return ts.isCallExpression(node) && ts.isIdentifier(node.expression) && choke.has(node.expression.text);
+}
+
+// Where output goes to a reader: a log line, a stream, a client response, a WebSocket error frame.
+function isOutputCallee(text: string): boolean {
   return /^console\.\w+$/.test(text)
     || /(^|\.)app\.log$/.test(text)
     || /(^|\.)(stderr|stdout)\.write$/.test(text)
-    || /(^|\.)(response|res|socket|networkSocket|ws)\.(end|write|send|close)$/.test(text);
+    || /(^|\.)(response|res|socket|networkSocket|ws)\.(end|write|send|close)$/.test(text)
+    || /(^|\.)(sendWebSocketError|writeUpgradeError|jsonResponse)$/.test(text);
+}
+
+function isLogLikeCallee(text: string): boolean {
+  return LOG_LIKE.test(text);
 }
 
 function isErrorConstructor(text: string): boolean {
@@ -126,32 +150,27 @@ function isEqualityOperand(node: ts.Node): boolean {
 
 const SINK_WRAPPER_NAMES = /^(debugLog|createRequestLog)$/;
 
-function containsChokeCall(node: ts.Node, choke: ReadonlySet<string>): boolean {
-  let found = false;
-  const walk = (child: ts.Node): void => {
-    if (found) return;
-    if (ts.isCallExpression(child) && ts.isIdentifier(child.expression) && choke.has(child.expression.text)) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(child, walk);
-  };
-  walk(node);
-  return found;
+function isTransparent(node: ts.Node): boolean {
+  return ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node);
 }
 
-function delegatesToRoutedFunction(node: ts.Node, routedFunctions: ReadonlySet<string>): boolean {
-  let found = false;
-  const walk = (child: ts.Node): void => {
-    if (found) return;
-    if (ts.isCallExpression(child) && ts.isIdentifier(child.expression) && routedFunctions.has(child.expression.text)) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(child, walk);
-  };
-  walk(node);
-  return found;
+// The expression an identifier effectively is: `(error as Error)!` -> the outermost wrapper.
+function effectiveExpression(node: ts.Node): ts.Node {
+  let top = node;
+  while (top.parent && isTransparent(top.parent)) top = top.parent;
+  return top;
+}
+
+function bindsName(pattern: ts.BindingName, name: string): boolean {
+  if (ts.isIdentifier(pattern)) return pattern.text === name;
+  return pattern.elements.some((element) => !ts.isOmittedExpression(element) && bindsName(element.name, name));
+}
+
+function isRejectionCallback(fn: ts.Node): boolean {
+  const parent = fn.parent;
+  if (!parent || !ts.isCallExpression(parent) || !ts.isPropertyAccessExpression(parent.expression)) return false;
+  const method = parent.expression.name.text;
+  return (method === "catch" && parent.arguments[0] === fn) || (method === "then" && parent.arguments[1] === fn);
 }
 
 function functionName(node: ts.Node): string | undefined {
@@ -160,15 +179,56 @@ function functionName(node: ts.Node): string | undefined {
   return undefined;
 }
 
-function hasBody(node: ts.Node): boolean {
-  if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) return node.body !== undefined;
-  return ts.isVariableDeclaration(node);
+function functionBody(node: ts.Node): ts.Node | undefined {
+  if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) return node.body;
+  if (ts.isVariableDeclaration(node) && node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) return node.initializer.body;
+  return undefined;
+}
+
+function functionParameters(node: ts.Node): readonly ts.ParameterDeclaration[] {
+  if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) return node.parameters;
+  if (ts.isVariableDeclaration(node) && node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) return node.initializer.parameters;
+  return [];
 }
 
 function identifierName(node: ts.Node): string | undefined {
   if (ts.isIdentifier(node)) return node.text;
   if (ts.isPropertyAccessExpression(node)) return node.name.text;
   return undefined;
+}
+
+// A parameter reference a sink wrapper may keep: inside a choke call, used as
+// a handle (`client.app.log(...)`: the object of a call chain), or passed to a
+// function that is itself routed.
+function isRoutedParameterUse(reference: ts.Identifier, choke: ReadonlySet<string>, routedFunctions: ReadonlySet<string>): boolean {
+  for (let current: ts.Node | undefined = reference.parent; current; current = current.parent) {
+    if (isChokeCall(current, choke)) return true;
+    if (ts.isCallExpression(current) && ts.isIdentifier(current.expression) && routedFunctions.has(current.expression.text)) return true;
+  }
+  let chain: ts.Node = reference;
+  while (chain.parent && ts.isPropertyAccessExpression(chain.parent) && chain.parent.expression === chain) chain = chain.parent;
+  return chain !== reference && !!chain.parent && ts.isCallExpression(chain.parent) && chain.parent.expression === chain;
+}
+
+function everyParameterUseRouted(fn: ts.Node, choke: ReadonlySet<string>, routedFunctions: ReadonlySet<string>): boolean {
+  const body = functionBody(fn);
+  if (!body) return false;
+  const names = new Set<string>();
+  const collect = (pattern: ts.BindingName): void => {
+    if (ts.isIdentifier(pattern)) names.add(pattern.text);
+    else for (const element of pattern.elements) if (!ts.isOmittedExpression(element)) collect(element.name);
+  };
+  for (const parameter of functionParameters(fn)) collect(parameter.name);
+  let routed = true;
+  const walk = (node: ts.Node): void => {
+    if (!routed) return;
+    if (ts.isIdentifier(node) && names.has(node.text) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)) {
+      if (!isRoutedParameterUse(node, choke, routedFunctions)) routed = false;
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(body);
+  return routed;
 }
 
 export function scanSources(options: ScanOptions): ScanResult {
@@ -181,21 +241,36 @@ export function scanSources(options: ScanOptions): ScanResult {
 
   const parse = (file: string): ts.SourceFile =>
     ts.createSourceFile(file, readFileSync(file, "utf-8"), ts.ScriptTarget.ESNext, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const parsed = new Map(files.map((file) => [file, parse(file)] as const));
 
-  // Functions (by name, across the whole scanned tree) whose body applies the
-  // choke point: a sink wrapper may delegate to one of them.
+  // Functions (by name, across the whole scanned tree) that apply the choke
+  // point to EVERY use of their parameters: a sink wrapper may delegate to one
+  // of them. Iterated to a fixed point so a wrapper may delegate to a wrapper.
   const routedFunctions = new Set<string>();
-  for (const file of files) {
-    const collectRouted = (node: ts.Node): void => {
-      const name = functionName(node);
-      if (name && hasBody(node) && containsChokeCall(node, choke)) routedFunctions.add(name);
-      ts.forEachChild(node, collectRouted);
-    };
-    collectRouted(parse(file));
+  for (let pass = 0; pass < 3; pass += 1) {
+    const before = routedFunctions.size;
+    for (const sf of parsed.values()) {
+      const collectRouted = (node: ts.Node): void => {
+        const name = functionName(node);
+        if (name && functionBody(node) && everyParameterUseRouted(node, choke, routedFunctions)) {
+          const body = functionBody(node)!;
+          let usesChoke = false;
+          const find = (child: ts.Node): void => {
+            if (isChokeCall(child, choke) || (ts.isCallExpression(child) && ts.isIdentifier(child.expression) && routedFunctions.has(child.expression.text))) usesChoke = true;
+            else ts.forEachChild(child, find);
+          };
+          find(body);
+          if (usesChoke) routedFunctions.add(name);
+        }
+        ts.forEachChild(node, collectRouted);
+      };
+      collectRouted(sf);
+    }
+    if (routedFunctions.size === before) break;
   }
 
   for (const file of files) {
-    const sf = parse(file);
+    const sf = parsed.get(file)!;
     const rel = relative(options.root, file);
     if (options.exemptFiles?.includes(rel)) continue;
 
@@ -206,102 +281,148 @@ export function scanSources(options: ScanOptions): ScanResult {
 
     const isRoutedThroughChoke = (node: ts.Node): boolean => {
       for (let current: ts.Node | undefined = node.parent; current && !ts.isSourceFile(current); current = current.parent) {
-        if (ts.isCallExpression(current) && ts.isIdentifier(current.expression) && choke.has(current.expression.text)) return true;
+        if (isChokeCall(current, choke)) return true;
         if (ts.isFunctionLike(current) && !ts.isArrowFunction(current)) return false;
       }
       return false;
     };
 
-    // Scope-aware: an identifier is an error binding when its NEAREST
-    // declaration is a catch variable or a parameter with an error-style name
-    // (a same-named local const or a payload field is not).
+    // Structural: an identifier is an error binding when its NEAREST declaration
+    // is a catch-clause binding (whatever its name, destructured or not), a
+    // parameter of a `.catch` / `.then(_, onRejected)` callback (whatever its
+    // name), or a parameter with an error-style name. A same-named local const
+    // or payload field shadows it and is not.
     const isErrorBinding = (identifier: ts.Identifier): boolean => {
       const name = identifier.text;
-      if (!ERROR_NAME.test(name)) return false;
       for (let cur: ts.Node | undefined = identifier.parent; cur; cur = cur.parent) {
-        if (ts.isCatchClause(cur) && cur.variableDeclaration && ts.isIdentifier(cur.variableDeclaration.name) && cur.variableDeclaration.name.text === name) return true;
-        if (ts.isFunctionLike(cur) && cur.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === name)) return true;
+        if (ts.isCatchClause(cur) && cur.variableDeclaration && bindsName(cur.variableDeclaration.name, name)) return true;
+        if (ts.isFunctionLike(cur) && cur.parameters.some((p) => bindsName(p.name, name))) return isRejectionCallback(cur) || ERROR_NAME.test(name);
         if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isCaseClause(cur) || ts.isDefaultClause(cur) || ts.isModuleBlock(cur)) {
           const statements = ts.isCaseClause(cur) || ts.isDefaultClause(cur) ? cur.statements : (cur as ts.Block).statements;
           for (const statement of statements) {
-            if (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)) return false;
+            if (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((d) => bindsName(d.name, name))) return false;
           }
         }
       }
       return false;
     };
 
-    const insideSinkOrCtorArgs = (node: ts.Node): boolean => {
+    // `credentialValues`: the credential-named rule skips client RESPONSES (the runner credential API returns an access token on purpose).
+    const insideOutputArgs = (node: ts.Node, includeErrorConstructors: boolean, credentialValues = false): boolean => {
       for (let current: ts.Node = node; current.parent && !ts.isSourceFile(current.parent); current = current.parent) {
         const parent = current.parent;
-        if (ts.isCallExpression(parent) && parent.arguments.includes(current as ts.Expression) && isSinkCall(calleeText(parent, sf))) return true;
-        if (ts.isNewExpression(parent) && parent.arguments?.includes(current as ts.Expression) && isErrorConstructor(calleeText(parent, sf))) return true;
-        if (ts.isThrowStatement(parent)) return true;
+        if (ts.isCallExpression(parent) && parent.arguments.includes(current as ts.Expression) && isOutputCallee(calleeText(parent, sf))
+          && !(credentialValues && /(^|\.)jsonResponse$/.test(calleeText(parent, sf)))) return true;
+        if (ts.isNewExpression(parent) && parent.arguments?.includes(current as ts.Expression)) {
+          const callee = calleeText(parent, sf);
+          if ((callee === "Response" && !credentialValues) || (includeErrorConstructors && isErrorConstructor(callee))) return true;
+        }
+        if (includeErrorConstructors && ts.isThrowStatement(parent)) return true;
       }
       return false;
     };
 
-    const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && isSinkCall(calleeText(node, sf))) sinkCalls += 1;
+    const isJoinOrConcatReceiver = (array: ts.Node): boolean =>
+      !!array.parent && ts.isPropertyAccessExpression(array.parent) && array.parent.expression === array && array.parent.name.text === "join";
 
-      // error-format: stringifying use of an error-named binding.
+    const visit = (node: ts.Node): void => {
+      if ((ts.isCallExpression(node) && isOutputCallee(calleeText(node, sf))) || (ts.isNewExpression(node) && calleeText(node, sf) === "Response")) sinkCalls += 1;
+
+      // error-format: any stringifying use of a caught value, and any raw hand-off to a log-like call.
       if (ts.isIdentifier(node) && isErrorBinding(node)) {
-        const parent = node.parent;
+        const top = effectiveExpression(node);
+        const parent = top.parent;
         let formatted = false;
-        if (ts.isPropertyAccessExpression(parent) && parent.expression === node && ["message", "stack", "cause", "toString"].includes(parent.name.text)) formatted = true;
-        else if (ts.isTemplateSpan(parent) && parent.expression === node) formatted = true;
-        else if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
+        if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === top) {
+          const member = ts.isPropertyAccessExpression(parent) ? parent.name.text : ts.isStringLiteralLike(parent.argumentExpression) ? parent.argumentExpression.text : "";
+          if (["message", "stack", "cause", "toString"].includes(member)) formatted = true;
+        } else if (ts.isTemplateSpan(parent) && parent.expression === top) formatted = true;
+        else if (ts.isCallExpression(parent) && parent.arguments.includes(top as ts.Expression)) {
           const callee = calleeText(parent, sf);
-          if (callee === "String" || callee === "JSON.stringify" || /(^|\.)inspect$/.test(callee) || /^util\.format$/.test(callee) || isSinkCall(callee)) formatted = true;
+          if (callee === "String" || callee === "JSON.stringify" || /(^|\.)inspect$/.test(callee) || /^util\.format$/.test(callee) || /\.concat$/.test(callee) || isLogLikeCallee(callee) || isOutputCallee(callee)) formatted = true;
         } else if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.PlusToken) formatted = true;
-        // A caught value handed straight to the choke point is a routed use.
-        if (!formatted && ts.isCallExpression(parent) && parent.arguments.includes(node) && ts.isIdentifier(parent.expression) && choke.has(parent.expression.text)) {
+        else if (ts.isArrayLiteralExpression(parent) && isJoinOrConcatReceiver(parent)) formatted = true;
+        if (!formatted && ts.isCallExpression(parent) && parent.arguments.includes(top as ts.Expression) && isChokeCall(parent, choke)) {
+          // A caught value handed straight to the choke point is a routed use.
           errorFormatCandidates += 1;
           record("error-format", parent, true);
         }
         if (formatted) {
           errorFormatCandidates += 1;
-          record("error-format", parent, isRoutedThroughChoke(node));
+          record("error-format", parent, isRoutedThroughChoke(top));
         }
       }
 
-      // sink-argument: credential-named / response-body values inside sink or Error-ctor arguments.
+      // sink-argument: credential-named values, response bodies and `.message`/`.stack` of any object inside output arguments.
       if ((ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node && ts.isIdentifier(node))) {
         const name = identifierName(node);
         const isPropertyNameOfAccess = ts.isIdentifier(node) && ts.isPropertyAccessExpression(node.parent) && node.parent.name === node;
         // `tokens.email`: the logged value is the property, not the object it hangs off.
         const isObjectOfAccess = ts.isIdentifier(node) && ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node;
-        if (name && !isPropertyNameOfAccess && !isObjectOfAccess && CREDENTIAL_NAME.test(name) && !NON_SECRET_SUFFIX.test(name) && !ts.isPropertyAssignment(node.parent) && insideSinkOrCtorArgs(node)) {
+        if (name && !isPropertyNameOfAccess && !isObjectOfAccess && CREDENTIAL_NAME.test(name) && !NON_SECRET_SUFFIX.test(name) && !ts.isPropertyAssignment(node.parent) && insideOutputArgs(node, true, true)) {
           if (!(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node && NON_SECRET_SUFFIX.test(node.parent.name.text))) {
             record("sink-argument", node, isRoutedThroughChoke(node));
           }
         }
+        if (ts.isPropertyAccessExpression(node) && ["message", "stack", "detail"].includes(node.name.text) && insideOutputArgs(node, false)) {
+          record("sink-argument", node, isRoutedThroughChoke(node));
+        }
       }
-      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "text" && node.arguments.length === 0 && insideSinkOrCtorArgs(node)) {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "text" && node.arguments.length === 0 && insideOutputArgs(node, true)) {
         record("sink-argument", node, isRoutedThroughChoke(node));
       }
 
-      // authorization-header: `Bearer ${...}` outside the validated helper.
-      if (ts.isTemplateExpression(node) && /^Bearer\s/i.test(node.head.text) && !isEqualityOperand(node)) {
+      // authorization-header: a Bearer value built outside the validated helper.
+      const bearerLiteral = (candidate: ts.Node): boolean => ts.isStringLiteralLike(candidate) && /^Bearer(\s|$)/i.test(candidate.text);
+      if (ts.isTemplateExpression(node) && /^Bearer(\s|$)/i.test(node.head.text) && !isEqualityOperand(node)) {
         record("authorization-header", node, isRoutedThroughChoke(node));
       }
-
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken && (bearerLiteral(node.left) || bearerLiteral(node.right)) && !isEqualityOperand(node)) {
+        record("authorization-header", node, isRoutedThroughChoke(node));
+      }
+      if (ts.isArrayLiteralExpression(node) && isJoinOrConcatReceiver(node) && node.elements.length > 0 && bearerLiteral(node.elements[0]!)) {
+        record("authorization-header", node, isRoutedThroughChoke(node));
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "concat" && bearerLiteral(node.expression.expression)) {
+        record("authorization-header", node, isRoutedThroughChoke(node));
+      }
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "bearerAuthorization") {
         record("authorization-header", node, true);
+      }
+
+      // authorization-header: a raw value written into an Authorization / x-api-key header.
+      const headerValueOk = (value: ts.Expression): boolean =>
+        ts.isStringLiteralLike(value) || (ts.isIdentifier(value) && value.text === "undefined") || isChokeCall(value, choke);
+      const flagHeaderValue = (value: ts.Expression): void => {
+        if (!headerValueOk(value)) record("authorization-header", value, false);
+      };
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ["set", "append"].includes(node.expression.name.text)
+        && node.arguments.length >= 2 && ts.isStringLiteralLike(node.arguments[0]!) && AUTH_HEADER.test((node.arguments[0] as ts.StringLiteralLike).text)) {
+        flagHeaderValue(node.arguments[1]!);
+      }
+      if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) && AUTH_HEADER.test(node.name.text)) {
+        flagHeaderValue(node.initializer);
+      }
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const target = node.left;
+        const key = ts.isElementAccessExpression(target) && ts.isStringLiteralLike(target.argumentExpression) ? target.argumentExpression.text
+          : ts.isPropertyAccessExpression(target) ? target.name.text : undefined;
+        if (key !== undefined && AUTH_HEADER.test(key)) flagHeaderValue(node.right);
       }
 
       // log-sink: client.app.log(<entry>) must receive an entry that went through the choke point.
       if (ts.isCallExpression(node) && /(^|\.)app\.log$/.test(calleeText(node, sf))) {
         // The entry itself must BE a choke call (e.g. redactValue({...})): a choke call buried in one field would leave the others unscrubbed.
-        const routed = node.arguments.length > 0 && node.arguments.every((arg) => ts.isCallExpression(arg) && ts.isIdentifier(arg.expression) && choke.has(arg.expression.text));
+        const routed = node.arguments.length > 0 && node.arguments.every((arg) => isChokeCall(arg, choke));
         record("log-sink", node, routed);
       }
 
-      // sink wrappers: functions that ARE the shared log/audit sink.
+      // sink wrappers: functions that ARE the shared log/audit sink. EVERY use of
+      // every parameter must be scrubbed (or be the sink handle).
       const wrapperName = functionName(node);
-      if (wrapperName && SINK_WRAPPER_NAMES.test(wrapperName) && hasBody(node)) {
+      if (wrapperName && SINK_WRAPPER_NAMES.test(wrapperName) && functionBody(node)) {
         const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-        sinkWrappers.push({ name: wrapperName, file: rel, line: line + 1, routed: containsChokeCall(node, choke) || delegatesToRoutedFunction(node, routedFunctions) });
+        sinkWrappers.push({ name: wrapperName, file: rel, line: line + 1, routed: everyParameterUseRouted(node, choke, routedFunctions) });
       }
 
       ts.forEachChild(node, visit);

@@ -9,9 +9,9 @@ store, account selection pool, and account status helpers used by the gateway an
 
 | Area | Purpose |
 |---|---|
-| Account store | Persist OAuth credentials and provider metadata locally |
+| Account store | Persist OAuth credentials and provider metadata locally; a malformed access or refresh token is refused on read and on write (`KeyMaterialError`), and the tokens each account holds are registered with, and released from, the key-material scrubber as accounts are created, updated and deleted |
 | Sticky sessions | Keep prompt-cache-heavy traffic pinned to an account |
-| Request logs | Record provider, route, status, and selected account trace data |
+| Request logs | Record provider, route, status, and selected account trace data; every field is scrubbed of known credentials before it is stored |
 | Account pool | Select ready accounts and skip disabled, rate-limited, and auth-cooldown ones |
 | Status helpers | Summarize ready, rate-limited, auth-cooldown, disabled, failed, and reauth-required accounts |
 

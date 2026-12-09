@@ -153,7 +153,7 @@ async function fetchCodexModelCatalogWithCredential(
 function readCodexModelCatalogErrorMessage(payload: unknown): string | undefined {
   const record = readRecord(payload);
   const error = readRecord(record?.error);
-  return readString(scrubIfString(error?.message)) ?? readString(record?.message);
+  return scrubIfString(readString(error?.message) ?? readString(record?.message));
 }
 
 function createCodexModelCatalogError(

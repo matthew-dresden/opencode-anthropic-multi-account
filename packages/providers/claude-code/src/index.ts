@@ -66,7 +66,7 @@ import {
   isClaudeCodeStartupOutputFrame,
 } from "./failures";
 import { createClaudeCodeModelCatalog } from "./model-catalog";
-import { bearerAuthorization } from "opencode-multi-account-core";
+import { bearerAuthorization, scrubIfString } from "opencode-multi-account-core";
 
 const CLAUDE_CODE_API_BASE_URL = "https://api.anthropic.com";
 const templateMetadata = getClaudeCodeTemplateMetadata();
@@ -513,7 +513,7 @@ async function normalizeClaudeCodeStartupFailure(response: Response): Promise<Ac
         {
           error: {
             type: billingClaimFailure.code ?? "non_subscription_billing_claim",
-            message: billingClaimFailure.message,
+            message: scrubIfString(billingClaimFailure.message),
             upstream_status: "error",
           },
         },
@@ -577,7 +577,7 @@ async function normalizeClaudeCodeStartupFailure(response: Response): Promise<Ac
         {
           error: {
             type: failure.code ?? "upstream_error",
-            message: failure.message ?? "Claude Code upstream failed before producing output.",
+            message: scrubIfString(failure.message) ?? "Claude Code upstream failed before producing output.",
             upstream_status: "error",
           },
         },

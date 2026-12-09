@@ -13,7 +13,7 @@ import {
   keyShapeReason,
   maskKey,
   redactValue,
-  registerSecret,
+  reconcileSecrets,
   scrub,
 } from "../src/redact";
 import {
@@ -26,11 +26,18 @@ import {
   serializeEverything,
 } from "./support/key-fixtures";
 
+let ownerCount = 0;
+// Each registered value gets its own owner, so one never releases another.
+function register(value: string): void {
+  ownerCount += 1;
+  reconcileSecrets(`redact-test:${ownerCount}`, [value]);
+}
+
 const ALL = [...malformedKeyCases(), ...hostAcceptedMalformedKeyCases()];
 
 describe("scrub", () => {
   test.each(ALL.map((c) => [c.label, c] as const))("a registered key and every segment of it are replaced, including the tail after an interior separator: %s", (_label, testCase) => {
-    expect(registerSecret(testCase.key)).toBe(true);
+    register(testCase.key);
     const text = `before ${testCase.key} middle ${JSON.stringify(testCase.key)} after ${testCase.segments.join(" | ")}`;
     const out = scrub(text);
     assertNoKeyIn("scrub", testCase, out);
@@ -41,8 +48,13 @@ describe("scrub", () => {
 
   test("a value shorter than MIN_SECRET_CHARS is never registered (it would garble ordinary text)", () => {
     const short = randomChars(MIN_SECRET_CHARS - 1);
-    expect(registerSecret(short)).toBe(true);
+    register(short);
     expect(scrub(`keep ${short} intact`)).toBe(`keep ${short} intact`);
+  });
+
+  test("the backstop emits the exact markers [REDACTED], [REDACTED_JWT] and Bearer [REDACTED]", () => {
+    const sanitized = scrub("Failed: sk-ant-abc123-xyz eyJheader.eyJpayload.signature Bearer secret-token");
+    expect(sanitized).toBe("Failed: [REDACTED] [REDACTED_JWT] Bearer [REDACTED]");
   });
 
   test("an unregistered Bearer credential, sk-ant token and JWT are still scrubbed (backstop)", () => {
@@ -63,7 +75,7 @@ describe("scrub", () => {
   test("a 64 KiB key is scrubbed whole", () => {
     const key = `${randomChars(33 * 1024)}\n${randomChars(33 * 1024)}`;
     expect(key.length).toBeGreaterThanOrEqual(64 * 1024);
-    expect(registerSecret(key)).toBe(true);
+    register(key);
     const out = scrub(`failed: ${key}`);
     expect(out).toBe(`failed: ${REDACTED}`);
   });
@@ -71,11 +83,12 @@ describe("scrub", () => {
 
 describe("redactValue", () => {
   test.each(malformedKeyCases().map((c) => [c.label, c] as const))("an error with the key in a 3-deep cause chain serializes without any key text (message, stack, cause, JSON): %s", (_label, testCase) => {
-    registerSecret(testCase.key);
+    register(testCase.key);
     const error = nestedCauseError(testCase.key);
     const redacted = redactValue(error);
     assertNoKeyIn("redactValue json", testCase, JSON.stringify(redacted));
-    assertNoKeyIn("redactValue everything", testCase, serializeEverything(error).length > 0 ? JSON.stringify(redacted) : "");
+    // The redacted copy rendered every way a log, an operator or a host might render it.
+    assertNoKeyIn("redactValue everything", testCase, serializeEverything(redacted));
     const asRecord = redacted as unknown as { cause: { cause: { message: string; stack: string } } };
     expect(asRecord.cause.cause.message).toContain(REDACTED);
     expect(typeof asRecord.cause.cause.stack).toBe("string");
@@ -83,7 +96,7 @@ describe("redactValue", () => {
 
   test("own properties of an error, keys of an object, map/set members and toJSON results are scrubbed", () => {
     const key = fabricateKey(40);
-    registerSecret(key);
+    register(key);
     const error = Object.assign(new Error("boom"), { detail: key, nested: { [key]: [key] } });
     const out = JSON.stringify(redactValue({ error, map: new Map([[key, key]]), set: new Set([key]), json: { toJSON: () => ({ k: key }) } }));
     expect(out).not.toContain(key);
@@ -91,7 +104,7 @@ describe("redactValue", () => {
 
   test("cycles, excessive depth, binary values and throwing getters do not throw and never leak", () => {
     const key = fabricateKey(40);
-    registerSecret(key);
+    register(key);
     const cyclic: Record<string, unknown> = { key };
     cyclic.self = cyclic;
     let deep: Record<string, unknown> = { key };
@@ -109,7 +122,7 @@ describe("redactValue", () => {
 describe("errorMessage", () => {
   test("returns the scrubbed message of an Error, the scrubbed text of anything else, or the fallback", () => {
     const key = fabricateKey(40);
-    registerSecret(key);
+    register(key);
     expect(errorMessage(new Error(`bad ${key}`))).toBe(`bad ${REDACTED}`);
     expect(errorMessage(`plain ${key}`)).toBe(`plain ${REDACTED}`);
     expect(errorMessage(undefined)).toBe("undefined");

@@ -993,7 +993,7 @@ function printCodexResetCredit(credit: CodexRateLimitResetCredit, prefix = ""): 
 
 function printCodexUsageSummary(usage: Awaited<ReturnType<typeof refreshCodexUsageForStatus>>): void {
   if (!usage.ok) {
-    console.log(`  unavailable: ${usage.message}`);
+    console.log(`  unavailable: ${scrub(usage.message)}`);
     return;
   }
 
@@ -2405,7 +2405,7 @@ function summarizeChecks(checks: DoctorCheck[]): DoctorReport["summary"] {
 function printDoctorReport(report: DoctorReport): void {
   console.log(`${report.name}: ${report.summary.pass} pass, ${report.summary.warn} warn, ${report.summary.fail} fail`);
   for (const check of report.checks) {
-    console.log(`${check.status.toUpperCase().padEnd(4)}  ${check.name} - ${check.detail}`);
+    console.log(`${check.status.toUpperCase().padEnd(4)}  ${check.name} - ${scrub(check.detail)}`);
   }
 }
 

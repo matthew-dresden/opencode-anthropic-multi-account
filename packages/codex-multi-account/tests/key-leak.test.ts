@@ -47,3 +47,20 @@ describe("an upstream error body that echoes a well-formed key is scrubbed befor
     assertNoKeyIn("reset-credits error", testCase, (thrown as Error).message);
   });
 });
+
+describe("a credential straddling the truncation cut of an upstream error text is still scrubbed (reset credits)", () => {
+  test.each([["plain-text body", false], ["JSON message", true]])("%s", async (_label, asJson) => {
+    const key = fabricateKey(48);
+    const testCase = { label: "straddling key", key, segments: [key], hostRejects: false };
+    // summarizeText cuts at 240 characters (237 + "..."): the key starts 12 characters before the cut.
+    const text = `${"a ".repeat(112)}${"b".repeat(1)}${key}${" tail text".repeat(10)}`;
+    const body = asJson ? JSON.stringify({ error: { message: text } }) : text;
+    const fetchImpl = (async () => new Response(body, { status: 401 })) as unknown as typeof fetch;
+    const thrown = await fetchCodexRateLimitResetCredits({ accessToken: key, chatgptAccountId: "acct", fetchImpl }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(thrown).toBeInstanceOf(Error);
+    assertNoKeyIn("reset-credits error message", testCase, (thrown as Error).message);
+  });
+});

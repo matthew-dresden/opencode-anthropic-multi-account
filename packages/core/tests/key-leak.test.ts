@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { KeyMaterialError } from "opencode-multi-account-core";
 import { MemoryAccountStore, MemoryRequestLogStore, SQLiteAccountStore, SQLiteRequestLogStore } from "../src";
 import { Database } from "../src/sqlite";
@@ -118,6 +118,46 @@ describe("a malformed token is refused on write as well, so the pool cannot lock
         .then(() => undefined, (error: unknown) => error);
       expect(patched).toBeInstanceOf(KeyMaterialError);
       assertNoKeyIn("update refusal", testCase, serializeEverything(patched));
+    }
+  });
+});
+
+describe("the registry follows the credential lifecycle in both account stores (core)", () => {
+  test.each(["memory", "sqlite"] as const)("%s store: rotations and deletions leave only the live credentials registered", async (kind) => {
+    vi.resetModules();
+    const redact = await import("opencode-multi-account-core");
+    const core = await import("../src");
+    const store = kind === "memory" ? new core.MemoryAccountStore() : new core.SQLiteAccountStore(join(dir, "lifecycle.db"));
+    const ACCOUNTS = 12;
+    const live = new Map<string, { access: string; refresh: string }>();
+    const goneOrRotated: string[] = [];
+
+    for (let i = 0; i < ACCOUNTS; i += 1) {
+      const creds = { access: fabricateKey(48), refresh: fabricateKey(48) };
+      const account = await store.create({ provider: "codex", kind: "oauth", credentials: { accessToken: creds.access, refreshToken: creds.refresh } });
+      live.set(account.id, creds);
+    }
+    for (let round = 0; round < 4; round += 1) {
+      for (const [id, creds] of live) {
+        goneOrRotated.push(creds.access, creds.refresh);
+        creds.access = fabricateKey(48);
+        creds.refresh = fabricateKey(48);
+        await store.update(id, { credentialsPatch: { accessToken: creds.access, refreshToken: creds.refresh } });
+      }
+    }
+    for (const id of [...live.keys()].slice(0, 3)) {
+      const creds = live.get(id)!;
+      goneOrRotated.push(creds.access, creds.refresh);
+      live.delete(id);
+      expect(await store.delete(id)).toBe(true);
+    }
+    await store.list();
+
+    expect(redact.registryStats().entries).toBe(live.size * 2);
+    for (const old of goneOrRotated) expect(redact.scrub(old), "a rotated-out or deleted credential must not be retained").toBe(old);
+    for (const creds of live.values()) {
+      expect(redact.scrub(creds.access)).toBe(redact.REDACTED);
+      expect(redact.scrub(creds.refresh)).toBe(redact.REDACTED);
     }
   });
 });

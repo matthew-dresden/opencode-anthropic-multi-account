@@ -38,6 +38,7 @@ import {
   listReadyAccounts,
   readAccountAvailabilityState,
   readRateLimitRetryAt,
+  scrubIfString,
   SQLiteAccountStore,
   summarizeAccountStatus,
   toPublicAccount,
@@ -1291,7 +1292,7 @@ async function handleAdminCodexResetRequest(options: {
     result: toPublicCodexResetConsumeResult(result),
     usage_refresh: usageRefresh.ok
       ? { ok: true }
-      : { ok: false, message: usageRefresh.message, status: usageRefresh.status },
+      : { ok: false, message: scrubIfString(usageRefresh.message), status: usageRefresh.status },
   });
 }
 
@@ -2576,7 +2577,10 @@ function readJsonRecordValue(value: string): Record<string, unknown> | undefined
 // the leading AUTH_FINGERPRINT_HEX_CHARS hex characters of the SHA-256 of the
 // whole header value: no character of the credential (prefix, suffix or
 // substring) is ever stored, and the same credential always maps to the same
-// identifier, so affinity (and persisted sticky sessions) keep working.
+// identifier, so affinity keeps working for sessions persisted from this
+// change on. Rows persisted under the earlier key format (the last 12
+// characters of the header) are orphaned: they are never matched again and
+// this change does not remove them (the sticky-session purge endpoint does).
 const AUTH_FINGERPRINT_HEX_CHARS = 16;
 
 function readAuthFingerprint(headers: Headers): string | undefined {

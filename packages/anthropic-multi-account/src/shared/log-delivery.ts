@@ -1,6 +1,6 @@
 import { ANTHROPIC_OAUTH_ADAPTER } from "./constants";
 import type { PluginClient } from "./types";
-import { redactValue } from "opencode-multi-account-core";
+import { redactValue, scrub } from "opencode-multi-account-core";
 
 export interface LogDeliveryEntry {
   level: "debug" | "info" | "warn" | "error";
@@ -27,6 +27,6 @@ export function deliverLogWithStderrFallback(
       },
     }))
     .catch(() => {
-      process.stderr.write(`[anthropic-multi-account] ${entry.level}: ${entry.message}\n`);
+      process.stderr.write(scrub(`[anthropic-multi-account] ${entry.level}: ${entry.message}\n`));
     });
 }
