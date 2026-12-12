@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { MemoryAccountStore, MemoryRequestLogStore, StickyAccountPool } from "@kyoli-gam/core";
+import { createHash } from "node:crypto";
+import { MemoryAccountStore, MemoryRequestLogStore, StickyAccountPool, StickySessionCorruptError } from "@kyoli-gam/core";
 import { createCodexChatGPTProvider } from "@kyoli-gam/provider-codex-chatgpt";
 import { createGateway } from "../src";
 
@@ -1402,6 +1403,136 @@ describe("admin accounts API", () => {
         expiresAt: expect.any(String),
       }),
     ]);
+  });
+
+  // --- AzDO #2967: typed admin handling of StickySessionCorruptError ---
+
+  it("answers purge with a typed sticky_session_corrupt error that hashes the key instead of echoing it (AzDO 2967)", async () => {
+    // Keys persisted before the #107 fingerprint change embed the last 12
+    // characters of the bearer Authorization header, so the raw key and the
+    // raw updated_at must never reach the response body.
+    const rawKey = "codex:oauth:fallback:c3cr4ft-token-tail:session-a";
+    const corruptUpdatedAt = "not-a-timestamp";
+    const stickySessions = {
+      listStickySessions: () => [],
+      deleteStickySession: () => false,
+      clearStickySessions: () => 0,
+      purgeStickySessions: () => {
+        throw new StickySessionCorruptError([{ key: rawKey, updatedAt: corruptUpdatedAt }], 3);
+      },
+    };
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      stickySessions,
+      providers: [],
+      adminToken: ADMIN_TOKEN,
+    });
+
+    const response = await gateway.fetch(
+      adminRequest("/admin/sticky-sessions/purge", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+    );
+    const text = await response.text();
+
+    expect(response.status).toBe(500);
+    const body = JSON.parse(text) as {
+      error: { type: string; corruptCount: number; purged: number; firstKeyFingerprint: string };
+    };
+    expect(body.error.type).toBe("sticky_session_corrupt");
+    expect(body.error.corruptCount).toBe(1);
+    expect(body.error.purged).toBe(3);
+    expect(text).not.toContain("c3cr4ft-token-tail");
+    expect(text).not.toContain("not-a-timestamp");
+    expect(text).not.toContain(rawKey);
+    // The fingerprint is matchable: sha256 of the full key, first 16 hex
+    // characters, computed over the key listed by GET /admin/sticky-sessions.
+    expect(body.error.firstKeyFingerprint).toBe(
+      createHash("sha256").update(rawKey).digest("hex").slice(0, 16),
+    );
+  });
+
+  it("keeps the healthy purge path intact (the AzDO 2967 guard)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({ provider: "codex", kind: "oauth" });
+    const stickySessions = new StickyAccountPool(accounts);
+    await stickySessions.select({
+      provider: "codex",
+      kind: "oauth",
+      sessionKey: "session-a",
+    });
+    const gateway = createGateway({
+      accounts,
+      stickySessions,
+      providers: [],
+      adminToken: ADMIN_TOKEN,
+    });
+
+    const response = await gateway.fetch(
+      adminRequest("/admin/sticky-sessions/purge", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ maxAgeSeconds: 0 }),
+      }),
+    );
+    const body = (await response.json()) as { deleted_count: number };
+
+    expect(response.status).toBe(200);
+    expect(body.deleted_count).toBe(1);
+  });
+
+  it("marks a corrupt updated_at on the sticky session list instead of silently mapping it to age 0 (AzDO 2967)", async () => {
+    const corruptDate = "not-a-timestamp";
+    const oldDate = new Date(Date.now() - 31 * 60 * 1000).toISOString();
+    const stickySessions = {
+      listStickySessions: () => [
+        {
+          key: "codex:oauth:header:corrupt",
+          provider: "codex" as const,
+          kind: "codex_session" as const,
+          sessionKey: "header:corrupt",
+          accountId: "account-a",
+          createdAt: corruptDate,
+          updatedAt: corruptDate,
+        },
+        {
+          key: "codex:any:prompt_cache:old",
+          provider: "codex" as const,
+          kind: "prompt_cache" as const,
+          sessionKey: "prompt_cache:old",
+          accountId: "account-a",
+          createdAt: oldDate,
+          updatedAt: oldDate,
+        },
+      ],
+      deleteStickySession: () => false,
+      clearStickySessions: () => 0,
+      purgeStickySessions: () => 0,
+    };
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      stickySessions,
+      providers: [],
+      adminToken: ADMIN_TOKEN,
+    });
+
+    const response = await gateway.fetch(adminRequest("/admin/sticky-sessions"));
+    const body = (await response.json()) as {
+      data: Array<{ key: string; corruptUpdatedAt?: boolean; isStale: boolean; expiresAt: string | null }>;
+      corruptUpdatedAtCount?: number;
+    };
+
+    expect(response.status).toBe(200);
+    const corrupt = body.data.find((row) => row.key === "codex:oauth:header:corrupt");
+    expect(corrupt?.corruptUpdatedAt).toBe(true);
+    expect(corrupt?.isStale).toBe(false);
+    expect(corrupt?.expiresAt).toBeNull();
+    const healthy = body.data.find((row) => row.key === "codex:any:prompt_cache:old");
+    expect(healthy?.corruptUpdatedAt).toBe(false);
+    expect(healthy?.isStale).toBe(true);
+    expect(body.corruptUpdatedAtCount).toBe(1);
   });
 
   it("lists and clears request logs", async () => {

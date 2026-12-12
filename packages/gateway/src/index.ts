@@ -40,6 +40,7 @@ import {
   readRateLimitRetryAt,
   scrubIfString,
   SQLiteAccountStore,
+  StickySessionCorruptError,
   summarizeAccountStatus,
   toPublicAccount,
 } from "@kyoli-gam/core";
@@ -934,6 +935,7 @@ async function handleAdminRequest(
       data: filtered,
       total: sessions.length,
       stalePromptCacheCount: decorated.filter((session) => session.kind === "prompt_cache" && session.isStale).length,
+      corruptUpdatedAtCount: decorated.filter((session) => session.corruptUpdatedAt).length,
       hasMore: false,
     });
   }
@@ -970,14 +972,24 @@ async function handleAdminRequest(
     const staleOnly = body?.staleOnly === true;
     // Fail typed (B-W7-79): an unconfigured store answered "cleared 0".
     if (!stickySessions) return adminStoreNotConfiguredResponse("stickySessions", "/admin/sticky-sessions");
-    const deletedCount = stickySessions.purgeStickySessions({
-      maxAgeSeconds: readNumber(body?.maxAgeSeconds) ??
-        (staleOnly ? PROMPT_CACHE_STICKY_TTL_SECONDS : 7 * 24 * 60 * 60),
-      provider,
-      kind: readStickySessionKindValue(typeof body?.kind === "string" ? body.kind : undefined) ??
-        (staleOnly ? "prompt_cache" : undefined),
-      accountId: typeof body?.accountId === "string" ? body.accountId : undefined,
-    });
+    let deletedCount: number;
+    try {
+      deletedCount = stickySessions.purgeStickySessions({
+        maxAgeSeconds: readNumber(body?.maxAgeSeconds) ??
+          (staleOnly ? PROMPT_CACHE_STICKY_TTL_SECONDS : 7 * 24 * 60 * 60),
+        provider,
+        kind: readStickySessionKindValue(typeof body?.kind === "string" ? body.kind : undefined) ??
+          (staleOnly ? "prompt_cache" : undefined),
+        accountId: typeof body?.accountId === "string" ? body.accountId : undefined,
+      });
+    } catch (error) {
+      // Fail typed (AzDO 2967): StickySessionCorruptError previously fell
+      // through to the generic 500, whose body carried the raw error message
+      // - and the raw sticky key, whose pre-fingerprint rows embed the last
+      // 12 characters of the bearer Authorization header.
+      if (error instanceof StickySessionCorruptError) return stickySessionCorruptResponse(error);
+      throw error;
+    }
     return jsonResponse({
       deleted_count: deletedCount,
     });
@@ -2055,6 +2067,7 @@ function filterStickySessions(
 type StickySessionListRecord = ReturnType<StickySessionRegistry["listStickySessions"]>[number];
 
 interface AdminStickySession extends StickySessionListRecord {
+  corruptUpdatedAt: boolean;
   expiresAt: string | null;
   isStale: boolean;
   oldRoutePin: boolean;
@@ -2062,19 +2075,49 @@ interface AdminStickySession extends StickySessionListRecord {
 
 function toAdminStickySession(session: StickySessionListRecord): AdminStickySession {
   const updatedAtMs = Date.parse(session.updatedAt);
-  const ageSeconds = Number.isFinite(updatedAtMs)
-    ? Math.max(0, Math.floor((Date.now() - updatedAtMs) / 1000))
-    : 0;
-  const expiresAt = session.kind === "prompt_cache" && Number.isFinite(updatedAtMs)
+  // Fail loud per row (AzDO 2967): an updated_at that is not a canonical
+  // timestamp cannot be aged, so the row carries corruptUpdatedAt: true
+  // instead of the old silent mapping to age 0 / expiresAt null that made a
+  // corrupt row look like a fresh one.
+  const corruptUpdatedAt = !Number.isFinite(updatedAtMs);
+  const ageSeconds = corruptUpdatedAt
+    ? 0
+    : Math.max(0, Math.floor((Date.now() - updatedAtMs) / 1000));
+  const expiresAt = !corruptUpdatedAt && session.kind === "prompt_cache"
     ? new Date(updatedAtMs + PROMPT_CACHE_STICKY_TTL_SECONDS * 1000).toISOString()
     : null;
 
   return {
     ...session,
+    corruptUpdatedAt,
     expiresAt,
-    isStale: session.kind === "prompt_cache" && ageSeconds >= PROMPT_CACHE_STICKY_TTL_SECONDS,
-    oldRoutePin: ageSeconds >= OLD_ROUTE_PIN_TTL_SECONDS,
+    isStale: !corruptUpdatedAt && session.kind === "prompt_cache" && ageSeconds >= PROMPT_CACHE_STICKY_TTL_SECONDS,
+    oldRoutePin: !corruptUpdatedAt && ageSeconds >= OLD_ROUTE_PIN_TTL_SECONDS,
   };
+}
+
+function stickySessionCorruptResponse(error: StickySessionCorruptError): Response {
+  // AzDO 2967: the typed purge failure. The raw error message carries the
+  // sticky key (pre-fingerprint rows embed the last 12 characters of the
+  // bearer Authorization header), so this response never carries the message,
+  // the key, or the corrupt timestamp - only the counts and the sha256
+  // fingerprint of the full key (first 16 hex characters). Match it by
+  // hashing the keys listed by GET /admin/sticky-sessions the same way.
+  return jsonResponse(
+    {
+      error: {
+        type: "sticky_session_corrupt",
+        message: `Sticky session purge found ${error.corruptCount} row(s) whose updated_at is not a canonical ISO-8601 timestamp; ` +
+          `${error.purged} valid expired row(s) were purged before the failure and the corrupt row(s) remain. ` +
+          "Match firstKeyFingerprint against sha256(key) of the rows listed by GET /admin/sticky-sessions, " +
+          "then delete the row via POST /admin/sticky-sessions/delete or rewrite its updated_at as an ISO-8601 timestamp.",
+        corruptCount: error.corruptCount,
+        purged: error.purged,
+        firstKeyFingerprint: error.firstKeyFingerprint,
+      },
+    },
+    { status: 500 },
+  );
 }
 
 function resolveRoute(pathname: string): GatewayRoute | undefined {
