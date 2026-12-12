@@ -4,10 +4,12 @@
 # Two layers run in the one gitleaks job:
 #   1. Range scan: new findings only (the PR base or the pre-push head up to
 #      HEAD), unbaselined.
-#   2. Baselined full-history scan: scripts/security/scan-history.sh, the same
-#      command as githooks/pre-push, over every ref against the reviewed
-#      .gitleaks-baseline.json. Any finding not in the baseline fails, so a
-#      missing local hook cannot skip the gate. The hook tests run here too.
+#   2. Baselined full-history scan: scripts/security/scan-history.sh, the
+#      full-history backstop over every ref against the reviewed
+#      .gitleaks-baseline.json (the pre-push hook runs the pushed-range scan,
+#      scripts/security/scan-push-range.sh, since AzDO 2982). Any finding not
+#      in the baseline fails, so a missing local hook cannot skip the gate.
+#      The hook tests run here too.
 name: security
 
 on:
@@ -71,7 +73,7 @@ jobs:
           "$RUNNER_TEMP/bin/gitleaks" detect --source . --redact --verbose \
             --log-opts="--no-merges $SCAN_RANGE_BASE..HEAD"
 
-      - name: gitleaks baselined full-history scan (all refs, shared with the pre-push hook)
+      - name: gitleaks baselined full-history scan (all refs, the CI backstop for the hook's pushed-range scan)
         shell: bash
         run: |
           set -euo pipefail
