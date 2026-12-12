@@ -7,6 +7,7 @@ import { showAuthMenu, showManageAccounts, showStrategySelect, printQuotaReport,
 import { createMinimalClient, getAccountLabel } from "../shared/utils";
 import { AccountStore } from "../accounts/store";
 import { loginWithOAuth } from "../oauth/anthropic-oauth";
+import { createEmptyPoolAuth } from "../v241/empty-auth";
 import { randomUUID } from "node:crypto";
 import { captureRateLimitRevision, errorMessage } from "opencode-multi-account-core";
 import type { ManagedAccount, OAuthCredentials, PluginClient, StoredAccount } from "../shared/types";
@@ -328,8 +329,10 @@ async function loadManagerFromDisk(client?: PluginClient): Promise<AccountManage
   const store = new AccountStore();
   const stored = await store.load();
   if (stored.accounts.length === 0) return null;
-  const emptyAuth: OAuthCredentials = { type: "oauth", refresh: "", access: "", expires: 0 };
-  return AccountManager.create(store, emptyAuth, client);
+  // The shared empty-pool-auth builder (AzDO 2940): the plugin's pool-auth
+  // seed now has one literal in this package (the builder, carrying the plugin
+  // methodID) instead of a hand-rolled copy here.
+  return AccountManager.create(store, createEmptyPoolAuth(), client);
 }
 
 async function runAccountManagementMenu(
