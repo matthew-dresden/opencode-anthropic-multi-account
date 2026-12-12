@@ -493,8 +493,7 @@ describe("v241 refresh - store write-back edge cases", () => {
     expect(stored.expiresAt).toBe(expiresAt);
   });
 
-  test("returns the pool's newer credential when the pool rotated while the refresh ran, instead of clobbering it with the loser's patch (AzDO 2940)", async () => {
-    const store = new AccountStore();
+  test("returns the pool's newer credential when the pool rotated while the refresh ran, instead of clobbering it with the loser's patch (AzDO 2940)", async () => {    const store = new AccountStore();
     await store.addAccount(POOLED_ACCOUNT);
     const { createRefresh } = await import("../../src/v241/authorize");
     const refresh = createRefresh({
@@ -523,6 +522,44 @@ describe("v241 refresh - store write-back edge cases", () => {
     const stored = (await readStorageFile(testDir)).accounts[0]!;
     expect(stored.accessToken).toBe("concurrent-access-token");
     expect(stored.refreshToken).toBe("concurrent-refresh-token");
+  });
+
+  test("a pool entry that disappears before the store's refresh lock admits the call fails typed without consuming a token (AzDO 2940)", async () => {
+    const store = new AccountStore();
+    await store.addAccount(POOLED_ACCOUNT);
+    const { createRefresh } = await import("../../src/v241/authorize");
+    let refreshCalls = 0;
+    const refresh = createRefresh({
+      refreshTokenFn: async () => {
+        refreshCalls += 1;
+        return { ok: true as const, patch: { accessToken: "new-access-token", expiresAt: Date.now() + 7_200_000, refreshToken: "new-refresh-token" } };
+      },
+      client: createMockClient(),
+    });
+    // The entry vanishes in the window between the pre-check snapshot and the
+    // store's refresh lock: the pre-check still yields the credential snapshot,
+    // but the lock's re-read finds the entry gone.
+    const originalReadCredentials = AccountStore.prototype.readCredentials;
+    const readCredentialsSpy = vi.spyOn(AccountStore.prototype, "readCredentials");
+    readCredentialsSpy.mockImplementation(async function (this: unknown, uuid: string) {
+      const credentials = await originalReadCredentials.call(this, uuid);
+      await store.removeAccount(uuid);
+      return credentials;
+    });
+
+    const failure = await refresh(CREDENTIAL).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(TokenRefreshError);
+    const message = (failure as Error).message;
+    expect(message).toMatch(/disappeared before the refresh ran/);
+    expect(message).toMatch(/no refresh was attempted/);
+    expect(message).toMatch(/Remediation:/);
+    expect(refreshCalls).toBe(0);
+    expect((await readStorageFile(testDir)).accounts).toHaveLength(0);
+    readCredentialsSpy.mockRestore();
   });
 });
 

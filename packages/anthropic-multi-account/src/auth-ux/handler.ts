@@ -329,8 +329,9 @@ async function loadManagerFromDisk(client?: PluginClient): Promise<AccountManage
   const store = new AccountStore();
   const stored = await store.load();
   if (stored.accounts.length === 0) return null;
-  // The shared empty-pool-auth builder (AzDO 2940): one empty-auth literal in
-  // the codebase instead of a third hand-rolled copy.
+  // The shared empty-pool-auth builder (AzDO 2940): the plugin's pool-auth
+  // seed now has one literal in this package (the builder, carrying the plugin
+  // methodID) instead of a hand-rolled copy here.
   return AccountManager.create(store, createEmptyPoolAuth(), client);
 }
 

@@ -255,15 +255,20 @@ export function createRefresh(deps: RefreshDeps): (credential: CredentialOAuth) 
     );
 
     // A vanished pool entry is its own failure, distinct from a refresh the
-    // endpoint refused: the entry was removed (by a concurrent process) while
-    // the refresh ran or between the pre-check and the store lock, so the
-    // rotated tokens have nowhere to land.
+    // endpoint refused. It vanished either before the store's refresh lock
+    // admitted this call (the store's permanent not-found: no refresh ran, no
+    // token was consumed) or while the refresh was in flight (the rotated
+    // tokens had nowhere to land); both fail typed with the remediation.
     if (!account) {
-      throw new TokenRefreshError(
-        "v241 refresh: the pool entry disappeared while the refresh was in flight, so the rotated refresh token could not be stored. "
-          + `Remediation: ${RE_LOGIN_REMEDIATION}.`,
-      );
+      const vanishedReason = result.ok || !result.permanent
+        ? "v241 refresh: the pool entry disappeared while the refresh was in flight, so the rotated refresh token could not be stored. "
+        : "v241 refresh: the pool entry disappeared before the refresh ran (the store's refresh lock did not admit the call), so no refresh was attempted and no token was consumed. ";
+      throw new TokenRefreshError(`${vanishedReason}Remediation: ${RE_LOGIN_REMEDIATION}.`);
     }
+    // The classified detail (status + endpoint message) is logged by the refresh
+    // routine itself (src/oauth/token.ts, fail-loud on the app channel); the result
+    // carries only the permanence class, so the host-facing error names the class
+    // and points at the log.
     if (!result.ok) {
       const failureClass = result.permanent ? "permanent" : "transient";
       throw new TokenRefreshError(
