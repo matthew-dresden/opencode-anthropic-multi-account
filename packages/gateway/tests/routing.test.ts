@@ -15,6 +15,7 @@ import type {
   ProviderId,
 } from "@kyoli-gam/core";
 import { MemoryAccountStore } from "@kyoli-gam/core";
+import { handleCodexClaudeBridgeRequest } from "../src/codex-claude-bridge";
 import { createGateway, serveGateway } from "../src";
 
 describe("gateway routing", () => {
@@ -2312,7 +2313,7 @@ describe("gateway routing", () => {
     expect(JSON.stringify(corrupt.events.find((event) => event.event === "response.failed")?.data)).toContain("(7 bytes)");
   });
 
-  const corruptFrameData = ["[1,2]", "42", '"text"', "null", "true", "false", "-1", "not json", "[truncated"];
+  const corruptFrameData = ["[1,2]", "42", '"text"', "null", "true", "false", "-1", "0", "not json", "[truncated"];
   const corruptFrameFraming = [
     { label: "terminated", tail: ["", "event: message_stop", sseMessageStop, "", ""] },
     { label: "unterminated at EOF", tail: [] },
@@ -2344,6 +2345,221 @@ describe("gateway routing", () => {
       });
     }
   }
+
+  // --- AzDO #2966: gateway bridge failure-path hardening ---
+
+  const streamedToolCallStart =
+    'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_partial","name":"shell_command","input":{}}}';
+  const streamedToolCallDelta =
+    `data: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"cm' } })}`;
+
+  const unfinishedToolCallFrames: Array<{ label: string; lines: string[] }> = [
+    {
+      label: "a corrupt frame while the call is still streaming",
+      lines: [
+        "event: message_start", sseMessageStart, "",
+        "event: content_block_start", streamedToolCallStart, "",
+        "event: content_block_delta", streamedToolCallDelta, "",
+        "event: content_block_delta", "data: {broken", "",
+        "event: message_stop", sseMessageStop, "",
+        "",
+      ],
+    },
+    {
+      label: "the stream ending before the call stops",
+      lines: [
+        "event: message_start", sseMessageStart, "",
+        "event: content_block_start", streamedToolCallStart, "",
+        "event: content_block_delta", streamedToolCallDelta, "",
+        "",
+      ],
+    },
+  ];
+
+  for (const { label, lines } of unfinishedToolCallFrames) {
+    it(`omits the started-but-unfinished function_call item from the response.failed output when ${label}, so no incomplete call is executable (AzDO 2966)`, async () => {
+      const { events } = await bridgeStreamEvents(lines);
+
+      const failed = events.find((event) => event.event === "response.failed");
+      expect(failed).toBeDefined();
+      expect(failed?.data).toMatchObject({
+        response: { status: "failed", error: { type: "upstream_error" } },
+      });
+      const output = (failed?.data.response as { output: Array<Record<string, unknown>> }).output;
+      expect(output.find((item) => item.type === "function_call")).toBeUndefined();
+    });
+  }
+
+  it("keeps a completed function_call item in the response.failed output (the AzDO 2966 guard)", async () => {
+    const { events } = await bridgeStreamEvents(streamedToolUse("{}", ['{"cmd":"ls"}']).concat([
+      "event: error",
+      'data: {"type":"error","error":{"type":"overloaded_error","message":"late failure"}}',
+      "",
+      "",
+    ]));
+
+    const failed = events.find((event) => event.event === "response.failed");
+    expect(failed).toBeDefined();
+    const output = (failed?.data.response as { output: Array<Record<string, unknown>> }).output;
+    expect(output.find((item) => item.type === "function_call")).toMatchObject({
+      call_id: "toolu_1",
+      name: "shell_command",
+      arguments: '{"cmd":"ls"}',
+    });
+  });
+
+  it("fails the stream when a tool call stops with arguments that are not a JSON object instead of completing a broken call (AzDO 2966)", async () => {
+    const { text, events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: content_block_start", streamedToolCallStart, "",
+      "event: content_block_delta", streamedToolCallDelta, "",
+      "event: content_block_stop", 'data: {"type":"content_block_stop","index":0}', "",
+      "event: message_stop", sseMessageStop, "",
+      "",
+    ]);
+
+    const names = events.map((event) => event.event);
+    expect(names.filter((name) => name === "response.failed")).toHaveLength(1);
+    expect(names).not.toContain("response.completed");
+    expect(names).not.toContain("response.function_call_arguments.done");
+    expect(names).not.toContain("response.output_item.done");
+    const failed = events.find((event) => event.event === "response.failed");
+    expect(failed?.data).toMatchObject({
+      response: { status: "failed", error: { type: "upstream_error" } },
+    });
+    expect(JSON.stringify(failed?.data)).toContain("not a valid JSON object");
+    expect(JSON.stringify(failed?.data)).toContain("(4 bytes)");
+    expect(text).not.toContain("response.function_call_arguments.done");
+  });
+
+  it("cancels the upstream reader after a terminal stream failure instead of draining it (AzDO 2966)", async () => {
+    let canceled: unknown;
+    let pulls = 0;
+    const encoder = new TextEncoder();
+    const upstream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) {
+          controller.enqueue(encoder.encode(["event: message_start", sseMessageStart, "", ""].join("\n")));
+        }
+        if (pulls === 2) {
+          controller.enqueue(encoder.encode([
+            "event: content_block_start", streamedToolCallStart, "",
+            "event: content_block_delta", "data: {broken", "", "",
+          ].join("\n")));
+        }
+        // Never closes on its own: an upstream that stays open is what makes
+        // cancellation observable. A bridge that only stops at exhaustion
+        // would read here forever, so this test times out instead of passing.
+      },
+      cancel(reason) {
+        canceled = reason;
+      },
+    });
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      providers: [claudeBridgeProvider(async () =>
+        new Response(upstream, { headers: { "content-type": "text/event-stream" } }))],
+    });
+
+    const response = await gateway.fetch(codexBridgeRequest({ input: "hi" }));
+    expect(response.status).toBe(200);
+    const text = await response.text();
+
+    expect(text).toContain("response.failed");
+    expect(text).not.toContain("response.completed");
+    expect(canceled).toBeDefined();
+    expect(pulls).toBeLessThanOrEqual(3);
+  });
+
+  it("fails the stream when the SSE frame buffer grows past the default cap instead of buffering without bound (AzDO 2966)", async () => {
+    const oversized = `oversized-frame-marker-${"x".repeat(1024 * 1024 + 16)}`;
+    const { text, events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      `data: ${oversized}`,
+      "",
+    ]);
+
+    const names = events.map((event) => event.event);
+    expect(names).not.toContain("response.completed");
+    const failed = events.find((event) => event.event === "response.failed");
+    expect(failed?.data).toMatchObject({
+      response: { status: "failed", error: { type: "upstream_error" } },
+    });
+    expect(JSON.stringify(failed?.data)).toContain("exceeded 1048576 bytes");
+    expect(text).not.toContain("oversized-frame-marker");
+  });
+
+  function bridgeRequest(body: Record<string, unknown>): Request {
+    return new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "kyoli-claude/claude-sonnet-4-5", ...body }),
+    });
+  }
+
+  function directBridgeContext(body: Record<string, unknown>): GatewayRequestContext {
+    const bodyWithModel = { model: "kyoli-claude/claude-sonnet-4-5", ...body };
+    return {
+      request: bridgeRequest(bodyWithModel),
+      route: "/backend-api/codex/responses",
+      sessionKey: "test-session",
+      body: bodyWithModel,
+      model: "kyoli-claude/claude-sonnet-4-5",
+    };
+  }
+
+  it("honors a smaller maxSseFrameBytes input, failing oversized frames and completing frames under it (AzDO 2966)", async () => {
+    const oversized = `direct-cap-marker-${"y".repeat(2048)}`;
+    const failedResponse = await handleCodexClaudeBridgeRequest({
+      context: directBridgeContext({ input: "hi" }),
+      provider: claudeBridgeProvider(async () =>
+        new Response(["event: message_start", sseMessageStart, "", `data: ${oversized}`, ""].join("\n"),
+          { headers: { "content-type": "text/event-stream" } })),
+      limits: { maxSseFrameBytes: 1024 },
+    });
+    const failedText = await failedResponse.text();
+    expect(failedText).toContain("exceeded 1024 bytes");
+    expect(failedText).not.toContain("response.completed");
+    expect(failedText).not.toContain("direct-cap-marker");
+
+    const completedResponse = await handleCodexClaudeBridgeRequest({
+      context: directBridgeContext({ input: "hi" }),
+      provider: claudeBridgeProvider(async () =>
+        sseResponse([
+          "event: message_start", sseMessageStart, "",
+          "event: content_block_start", sseBlockStart, "",
+          "event: content_block_delta", 'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"whole"}}', "",
+          "event: message_stop", sseMessageStop, "", "",
+        ])),
+      limits: { maxSseFrameBytes: 1024 },
+    });
+    const completedText = await completedResponse.text();
+    expect(completedText).toContain("response.completed");
+    expect(completedText).not.toContain("response.failed");
+  });
+
+  it("honors a smaller maxEchoedIdentifierLength input when bounding an echoed call_id (AzDO 2966)", async () => {
+    const response = await handleCodexClaudeBridgeRequest({
+      context: directBridgeContext({
+        input: [{
+          type: "function_call",
+          call_id: "c".repeat(100),
+          name: "n".repeat(100),
+          arguments: "{not json",
+        }],
+        stream: false,
+      }),
+      provider: claudeBridgeProvider(async () =>
+        Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] })),
+      limits: { maxEchoedIdentifierLength: 8 },
+    });
+
+    expect(response.status).toBe(400);
+    const payload = (await response.json()) as { error: { message: string } };
+    expect(payload.error.message).toContain("cccccccc\u2026");
+    expect(payload.error.message.length).toBeLessThan(300);
+  });
 
   it("emits output_index 1 on every tool event of a tool_use block that follows a text block (the B-W7-139.6 producer guard)", async () => {
     const delta = (index: number, delta: Record<string, unknown>) => [
