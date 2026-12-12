@@ -492,6 +492,38 @@ describe("v241 refresh - store write-back edge cases", () => {
     expect(stored.refreshToken).toBe("fixture-refresh-token");
     expect(stored.expiresAt).toBe(expiresAt);
   });
+
+  test("returns the pool's newer credential when the pool rotated while the refresh ran, instead of clobbering it with the loser's patch (AzDO 2940)", async () => {
+    const store = new AccountStore();
+    await store.addAccount(POOLED_ACCOUNT);
+    const { createRefresh } = await import("../../src/v241/authorize");
+    const refresh = createRefresh({
+      refreshTokenFn: async () => {
+        // A concurrent refresh wins the race while this call is on the wire:
+        // the pool rotates to newer credentials before this call's patch lands.
+        await store.mutateAccount("uuid-1", (account) => {
+          account.accessToken = "concurrent-access-token";
+          account.refreshToken = "concurrent-refresh-token";
+          account.expiresAt = Date.now() + 9_000_000;
+        });
+        return {
+          ok: true as const,
+          patch: { accessToken: "loser-access-token", expiresAt: Date.now() + 7_200_000, refreshToken: "loser-refresh-token" },
+        };
+      },
+      client: createMockClient(),
+    });
+
+    const next = await refresh(CREDENTIAL);
+
+    // The loser's patch must not clobber the concurrent rotation: the host
+    // receives the pool's newer credential, and the pool keeps it.
+    expect(next.access).toBe("concurrent-access-token");
+    expect(next.refresh).toBe("concurrent-refresh-token");
+    const stored = (await readStorageFile(testDir)).accounts[0]!;
+    expect(stored.accessToken).toBe("concurrent-access-token");
+    expect(stored.refreshToken).toBe("concurrent-refresh-token");
+  });
 });
 
 describe("v241 refresh - classified refusal surface (P2 #2870)", () => {
