@@ -48,7 +48,6 @@ push_input=$(cat)
 [ -n "$push_input" ] || exit 0
 
 tips=""
-pushed_refs=""
 while read -r local_ref local_sha remote_ref remote_sha; do
   # A deletion (all-zeros local sha) transfers no content: nothing to scan.
   case "$local_sha" in
@@ -68,7 +67,6 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       ;;
   esac
   tips="$tips $local_sha"
-  pushed_refs="$pushed_refs $local_ref "
 done <<EOF
 $push_input
 EOF

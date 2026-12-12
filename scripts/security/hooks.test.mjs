@@ -287,8 +287,13 @@ function pushLine(repo, { localRef = "refs/heads/main", localSha = "HEAD", remot
 describe("githooks/pre-push", () => {
   it("passes when nothing is pushed (empty stdin) on the baselined state", async () => {
     const { repo } = await makeBaselinedRepo("hook-empty-stdin");
+    // An unbaselined finding on an off-range ref: if either early exit were
+    // removed and the hook scanned anything at all, this would block.
+    const offSecret = generateSecretValue();
+    await commitOffMain(repo, "branch", "off.conf", secretLine(offSecret));
     const result = run("sh", [prePushHook], repo.ctx);
     assert.equal(result.status, 0, output(result));
+    assert.doesNotMatch(output(result), /leaks found|commits scanned/, "gitleaks must not have run");
   });
 
   it("passes on the baselined state and blocks a new finding carried by the pushed range", async () => {
@@ -347,6 +352,17 @@ describe("githooks/pre-push", () => {
     assert.equal(result.status, 1, output(result));
     assert.match(output(result), /leaks found: 1\b/);
     assert.match(output(result), /PUSH BLOCKED/);
+    assert.ok(!output(result).includes(fresh), "hook output must not contain the secret value");
+  });
+
+  it("passes a push of only deletions without scanning", async () => {
+    const { repo } = await makeBaselinedRepo("hook-only-deletions");
+    const result = run("sh", [prePushHook], {
+      ...repo.ctx,
+      input: `refs/tags/gone ${ALL_ZEROS} refs/tags/gone ${ALL_ZEROS}\n`,
+    });
+    assert.equal(result.status, 0, output(result));
+    assert.doesNotMatch(output(result), /leaks found|commits scanned/, "gitleaks must not have run");
   });
 
   it("passes a clean creation push in a clone holding several unrelated finding-bearing refs (AzDO 2982)", async () => {
@@ -398,6 +414,103 @@ describe("githooks/pre-push", () => {
     assert.match(output(result), /leaks found: 1\b/);
     assert.match(output(result), /PUSH BLOCKED/);
     assert.ok(!output(result).includes(fresh), "hook output must not contain the secret value");
+  });
+
+  it("passes a creation push in a clone whose fetched remote-tracking refs carry findings (AzDO 2982)", async () => {
+    const { repo } = await makeBaselinedRepo("hook-multi-remote");
+    // Two fetched remote-tracking refs, EACH carrying a finding: the correct
+    // script excludes both (>=2 exclusions, one --not) and passes; a script
+    // with per-exclusion --not toggles flips the second ref back into the
+    // scan and blocks. This is also the only non-degenerate exercise of the
+    // remote-tracking exclusion loop and its sha normalization.
+    const originA = await makeRepo("hook-multi-remote-a");
+    const originB = await makeRepo("hook-multi-remote-b");
+    const secretA = generateSecretValue();
+    await commitFile(originA, "a.conf", secretLine(secretA), "origin-a finding");
+    const secretB = generateSecretValue();
+    await commitFile(originB, "b.conf", secretLine(secretB), "origin-b finding");
+    mustRun("git", ["fetch", "--quiet", originA.dir, "main:refs/remotes/origin/a"], repo.ctx);
+    mustRun("git", ["fetch", "--quiet", originB.dir, "main:refs/remotes/origin/b"], repo.ctx);
+    await commitFile(repo, "clean.txt", "hello\n", "clean work on top");
+
+    const result = run("sh", [prePushHook], { ...repo.ctx, input: pushLine(repo, { remoteSha: ALL_ZEROS }) });
+    assert.equal(result.status, 0, `remote-known findings must not block: ${output(result)}`);
+    assert.ok(!output(result).includes(secretA), "hook output must not contain the secret value");
+    assert.ok(!output(result).includes(secretB), "hook output must not contain the secret value");
+  });
+
+  it("blocks a genuinely new finding beyond the fetched remote-tracking refs (AzDO 2982)", async () => {
+    const { repo } = await makeBaselinedRepo("hook-remote-new-finding");
+    const origin = await makeRepo("hook-remote-new-finding-origin");
+    await commitFile(origin, "origin.txt", "hello\n", "origin clean");
+    mustRun("git", ["fetch", "--quiet", origin.dir, "main:refs/remotes/origin/main"], repo.ctx);
+    const fresh = generateSecretValue();
+    await commitFile(repo, "fresh.conf", secretLine(fresh), "fresh finding beyond fetched");
+
+    const result = run("sh", [prePushHook], { ...repo.ctx, input: pushLine(repo, { remoteSha: ALL_ZEROS }) });
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /leaks found: 1\b/);
+    assert.match(output(result), /PUSH BLOCKED/);
+    assert.ok(!output(result).includes(fresh), "hook output must not contain the secret value");
+  });
+
+  it("scans a creation-style push whose remote sha is unknown to this clone (AzDO 2982)", async () => {
+    const { repo } = await makeBaselinedRepo("hook-unknown-remote");
+    const fresh = generateSecretValue();
+    await commitFile(repo, "fresh.conf", secretLine(fresh), "fresh finding");
+    // Valid hex, but no such object exists here: the update branch's
+    // cat-file probe fails and the line must fall back to the creation
+    // branch, scanning the pushed tip.
+    const absentSha = "e".repeat(40);
+    const result = run("sh", [prePushHook], {
+      ...repo.ctx,
+      input: pushLine(repo, { remoteSha: absentSha }),
+    });
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /leaks found: 1\b/);
+    assert.match(output(result), /PUSH BLOCKED/);
+    assert.ok(!output(result).includes(fresh), "hook output must not contain the secret value");
+  });
+
+  it("fails fast on a malformed local sha and performs no scan", async () => {
+    const { repo } = await makeBaselinedRepo("hook-bad-local-sha");
+    const badSha = "g".repeat(40);
+    const result = run("sh", [prePushHook], {
+      ...repo.ctx,
+      input: `refs/heads/main ${badSha} refs/heads/main ${ALL_ZEROS}\n`,
+    });
+    assert.notEqual(result.status, 0, output(result));
+    assert.match(output(result), /malformed pre-push line/);
+    assert.doesNotMatch(output(result), /leaks found|commits scanned/, "gitleaks must not have run");
+  });
+
+  it("fails fast on a malformed remote sha and performs no scan", async () => {
+    const { repo } = await makeBaselinedRepo("hook-bad-remote-sha");
+    const localSha = mustRun("git", ["rev-parse", "HEAD"], repo.ctx).stdout.trim();
+    const badSha = "z".repeat(40);
+    const result = run("sh", [prePushHook], {
+      ...repo.ctx,
+      input: `refs/heads/main ${localSha} refs/heads/main ${badSha}\n`,
+    });
+    assert.notEqual(result.status, 0, output(result));
+    assert.match(output(result), /malformed pre-push line/);
+    assert.doesNotMatch(output(result), /leaks found|commits scanned/, "gitleaks must not have run");
+  });
+
+  it("blocks and names gitleaks when gitleaks is not on PATH", async () => {
+    const { repo } = await makeBaselinedRepo("hook-no-gitleaks");
+    // The hook itself needs dirname and cat besides sh and git; only the
+    // scanner (gitleaks) is removed from PATH.
+    const binDir = await pathWithoutGitleaks(["dirname", "cat"]);
+    const result = run("sh", [prePushHook], {
+      cwd: repo.dir,
+      env: { ...repo.ctx.env, PATH: binDir },
+      input: pushLine(repo, { remoteSha: ALL_ZEROS }),
+    });
+    assert.notEqual(result.status, 0, output(result));
+    assert.match(output(result), /gitleaks is not on PATH/);
+    assert.match(output(result), /PUSH BLOCKED/);
+    assert.doesNotMatch(output(result), /leaks found|commits scanned/, "gitleaks must not have run");
   });
 });
 
