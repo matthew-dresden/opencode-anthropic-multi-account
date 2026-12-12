@@ -201,6 +201,7 @@ export async function handleCodexClaudeBridgeRequest(
 export async function handleCodexClaudeBridgeWebSocket(input: {
   context: GatewayWebSocketContext;
   provider: ProviderAdapter;
+  limits?: CodexClaudeBridgeLimits;
 }): Promise<void> {
   await input.context.websocket.accept({
     "x-codex-turn-state": input.context.request.headers.get("x-codex-turn-state") ?? randomUUID(),
@@ -249,6 +250,7 @@ export async function handleCodexClaudeBridgeWebSocket(input: {
         model: readString(body.model),
       },
       provider: input.provider,
+      limits: input.limits,
     });
     await sendResponseOverWebSocket(input.context, response);
   }
@@ -706,12 +708,12 @@ function convertAnthropicStreamToResponsesStream(
         const next = await reader.read();
         if (next.done) {
           buffer += decoder.decode();
-          const finalEvents = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state));
+          const finalEvents = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state, limits.maxSseFrameBytes));
           for (const event of finalEvents.frames) controller.enqueue(encoder.encode(event));
           // An unterminated final frame is still a frame: a comment-only or
           // whitespace tail carries no data and is ignored, a valid one is
           // processed, and a truncated one fails the stream as corrupt.
-          for (const event of convertAnthropicFrame(finalEvents.remainder, state)) {
+          for (const event of convertAnthropicFrame(finalEvents.remainder, state, limits.maxSseFrameBytes)) {
             controller.enqueue(encoder.encode(event));
           }
           if (!state.failed && state.messageStopped) {
@@ -731,10 +733,18 @@ function convertAnthropicStreamToResponsesStream(
         }
 
         buffer += decoder.decode(next.value, { stream: true });
-        const events = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state));
+        const events = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state, limits.maxSseFrameBytes));
         buffer = events.remainder;
 
-        if (!state.failed && byteEncoder.encode(events.remainder).length > limits.maxSseFrameBytes) {
+        // bytes <= 3 * UTF-16 code units for any string (BMP characters take
+        // at most 3 UTF-8 bytes, astral pairs 4 bytes per 2 units), so the
+        // exact byte count is only measured when the cheap bound may exceed
+        // the cap - not on every pull of a well-behaved stream.
+        if (
+          !state.failed
+          && events.remainder.length * 3 > limits.maxSseFrameBytes
+          && byteEncoder.encode(events.remainder).length > limits.maxSseFrameBytes
+        ) {
           // AzDO #2966: a frame with no separator must not grow the read
           // buffer without bound. Fail typed and report only the configured
           // cap, never the buffered content.
@@ -809,11 +819,22 @@ function drainAnthropicFrames(
   }
 }
 
-function convertAnthropicFrame(frame: string, state: StreamState): string[] {
+function convertAnthropicFrame(frame: string, state: StreamState, maxFrameBytes: number): string[] {
   const data = readSseData(frame);
   if (!data || data === "[DONE]") return [];
 
   if (state.failed) return [];
+
+  // AzDO #2966: a single terminated frame is bounded too - a huge data line
+  // with a separator never trips the read-buffer cap, but it must not be
+  // parsed either. Only the byte count is reported, never the frame content.
+  if (byteEncoder.encode(data).length > maxFrameBytes) {
+    state.failed = true;
+    return [failedResponseEvent(state, normalizeBridgeFailure(
+      undefined,
+      `Claude bridge SSE data frame exceeded ${maxFrameBytes} bytes; failing the stream.`,
+    ))];
+  }
 
   const payload = readRecordFromJson(data);
   if (!payload) {
@@ -836,6 +857,16 @@ function convertAnthropicFrame(frame: string, state: StreamState): string[] {
     return [];
   }
   if (type === "message_stop") {
+    if (state.unfinishedFunctionCallItemIndexes.size > 0) {
+      // AzDO #2966: message_stop with an open tool call is a truncated
+      // message. Completing it would hand the client a function_call item
+      // whose arguments default to "{}"; the stream fails typed instead.
+      state.failed = true;
+      return [failedResponseEvent(state, normalizeBridgeFailure(
+        undefined,
+        `Claude bridge stream reached message_stop with ${state.unfinishedFunctionCallItemIndexes.size} tool call(s) still streaming; failing the stream.`,
+      ))];
+    }
     state.messageStopped = true;
     return [];
   }

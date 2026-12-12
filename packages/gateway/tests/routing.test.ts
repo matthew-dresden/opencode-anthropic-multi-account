@@ -15,7 +15,7 @@ import type {
   ProviderId,
 } from "@kyoli-gam/core";
 import { MemoryAccountStore } from "@kyoli-gam/core";
-import { handleCodexClaudeBridgeRequest } from "../src/codex-claude-bridge";
+import { handleCodexClaudeBridgeRequest, handleCodexClaudeBridgeWebSocket } from "../src/codex-claude-bridge";
 import { createGateway, serveGateway } from "../src";
 
 describe("gateway routing", () => {
@@ -2429,6 +2429,8 @@ describe("gateway routing", () => {
     });
     expect(JSON.stringify(failed?.data)).toContain("not a valid JSON object");
     expect(JSON.stringify(failed?.data)).toContain("(4 bytes)");
+    expect(JSON.stringify(failed?.data)).not.toContain('{"cm');
+    expect(names.at(-1)).toBe("response.failed");
     expect(text).not.toContain("response.function_call_arguments.done");
   });
 
@@ -2559,6 +2561,111 @@ describe("gateway routing", () => {
     const payload = (await response.json()) as { error: { message: string } };
     expect(payload.error.message).toContain("cccccccc\u2026");
     expect(payload.error.message.length).toBeLessThan(300);
+  });
+
+  it("rejects invalid limits inputs with a TypeError before any provider call, naming the field (AzDO 2966)", async () => {
+    let providerCalled = false;
+    const provider = claudeBridgeProvider(async () => {
+      providerCalled = true;
+      return Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] });
+    });
+
+    for (const field of ["maxSseFrameBytes", "maxEchoedIdentifierLength"] as const) {
+      for (const value of [0, -1, NaN, Infinity]) {
+        try {
+          await handleCodexClaudeBridgeRequest({
+            context: directBridgeContext({ input: "hi" }),
+            provider,
+            limits: { [field]: value },
+          });
+          expect.unreachable(`limits ${field}=${String(value)} must be rejected`);
+        } catch (error) {
+          expect(error, `${field}=${String(value)}`).toBeInstanceOf(TypeError);
+          expect((error as TypeError).message, `${field}=${String(value)}`).toContain(field);
+        }
+      }
+    }
+    expect(providerCalled).toBe(false);
+  });
+
+  it("honors a smaller maxEchoedIdentifierLength on the WebSocket bridge path (AzDO 2966)", async () => {
+    const websocket = fakeWebSocket([
+      {
+        type: "text",
+        data: JSON.stringify({
+          type: "response.create",
+          response: {
+            model: "kyoli-claude/claude-sonnet-4-5",
+            input: [{
+              type: "function_call",
+              call_id: "c".repeat(100),
+              name: "n",
+              arguments: "{not json",
+            }],
+            stream: false,
+          },
+        }),
+      },
+      { type: "close" },
+    ]);
+    await handleCodexClaudeBridgeWebSocket({
+      context: {
+        websocket,
+        request: new Request("http://127.0.0.1:2021/backend-api/codex/responses", {
+          headers: { "x-codex-session-id": "ws-limits" },
+        }),
+        route: "/backend-api/codex/responses",
+        sessionKey: "header:ws-limits",
+      },
+      provider: claudeBridgeProvider(async () =>
+        Response.json({ id: "msg_x", model: "claude-sonnet-4-5", content: [] })),
+      limits: { maxEchoedIdentifierLength: 4 },
+    });
+
+    expect(websocket.accepted).toBe(true);
+    const sent = websocket.sentText.join("\n");
+    expect(sent).toContain("invalid_request");
+    expect(sent).toContain("cccc\u2026");
+    expect(sent).not.toContain("c".repeat(100));
+  });
+
+  it("fails the stream when message_stop arrives while a tool call is still streaming instead of completing a {}-argument call (AzDO 2966)", async () => {
+    const { events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      "event: content_block_start", streamedToolCallStart, "",
+      "event: content_block_delta", streamedToolCallDelta, "",
+      "event: message_stop", sseMessageStop, "",
+      "",
+    ]);
+
+    const names = events.map((event) => event.event);
+    expect(names.filter((name) => name === "response.failed")).toHaveLength(1);
+    expect(names).not.toContain("response.completed");
+    const failed = events.find((event) => event.event === "response.failed");
+    expect(failed?.data).toMatchObject({
+      response: { status: "failed", error: { type: "upstream_error" } },
+    });
+    const output = (failed?.data.response as { output: Array<Record<string, unknown>> }).output;
+    expect(output.find((item) => item.type === "function_call")).toBeUndefined();
+  });
+
+  it("fails the stream when a single terminated data frame exceeds the frame-size cap (AzDO 2966)", async () => {
+    const oversized = `{"padding":"oversized-frame-marker-${"p".repeat(1024 * 1024 + 16)}"}`;
+    const { text, events } = await bridgeStreamEvents([
+      "event: message_start", sseMessageStart, "",
+      `data: ${oversized}`,
+      "",
+      "event: message_stop", sseMessageStop, "", "",
+    ]);
+
+    const names = events.map((event) => event.event);
+    expect(names).not.toContain("response.completed");
+    const failed = events.find((event) => event.event === "response.failed");
+    expect(failed?.data).toMatchObject({
+      response: { status: "failed", error: { type: "upstream_error" } },
+    });
+    expect(JSON.stringify(failed?.data)).toContain("exceeded 1048576 bytes");
+    expect(text).not.toContain("oversized-frame-marker");
   });
 
   it("emits output_index 1 on every tool event of a tool_use block that follows a text block (the B-W7-139.6 producer guard)", async () => {
