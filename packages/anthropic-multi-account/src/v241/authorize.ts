@@ -243,7 +243,8 @@ export function createRefresh(deps: RefreshDeps): (credential: CredentialOAuth) 
     const credentials = await store.readCredentials(accountId);
     if (!credentials) {
       throw new TokenRefreshError(
-        "v241 refresh: the pool entry disappeared before the refresh ran, so no refresh was attempted and the stored refresh token was not consumed. "
+        "v241 refresh: the credential's refresh token is not in the account pool (the pool was reset, or the pool rotated its own copy), "
+          + "so no refresh was attempted and the stored refresh token was not consumed. "
           + `Remediation: ${RE_LOGIN_REMEDIATION}.`,
       );
     }
@@ -262,7 +263,7 @@ export function createRefresh(deps: RefreshDeps): (credential: CredentialOAuth) 
     if (!account) {
       const vanishedReason = result.ok || !result.permanent
         ? "v241 refresh: the pool entry disappeared while the refresh was in flight, so the rotated refresh token could not be stored. "
-        : "v241 refresh: the pool entry disappeared before the refresh ran (the store's refresh lock did not admit the call), so no refresh was attempted and no token was consumed. ";
+        : "v241 refresh: the pool entry disappeared before the refresh ran (the store's refresh lock found the entry already gone), so no refresh was attempted and no token was consumed. ";
       throw new TokenRefreshError(`${vanishedReason}Remediation: ${RE_LOGIN_REMEDIATION}.`);
     }
     // The classified detail (status + endpoint message) is logged by the refresh
