@@ -1535,6 +1535,132 @@ describe("admin accounts API", () => {
     expect(body.corruptUpdatedAtCount).toBe(1);
   });
 
+  it("marks a parseable-but-non-canonical updated_at as corrupt so the marker agrees with the purge predicate (AzDO 2967)", async () => {
+    // "2026-01-01T00:00:00Z" parses but is not the Date.toISOString() form
+    // (missing milliseconds): the purge throws for it, so the list marker
+    // must flag it too - one shared definition of corrupt.
+    const stickySessions = {
+      listStickySessions: () => [
+        {
+          key: "codex:oauth:header:legacy",
+          provider: "codex" as const,
+          kind: "codex_session" as const,
+          sessionKey: "header:legacy",
+          accountId: "account-a",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+        {
+          key: "codex:any:prompt_cache:garbage",
+          provider: "codex" as const,
+          kind: "prompt_cache" as const,
+          sessionKey: "prompt_cache:garbage",
+          accountId: "account-a",
+          createdAt: "garbage",
+          updatedAt: "garbage",
+        },
+      ],
+      deleteStickySession: () => false,
+      clearStickySessions: () => 0,
+      purgeStickySessions: () => 0,
+    };
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      stickySessions,
+      providers: [],
+      adminToken: ADMIN_TOKEN,
+    });
+
+    const response = await gateway.fetch(adminRequest("/admin/sticky-sessions"));
+    const body = (await response.json()) as {
+      data: Array<{ key: string; corruptUpdatedAt?: boolean; isStale: boolean; expiresAt: string | null }>;
+      corruptUpdatedAtCount?: number;
+    };
+
+    expect(response.status).toBe(200);
+    const legacy = body.data.find((row) => row.key === "codex:oauth:header:legacy");
+    expect(legacy?.corruptUpdatedAt).toBe(true);
+    expect(body.corruptUpdatedAtCount).toBe(2);
+    // Even a corrupt prompt_cache row keeps isStale false and expiresAt null:
+    // corruption is surfaced by the marker, never fabricated into staleness.
+    const garbageCache = body.data.find((row) => row.key === "codex:any:prompt_cache:garbage");
+    expect(garbageCache?.corruptUpdatedAt).toBe(true);
+    expect(garbageCache?.isStale).toBe(false);
+    expect(garbageCache?.expiresAt).toBeNull();
+  });
+
+  it("relays corruptCount and the first row's fingerprint when several rows are corrupt (AzDO 2967)", async () => {
+    const firstKey = "codex:oauth:header:first";
+    const stickySessions = {
+      listStickySessions: () => [],
+      deleteStickySession: () => false,
+      clearStickySessions: () => 0,
+      purgeStickySessions: () => {
+        throw new StickySessionCorruptError(
+          [
+            { key: firstKey, updatedAt: "garbage" },
+            { key: "codex:oauth:header:second", updatedAt: "also-garbage" },
+          ],
+          5,
+        );
+      },
+    };
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      stickySessions,
+      providers: [],
+      adminToken: ADMIN_TOKEN,
+    });
+
+    const response = await gateway.fetch(
+      adminRequest("/admin/sticky-sessions/purge", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+    );
+    const body = (await response.json()) as {
+      error: { type: string; corruptCount: number; purged: number; firstKeyFingerprint: string };
+    };
+
+    expect(response.status).toBe(500);
+    expect(body.error.corruptCount).toBe(2);
+    expect(body.error.purged).toBe(5);
+    expect(body.error.firstKeyFingerprint).toBe(
+      createHash("sha256").update(firstKey).digest("hex").slice(0, 16),
+    );
+  });
+
+  it("still rethrows errors that are not StickySessionCorruptError as the generic 500 (AzDO 2967)", async () => {
+    const stickySessions = {
+      listStickySessions: () => [],
+      deleteStickySession: () => false,
+      clearStickySessions: () => 0,
+      purgeStickySessions: () => {
+        throw new Error("sqlite disk I/O error");
+      },
+    };
+    const gateway = createGateway({
+      accounts: new MemoryAccountStore(),
+      stickySessions,
+      providers: [],
+      adminToken: ADMIN_TOKEN,
+    });
+
+    const response = gateway.fetch(
+      adminRequest("/admin/sticky-sessions/purge", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+    );
+
+    // The generic-500 conversion happens in the serve wrapper; at the fetch
+    // boundary the rethrow is observable as a rejected promise carrying the
+    // original error - never the typed sticky_session_corrupt body.
+    await expect(response).rejects.toThrow("sqlite disk I/O error");
+  });
+
   it("lists and clears request logs", async () => {
     const requestLogs = new MemoryRequestLogStore();
     const requestId = "request-a";

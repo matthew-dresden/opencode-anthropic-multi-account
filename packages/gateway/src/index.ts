@@ -40,6 +40,7 @@ import {
   readRateLimitRetryAt,
   scrubIfString,
   SQLiteAccountStore,
+  isCanonicalIsoTimestamp,
   StickySessionCorruptError,
   summarizeAccountStatus,
   toPublicAccount,
@@ -2074,12 +2075,14 @@ interface AdminStickySession extends StickySessionListRecord {
 }
 
 function toAdminStickySession(session: StickySessionListRecord): AdminStickySession {
-  const updatedAtMs = Date.parse(session.updatedAt);
   // Fail loud per row (AzDO 2967): an updated_at that is not a canonical
-  // timestamp cannot be aged, so the row carries corruptUpdatedAt: true
-  // instead of the old silent mapping to age 0 / expiresAt null that made a
-  // corrupt row look like a fresh one.
-  const corruptUpdatedAt = !Number.isFinite(updatedAtMs);
+  // ISO-8601 timestamp cannot be aged, so the row carries corruptUpdatedAt:
+  // true instead of the old silent mapping to age 0 / expiresAt null that
+  // made a corrupt row look like a fresh one. The predicate is the same one
+  // the purge uses (core isCanonicalIsoTimestamp), so a row the purge throws
+  // for is exactly a row the list marks.
+  const corruptUpdatedAt = !isCanonicalIsoTimestamp(session.updatedAt);
+  const updatedAtMs = corruptUpdatedAt ? NaN : Date.parse(session.updatedAt);
   const ageSeconds = corruptUpdatedAt
     ? 0
     : Math.max(0, Math.floor((Date.now() - updatedAtMs) / 1000));
@@ -2110,7 +2113,8 @@ function stickySessionCorruptResponse(error: StickySessionCorruptError): Respons
         message: `Sticky session purge found ${error.corruptCount} row(s) whose updated_at is not a canonical ISO-8601 timestamp; ` +
           `${error.purged} valid expired row(s) were purged before the failure and the corrupt row(s) remain. ` +
           "Match firstKeyFingerprint against sha256(key) of the rows listed by GET /admin/sticky-sessions, " +
-          "then delete the row via POST /admin/sticky-sessions/delete or rewrite its updated_at as an ISO-8601 timestamp.",
+          "then delete the row via POST /admin/sticky-sessions/delete or rewrite its updated_at as a canonical " +
+          "millisecond ISO-8601 timestamp (the Date.toISOString() form, for example via new Date().toISOString()).",
         corruptCount: error.corruptCount,
         purged: error.purged,
         firstKeyFingerprint: error.firstKeyFingerprint,

@@ -371,7 +371,14 @@ function partitionPurgeCandidates(
   return { expiredKeys, corrupt };
 }
 
-function isCanonicalIsoTimestamp(value: string): boolean {
+/**
+ * The canonical updated_at form is exactly `Date.toISOString()`: parseable
+ * AND round-trip equal. This one predicate defines "corrupt updated_at"
+ * everywhere - the purge corruption check and the gateway list marker both
+ * consume it, so a row the purge refuses to age is exactly a row the admin
+ * list marks corrupt.
+ */
+export function isCanonicalIsoTimestamp(value: string): boolean {
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
 }
