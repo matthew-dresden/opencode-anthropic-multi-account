@@ -37,14 +37,18 @@ describe("gateway routing", () => {
 
   it("fails fast when dashboardAssetsDir is a regular file instead of answering silent 404s (AzDO 2968)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kyoli-dashboard-file-"));
-    const filePath = join(dir, "not-a-directory");
-    await writeFile(filePath, "regular file", "utf8");
+    try {
+      const filePath = join(dir, "not-a-directory");
+      await writeFile(filePath, "regular file", "utf8");
 
-    expect(() => createGateway({
-      dashboardAssetsDir: filePath,
-      accounts: new MemoryAccountStore(),
-      providers: [],
-    })).toThrow(/not a directory|regular file/);
+      expect(() => createGateway({
+        dashboardAssetsDir: filePath,
+        accounts: new MemoryAccountStore(),
+        providers: [],
+      })).toThrow(/not a directory|regular file/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("serves dashboard index routes from bundled assets", async () => {
