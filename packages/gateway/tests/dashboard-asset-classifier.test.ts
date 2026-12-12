@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MemoryAccountStore } from "@kyoli-gam/core";
 
 // readFile is replaced for THIS file only, delegating to the real module
 // unless a row arms a controlled rejection. It reaches the failures that no
 // real filesystem fixture can produce portably (EINVAL, errors without an
-// errno code, non-Error rejections).
+// errno code, non-Error rejections). The assets root itself is a real
+// directory with a real asset file: createGateway validates it at startup
+// (AzDO 2968), and the controlled rejections arm per test on the mocked
+// readFile.
 const controlled = vi.hoisted(() => ({ rejection: undefined as { reason: unknown } | undefined }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -22,10 +28,17 @@ function errnoError(code: string): Error {
   return Object.assign(new Error(`${code}: controlled`), { code });
 }
 
-async function fetchAsset(requestName = "app.js"): Promise<{ response: Response; errorLog: ReturnType<typeof vi.spyOn> }> {
+async function fetchAsset(requestName = "app.js"): Promise<{
+  response: Response;
+  errorLog: ReturnType<typeof vi.spyOn>;
+}> {
   const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const root = await mkdtemp(join(tmpdir(), "kyoli-dashboard-classifier-"));
+  fixtureRoots.push(root);
+  await mkdir(join(root, "assets"), { recursive: true });
+  await writeFile(join(root, "assets", "app.js"), "console.log('dashboard');", "utf8");
   const gateway = createGateway({
-    dashboardAssetsDir: "/nonexistent-dashboard-root",
+    dashboardAssetsDir: root,
     accounts: new MemoryAccountStore(),
     providers: [],
   });
@@ -33,10 +46,16 @@ async function fetchAsset(requestName = "app.js"): Promise<{ response: Response;
   return { response, errorLog };
 }
 
+// Roots are removed after each test so runs leave no temp litter.
+const fixtureRoots: string[] = [];
+
 describe("dashboard asset read-failure classification (B-W7-139.1)", () => {
-  afterEach(() => {
+  afterEach(async () => {
     controlled.rejection = undefined;
     vi.restoreAllMocks();
+    for (const root of fixtureRoots.splice(0)) {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("answers EINVAL (an unusable client-chosen name) with a 404 and no error log", async () => {
@@ -80,8 +99,10 @@ describe("dashboard asset read-failure classification (B-W7-139.1)", () => {
 
   it("serves the asset through the real readFile when no rejection is armed (the mock delegates)", async () => {
     const { response } = await fetchAsset();
-    // The root does not exist, so the delegated real readFile yields ENOENT -> 404.
-    expect(response.status).toBe(404);
+    // No rejection is armed and <root>/assets/app.js exists: the delegated
+    // real readFile serves the bytes (200), proving the mock delegates.
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("console.log('dashboard');");
   });
 
   // The code points just outside each escaped range edge must stay literal in
