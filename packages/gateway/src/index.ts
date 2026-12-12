@@ -15,6 +15,7 @@ import type {
   StickySessionRegistry,
 } from "@kyoli-gam/core";
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
@@ -175,10 +176,16 @@ const PROMPT_CACHE_STICKY_TTL_SECONDS = 30 * 60;
 const OLD_ROUTE_PIN_TTL_SECONDS = 24 * 60 * 60;
 
 export function createGateway(options: GatewayOptions): Gateway {
+  // Fail fast (AzDO 2968): a mis-set dashboardAssetsDir answered a silent 404
+  // on every dashboard request, so the assets root is validated once here.
+  if (options.dashboardAssetsDir !== undefined) validateDashboardAssetsDir(options.dashboardAssetsDir);
   const config = resolveGatewayConfig(options.config);
   const registry = new ModelRegistry(options.providers);
   const accounts = options.accounts ?? new SQLiteAccountStore();
   const localAdmission = createLocalAdmission(options.maxConcurrentRequests ?? 0);
+  // AzDO 2968: unreadable usage windows log once per key per gateway (one
+  // gateway per process in every deployment), not on every usage request.
+  const unreadableUsageWindowLoggedKeys = new Set<string>();
   return {
     config,
     async fetch(request) {
@@ -252,7 +259,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       }
 
       if (route === "/api/codex/usage" || route === "/v1/usage") {
-        return jsonResponse(createCodexUsageResponse(await accounts.listByProvider("codex")));
+        return jsonResponse(createCodexUsageResponse(await accounts.listByProvider("codex"), unreadableUsageWindowLoggedKeys));
       }
 
       const upstreamRequest = request.clone();
@@ -1493,7 +1500,33 @@ function toPublicAccountStatusSummary(row: ReturnType<typeof summarizeAccountSta
   };
 }
 
-function createCodexUsageResponse(records: Awaited<ReturnType<AccountStore["listByProvider"]>>) {
+interface UsageWindowRateLimit {
+  allowed: boolean;
+  limit_reached: boolean;
+  primary_window: {
+    used_percent: number;
+    reset_at?: number;
+    reset_after_seconds?: number;
+  };
+  unreadable_windows?: number;
+}
+
+/**
+ * One usage window's summary across the ready accounts' cached usages:
+ * - absent: no account carries the window;
+ * - unreadable: windows exist but none carries a readable utilization;
+ * - readable: at least one window is readable; unreadableWindowCount surfaces
+ *   the silent remainder, whose utilization may exceed the readable max.
+ */
+type UsageWindowSummary =
+  | { kind: "absent" }
+  | { kind: "unreadable"; windowCount: number }
+  | { kind: "readable"; unreadableWindowCount: number; value: UsageWindowRateLimit };
+
+function createCodexUsageResponse(
+  records: Awaited<ReturnType<AccountStore["listByProvider"]>>,
+  unreadableUsageWindowLoggedKeys: Set<string>,
+) {
   const readyAccounts = records.filter(
     (account) =>
       account.enabled &&
@@ -1506,15 +1539,18 @@ function createCodexUsageResponse(records: Awaited<ReturnType<AccountStore["list
     .filter((usage): usage is Record<string, unknown> => Boolean(usage));
 
   // Each window is summarized exactly once so an unreadable window logs one
-  // line per request, not one per consumer of the summary.
-  const fiveHour = summarizeUsageWindow(summaries, "five_hour");
-  const sevenDay = summarizeUsageWindow(summaries, "seven_day");
-  const sevenDaySonnet = summarizeUsageWindow(summaries, "seven_day_sonnet");
+  // line per key per gateway, not one per request or per consumer.
+  const fiveHour = summarizeUsageWindow(summaries, "five_hour", unreadableUsageWindowLoggedKeys);
+  const sevenDay = summarizeUsageWindow(summaries, "seven_day", unreadableUsageWindowLoggedKeys);
+  const sevenDaySonnet = summarizeUsageWindow(summaries, "seven_day_sonnet", unreadableUsageWindowLoggedKeys);
 
   return {
     object: "codex.usage",
     plan_type: readMostCommonPlan(records),
-    rate_limit: fiveHour ?? sevenDay,
+    // AzDO 2968: five_hour present-but-unreadable must not silently describe
+    // seven_day at the top level without a label; the fallback applies only
+    // when five_hour is absent entirely.
+    rate_limit: topLevelUsageRateLimit(fiveHour, sevenDay),
     credits: summarizeCredits(summaries),
     additional_rate_limits: [
       createUsageWindowLimit("five_hour", fiveHour),
@@ -1533,6 +1569,12 @@ function createCodexUsageResponse(records: Awaited<ReturnType<AccountStore["list
   };
 }
 
+function topLevelUsageRateLimit(fiveHour: UsageWindowSummary, sevenDay: UsageWindowSummary): UsageWindowRateLimit | undefined {
+  if (fiveHour.kind === "readable") return fiveHour.value;
+  if (fiveHour.kind === "absent" && sevenDay.kind === "readable") return sevenDay.value;
+  return undefined;
+}
+
 function readMostCommonPlan(records: Awaited<ReturnType<AccountStore["listByProvider"]>>): string {
   const counts = new Map<string, number>();
   for (const account of records) {
@@ -1542,22 +1584,26 @@ function readMostCommonPlan(records: Awaited<ReturnType<AccountStore["listByProv
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "unknown";
 }
 
-function createUsageWindowLimit(name: string, rateLimit: ReturnType<typeof summarizeUsageWindow>) {
-  if (!rateLimit) return undefined;
+function createUsageWindowLimit(name: string, summary: UsageWindowSummary) {
+  if (summary.kind !== "readable") return undefined;
   return {
     quota_key: name,
     limit_name: name,
     display_label: name.replaceAll("_", " "),
     metered_feature: name,
-    rate_limit: rateLimit,
+    rate_limit: summary.value,
   };
 }
 
-function summarizeUsageWindow(usages: Record<string, unknown>[], key: string) {
+function summarizeUsageWindow(
+  usages: Record<string, unknown>[],
+  key: string,
+  loggedUnreadableWindowKeys: Set<string>,
+): UsageWindowSummary {
   const windows = usages
     .map((usage) => readRecord(usage[key]))
     .filter((window): window is Record<string, unknown> => Boolean(window));
-  if (windows.length === 0) return undefined;
+  if (windows.length === 0) return { kind: "absent" };
 
   const usedPercents = windows
     .map((window) => readOptionalNumber(String(window.utilization ?? window.used_percent)))
@@ -1565,13 +1611,18 @@ function summarizeUsageWindow(usages: Record<string, unknown>[], key: string) {
   // Fail loud (B-W7-139.2): windows that exist but carry no readable
   // utilization are UNKNOWN usage. Reporting them as used_percent 0 /
   // allowed true would fabricate a healthy limit, so the limit is omitted
-  // (absent, exactly like a missing window) and the cause is logged.
+  // (absent, exactly like a missing window) and the cause is logged - once
+  // per key per gateway, not on every usage request (AzDO 2968).
   if (usedPercents.length === 0) {
-    console.error(
-      `[kyoli-gam/gateway] usage window ${key} has no readable utilization: ${windows.length} window${windows.length === 1 ? "" : "s"} carried neither a numeric utilization nor used_percent; the limit is omitted from the usage response.`,
-    );
-    return undefined;
+    if (!loggedUnreadableWindowKeys.has(key)) {
+      loggedUnreadableWindowKeys.add(key);
+      console.error(
+        `[kyoli-gam/gateway] usage window ${key} has no readable utilization: ${windows.length} window${windows.length === 1 ? "" : "s"} carried neither a numeric utilization nor used_percent; the limit is omitted from the usage response.`,
+      );
+    }
+    return { kind: "unreadable", windowCount: windows.length };
   }
+  const unreadableWindowCount = windows.length - usedPercents.length;
   const maxUsedPercent = Math.max(...usedPercents);
   const resetAt = windows
     .map((window) => readString(window.reset_at) ?? readString(window.resetAt) ?? readString(window.resets_at) ?? readString(window.resetsAt))
@@ -1579,12 +1630,20 @@ function summarizeUsageWindow(usages: Record<string, unknown>[], key: string) {
     .sort()[0];
 
   return {
-    allowed: maxUsedPercent < 100,
-    limit_reached: maxUsedPercent >= 100,
-    primary_window: {
-      used_percent: Math.round(maxUsedPercent),
-      reset_at: resetAt ? Math.floor(new Date(resetAt).getTime() / 1000) : undefined,
-      reset_after_seconds: resetAt ? secondsUntil(resetAt) : undefined,
+    kind: "readable",
+    // AzDO 2968: the readable max can understate real usage when some
+    // accounts' windows are unreadable, so the count is surfaced on the
+    // reported limit instead of being silently dropped.
+    unreadableWindowCount,
+    value: {
+      allowed: maxUsedPercent < 100,
+      limit_reached: maxUsedPercent >= 100,
+      primary_window: {
+        used_percent: Math.round(maxUsedPercent),
+        reset_at: resetAt ? Math.floor(new Date(resetAt).getTime() / 1000) : undefined,
+        reset_after_seconds: resetAt ? secondsUntil(resetAt) : undefined,
+      },
+      ...(unreadableWindowCount > 0 ? { unreadable_windows: unreadableWindowCount } : {}),
     },
   };
 }
@@ -1788,6 +1847,25 @@ function resolveGatewayConfig(config: Partial<GatewayConfig> | undefined): Gatew
     host: config?.host ?? defaults.host,
     port: config?.port ?? defaults.port,
   };
+}
+
+function validateDashboardAssetsDir(dir: string): void {
+  // AzDO 2968: the assets root must exist and be a directory; anything else
+  // used to surface as an unexplained 404 on every dashboard request.
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(dir);
+  } catch (error) {
+    throw new Error(
+      `dashboardAssetsDir "${dir}" is not usable (${errorMessage(error)}): ` +
+        "the path must exist and be a directory of built dashboard assets.",
+    );
+  }
+  if (!stats.isDirectory()) {
+    throw new Error(
+      `dashboardAssetsDir "${dir}" is not a directory: the path must be a directory of built dashboard assets.`,
+    );
+  }
 }
 
 function isAddressInUseError(error: Error): boolean {

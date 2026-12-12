@@ -870,9 +870,10 @@ describe("admin accounts API", () => {
       // Unknown usage is represented as absent, never as healthy.
       expect(body.additional_rate_limits.map((limit) => limit.quota_key)).toEqual(["seven_day"]);
       expect(body.additional_rate_limits[0]?.rate_limit.primary_window.used_percent).toBe(11);
-      // The top-level rate_limit falls through to the seven_day window while
-      // five_hour is omitted (pre-existing missing-window behavior).
-      expect(body.rate_limit?.primary_window.used_percent).toBe(11);
+      // five_hour is present but unreadable: the top-level rate_limit is
+      // omitted instead of silently describing the seven_day window without a
+      // label (AzDO #2968).
+      expect(body.rate_limit).toBeUndefined();
       // One error-channel line naming the window key and the unreadable count.
       const lines = errorLog.mock.calls.map((call) => String(call[0]));
       const unreadable = lines.filter((line) => line.includes("five_hour"));
@@ -882,6 +883,102 @@ describe("admin accounts API", () => {
     } finally {
       errorLog.mockRestore();
     }
+  });
+
+  it("logs an unreadable usage window once per key per process, not on every request (AzDO 2968)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: {
+        cachedUsage: { five_hour: { reset_at: new Date(Date.now() + 60_000).toISOString() } },
+      },
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    try {
+      const first = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      expect(first.status).toBe(200);
+      const second = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      expect(second.status).toBe(200);
+      const third = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      expect(third.status).toBe(200);
+
+      const lines = errorLog.mock.calls.map((call) => String(call[0]));
+      const unreadable = lines.filter((line) => line.includes("five_hour"));
+      expect(unreadable).toHaveLength(1);
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("surfaces the unreadable-window count when a window mixes readable and unreadable accounts (AzDO 2968)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: {
+        cachedUsage: { five_hour: { utilization: 40 }, seven_day: { utilization: 70 } },
+      },
+    });
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: {
+        cachedUsage: { five_hour: { reset_at: new Date(Date.now() + 60_000).toISOString() } },
+      },
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    try {
+      const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+      const body = await response.json() as {
+        rate_limit?: { primary_window: { used_percent: number }; unreadable_windows?: number };
+        additional_rate_limits: Array<{
+          quota_key: string;
+          rate_limit: { primary_window: { used_percent: number }; unreadable_windows?: number };
+        }>;
+      };
+
+      expect(response.status).toBe(200);
+      // The readable max still drives allowed/limit_reached, but the count of
+      // unreadable windows is surfaced: the max can understate real usage.
+      expect(body.rate_limit?.primary_window.used_percent).toBe(40);
+      expect(body.rate_limit?.unreadable_windows).toBe(1);
+      const fiveHour = body.additional_rate_limits.find((limit) => limit.quota_key === "five_hour");
+      expect(fiveHour?.rate_limit.primary_window.used_percent).toBe(40);
+      expect(fiveHour?.rate_limit.unreadable_windows).toBe(1);
+      const sevenDay = body.additional_rate_limits.find((limit) => limit.quota_key === "seven_day");
+      expect(sevenDay?.rate_limit.unreadable_windows).toBeUndefined();
+      // A fully-readable window is not a log condition.
+      expect(errorLog.mock.calls).toHaveLength(0);
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("still falls back to a readable seven_day at the top level only when five_hour is absent entirely (AzDO 2968)", async () => {
+    const accounts = new MemoryAccountStore();
+    await accounts.create({
+      provider: "codex",
+      kind: "oauth",
+      metadata: {
+        cachedUsage: { seven_day: { utilization: 11 } },
+      },
+    });
+    const gateway = createGateway({ accounts, providers: [], adminToken: ADMIN_TOKEN });
+
+    const response = await gateway.fetch(new Request("http://127.0.0.1:2021/api/codex/usage"));
+    const body = await response.json() as {
+      rate_limit?: { primary_window: { used_percent: number } };
+      additional_rate_limits: Array<{ quota_key: string }>;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.rate_limit?.primary_window.used_percent).toBe(11);
+    expect(body.additional_rate_limits.map((limit) => limit.quota_key)).toEqual(["seven_day"]);
   });
 
   it("does not report the top-level rate limit as healthy when the only window is unreadable (B-W7-139.2)", async () => {

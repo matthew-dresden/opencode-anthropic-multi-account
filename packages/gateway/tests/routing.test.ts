@@ -18,6 +18,39 @@ import { MemoryAccountStore } from "@kyoli-gam/core";
 import { createGateway, serveGateway } from "../src";
 
 describe("gateway routing", () => {
+  // --- AzDO #2968: the dashboard assets root is validated once at startup ---
+
+  it("fails fast when dashboardAssetsDir does not exist instead of answering silent 404s (AzDO 2968)", () => {
+    const missing = join(tmpdir(), "kyoli-dashboard-missing-" + String(Date.now()));
+
+    expect(() => createGateway({
+      dashboardAssetsDir: missing,
+      accounts: new MemoryAccountStore(),
+      providers: [],
+    })).toThrow(/dashboardAssetsDir/);
+    expect(() => createGateway({
+      dashboardAssetsDir: missing,
+      accounts: new MemoryAccountStore(),
+      providers: [],
+    })).toThrow(missing);
+  });
+
+  it("fails fast when dashboardAssetsDir is a regular file instead of answering silent 404s (AzDO 2968)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "kyoli-dashboard-file-"));
+    try {
+      const filePath = join(dir, "not-a-directory");
+      await writeFile(filePath, "regular file", "utf8");
+
+      expect(() => createGateway({
+        dashboardAssetsDir: filePath,
+        accounts: new MemoryAccountStore(),
+        providers: [],
+      })).toThrow(/not a directory|regular file/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("serves dashboard index routes from bundled assets", async () => {
     const dashboardAssetsDir = await createDashboardFixture();
     const gateway = createGateway({
