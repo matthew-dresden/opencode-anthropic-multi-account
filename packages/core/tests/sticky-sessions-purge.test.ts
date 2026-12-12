@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import {
   MemoryStickySessionStore,
   SQLiteStickySessionStore,
   STICKY_SESSION_ERROR_VALUE_MAX_LENGTH,
+  STICKY_SESSION_KEY_FINGERPRINT_HEX_CHARS,
   StickySessionCorruptError,
   type StickySessionPurgeInput,
   type StickySessionStore,
@@ -178,6 +180,25 @@ describe.each(STORES)("$name purge with a corrupt updated_at (B-W7-139)", ({ ope
         // The corrupt row is left in place for the operator to inspect.
         expect(storedKeys()).toEqual(["codex:oauth:corrupt"]);
         expect(store.getStickySession("codex:oauth:corrupt")?.updatedAt).toBe("garbage");
+      });
+    });
+
+    it("hashes firstKeyFingerprint over the full key, never the truncated form", () => {
+      withHarness(({ store, seed }) => {
+        // 19 + 60 = 79 characters, past the 64-character error truncation: the
+        // fingerprint must still match the full key or the documented
+        // hash-and-match remediation finds nothing.
+        const fullKey = `codex:oauth:header:${"k".repeat(60)}`;
+        seed(fullKey, "garbage");
+
+        const error = purgeCorruptError(store, { maxAgeSeconds: 0 });
+        expect(error.key.endsWith("...")).toBe(true);
+        expect(error.firstKeyFingerprint).toBe(
+          createHash("sha256").update(fullKey).digest("hex").slice(0, STICKY_SESSION_KEY_FINGERPRINT_HEX_CHARS),
+        );
+        expect(error.firstKeyFingerprint).not.toBe(
+          createHash("sha256").update(error.key).digest("hex").slice(0, STICKY_SESSION_KEY_FINGERPRINT_HEX_CHARS),
+        );
       });
     });
 

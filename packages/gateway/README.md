@@ -136,6 +136,34 @@ sessions persisted from this change on. What happens to the old rows differs per
   suffix. `POST /admin/sticky-sessions/purge` does not touch them, and the request-log store
   offers `POST /admin/request-logs/clear` as its removal endpoint, which deletes the rows of the store (`clearRequestLogs` takes no filter).
 
+A sticky row whose `updated_at` is not a canonical ISO-8601 timestamp cannot be aged.
+`POST /admin/sticky-sessions/purge` deletes the valid expired rows it can, then answers `500`
+with a typed error instead of the generic 500: the raw error message carries the row key, and
+rows persisted under the earlier fallback format embed the last 12 characters of the bearer
+Authorization header. The typed response carries counts and a hash, never the key or the
+corrupt value:
+
+```json
+{
+  "error": {
+    "type": "sticky_session_corrupt",
+    "message": "<the counts and the remediation steps, no row values>",
+    "corruptCount": 1,
+    "purged": 3,
+    "firstKeyFingerprint": "<16 hex characters: sha256 of the row key, leading portion>"
+  }
+}
+```
+
+`firstKeyFingerprint` is the SHA-256 of the full (untruncated) key, first 16 hex characters.
+Match it by hashing the `key` of every row listed by `GET /admin/sticky-sessions` the same way,
+then delete the matching row with `POST /admin/sticky-sessions/delete` or rewrite its
+`updated_at` as a canonical millisecond ISO-8601 timestamp (the `Date.toISOString()` form).
+`GET /admin/sticky-sessions` marks such rows with
+`corruptUpdatedAt: true` and reports their number as `corruptUpdatedAtCount`, instead of
+silently presenting a corrupt row as fresh (for these rows `isStale` is `false` and
+`expiresAt` is `null`, the same values the old silent mapping produced).
+
 ## Backpressure
 
 `maxConcurrentRequests` / `KYOLI_MAX_CONCURRENT_REQUESTS` caps local provider-route
