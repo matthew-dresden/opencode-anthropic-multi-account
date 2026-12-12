@@ -12,14 +12,21 @@
 # no content and are skipped.
 #
 # The scan range is the union over the pushed refs of what each transfers:
-#   - an update (a known remote sha): the commits between the remote's sha
-#     and the pushed sha, so commits already on the remote are not rescanned
-#     and off-range history (an unrelated tag in a shared clone) is out of
-#     scope;
+#   - an update (a known remote sha): the commits the push transfers for this
+#     ref - the pushed sha minus the remote's sha - so commits already on the
+#     remote are not rescanned and off-range history (an unrelated tag in a
+#     shared clone) is out of scope;
 #   - a creation (an all-zeros or unknown remote sha): the commits reachable
-#     from the pushed sha minus every ref the push does not carry, so an
-#     unrelated ref's findings stay out of scope while genuinely new commits
-#     are scanned.
+#     from the pushed sha minus the remote-tracking refs, i.e. everything the
+#     remote provably already has; unrelated local tags and branches that are
+#     not ancestors of the pushed tip are out of range anyway.
+#
+# The guard preamble below intentionally mirrors scan-history.sh: both gates
+# fail identically when gitleaks or the baseline is missing.
+#
+# Note: --no-merges means a secret authored only inside a merge commit's
+# conflict resolution is not hook-scanned; CI's full-history scan (no
+# --no-merges) is the backstop, as with gitleaks practice generally.
 set -eu
 
 top="$(git rev-parse --show-toplevel)"
@@ -37,6 +44,8 @@ if [ ! -f "$baseline" ]; then
 fi
 
 push_input=$(cat)
+# Nothing is pushed: nothing to scan.
+[ -n "$push_input" ] || exit 0
 
 tips=""
 pushed_refs=""
@@ -47,7 +56,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     *) continue ;;
   esac
   case "$local_sha" in
-    *[!0-9a-f]*)
+    "" | *[!0-9a-f]*)
+      echo "scan-push-range: malformed pre-push line: $local_ref $local_sha $remote_ref $remote_sha" >&2
+      exit 1
+      ;;
+  esac
+  case "$remote_sha" in
+    "" | *[!0-9a-f]*)
       echo "scan-push-range: malformed pre-push line: $local_ref $local_sha $remote_ref $remote_sha" >&2
       exit 1
       ;;
@@ -69,15 +84,15 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   esac
   if [ -n "$remote_sha" ] && git cat-file -e "$remote_sha" 2>/dev/null; then
     # Update: everything the remote already has for this ref is out of scope.
-    exclusions="$exclusions $remote_sha"
+    # Exclusions are normalized to resolved shas so nothing refname-shaped
+    # can splice option text into the log arguments.
+    exclusions="$exclusions $(git rev-parse --verify "${remote_sha}^{commit}")"
   else
-    # Creation (or an unknown remote base): every ref the push does not carry
-    # is already-accepted territory for this clone.
-    for ref in $(git for-each-ref --format='%(refname)'); do
-      case "$pushed_refs" in
-        *" $ref "*) continue ;;
-      esac
-      exclusions="$exclusions $ref"
+    # Creation (or an unknown remote base): exclude only the remote-tracking
+    # refs - content the remote provably already has. A local tag marking the
+    # pushed tip must not mask the tip's ancestry out of the scan.
+    for ref in $(git for-each-ref --format='%(refname)' refs/remotes/); do
+      exclusions="$exclusions $(git rev-parse --verify "${ref}^{commit}")"
     done
   fi
 done <<EOF
@@ -88,9 +103,14 @@ log_opts="--no-merges"
 for sha in $tips; do
   log_opts="$log_opts $sha"
 done
-for exclusion in $exclusions; do
-  log_opts="$log_opts --not $exclusion"
-done
+# One --not for the whole exclusion list: git's --not is a toggle, so a
+# per-exclusion --not would flip every second exclusion back into the scan.
+if [ -n "$exclusions" ]; then
+  log_opts="$log_opts --not"
+  for sha in $exclusions; do
+    log_opts="$log_opts $sha"
+  done
+fi
 
 exec gitleaks detect --source "$top" --redact --verbose --baseline-path "$baseline" \
   --log-opts="$log_opts"

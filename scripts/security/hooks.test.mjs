@@ -348,6 +348,57 @@ describe("githooks/pre-push", () => {
     assert.match(output(result), /leaks found: 1\b/);
     assert.match(output(result), /PUSH BLOCKED/);
   });
+
+  it("passes a clean creation push in a clone holding several unrelated finding-bearing refs (AzDO 2982)", async () => {
+    const { repo } = await makeBaselinedRepo("hook-multi-ref-clean");
+    // Two non-pushed refs, each carrying its own finding: with per-exclusion
+    // --not toggles one of them flips back into the scan range and blocks.
+    const tagSecret = generateSecretValue();
+    await commitOffMain(repo, "tag", "tag.conf", secretLine(tagSecret));
+    const sideSecret = generateSecretValue();
+    await commitOffMain(repo, "branch", "side.conf", secretLine(sideSecret));
+
+    const result = run("sh", [prePushHook], { ...repo.ctx, input: pushLine(repo, { remoteSha: ALL_ZEROS }) });
+    assert.equal(result.status, 0, `clean creation push must not block on unrelated refs: ${output(result)}`);
+    assert.ok(!output(result).includes(tagSecret), "hook output must not contain the secret value");
+    assert.ok(!output(result).includes(sideSecret), "hook output must not contain the secret value");
+  });
+
+  it("blocks a finding-carrying creation push even when a local tag marks its tip (AzDO 2982)", async () => {
+    const { repo } = await makeBaselinedRepo("hook-multi-ref-finding");
+    const fresh = generateSecretValue();
+    await commitOffMain(repo, "branch", "side.conf", secretLine(fresh));
+    const sideSha = mustRun("git", ["rev-parse", "side"], repo.ctx).stdout.trim();
+    // A local tag marks the finding tip itself: a scoping that excludes it
+    // would scan zero commits and silently allow the push.
+    mustRun("git", ["tag", "tip-tag", sideSha], repo.ctx);
+
+    const result = run("sh", [prePushHook], {
+      ...repo.ctx,
+      input: `refs/heads/side ${sideSha} refs/heads/side ${ALL_ZEROS}\n`,
+    });
+    assert.equal(result.status, 1, `a pushed finding must block even when a local tag marks its tip: ${output(result)}`);
+    assert.match(output(result), /leaks found: 1\b/);
+    assert.match(output(result), /PUSH BLOCKED/);
+    assert.ok(!output(result).includes(fresh), "hook output must not contain the secret value");
+  });
+
+  it("scans the creation half of a mixed update-plus-creation push (AzDO 2982)", async () => {
+    const { repo } = await makeBaselinedRepo("hook-mixed");
+    const updateBase = mustRun("git", ["rev-parse", "HEAD"], repo.ctx).stdout.trim();
+    const fresh = generateSecretValue();
+    await commitOffMain(repo, "branch", "side.conf", secretLine(fresh));
+    const sideSha = mustRun("git", ["rev-parse", "side"], repo.ctx).stdout.trim();
+
+    const result = run("sh", [prePushHook], {
+      ...repo.ctx,
+      input: `refs/heads/main ${updateBase} refs/heads/main ${updateBase}\nrefs/heads/side ${sideSha} refs/heads/side ${ALL_ZEROS}\n`,
+    });
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /leaks found: 1\b/);
+    assert.match(output(result), /PUSH BLOCKED/);
+    assert.ok(!output(result).includes(fresh), "hook output must not contain the secret value");
+  });
 });
 
 describe("install-hooks.sh", () => {
