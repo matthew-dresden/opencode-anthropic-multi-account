@@ -492,6 +492,119 @@ describe("v241 refresh - store write-back edge cases", () => {
     expect(stored.refreshToken).toBe("fixture-refresh-token");
     expect(stored.expiresAt).toBe(expiresAt);
   });
+
+  test("returns the pool's newer credential when the pool rotated while the refresh ran, instead of clobbering it with the loser's patch (AzDO 2940)", async () => {
+    const store = new AccountStore();
+    await store.addAccount(POOLED_ACCOUNT);
+    const { createRefresh } = await import("../../src/v241/authorize");
+    const refresh = createRefresh({
+      refreshTokenFn: async () => {
+        // A concurrent refresh wins the race while this call is on the wire:
+        // the pool rotates to newer credentials before this call's patch lands.
+        await store.mutateAccount("uuid-1", (account) => {
+          account.accessToken = "concurrent-access-token";
+          account.refreshToken = "concurrent-refresh-token";
+          account.expiresAt = Date.now() + 9_000_000;
+        });
+        return {
+          ok: true as const,
+          patch: { accessToken: "loser-access-token", expiresAt: Date.now() + 7_200_000, refreshToken: "loser-refresh-token" },
+        };
+      },
+      client: createMockClient(),
+    });
+
+    const next = await refresh(CREDENTIAL);
+
+    // The loser's patch must not clobber the concurrent rotation: the host
+    // receives the pool's newer credential, and the pool keeps it.
+    expect(next.access).toBe("concurrent-access-token");
+    expect(next.refresh).toBe("concurrent-refresh-token");
+    const stored = (await readStorageFile(testDir)).accounts[0]!;
+    expect(stored.accessToken).toBe("concurrent-access-token");
+    expect(stored.refreshToken).toBe("concurrent-refresh-token");
+  });
+
+  test("a pool entry that disappears before the store's refresh lock admits the call fails typed without consuming a token (AzDO 2940)", async () => {
+    const store = new AccountStore();
+    await store.addAccount(POOLED_ACCOUNT);
+    const { createRefresh } = await import("../../src/v241/authorize");
+    let refreshCalls = 0;
+    const refresh = createRefresh({
+      refreshTokenFn: async () => {
+        refreshCalls += 1;
+        return { ok: true as const, patch: { accessToken: "new-access-token", expiresAt: Date.now() + 7_200_000, refreshToken: "new-refresh-token" } };
+      },
+      client: createMockClient(),
+    });
+    // The entry vanishes in the window between the pre-check snapshot and the
+    // store's refresh lock: the pre-check still yields the credential snapshot,
+    // but the lock's re-read finds the entry gone.
+    const originalReadCredentials = AccountStore.prototype.readCredentials;
+    const readCredentialsSpy = vi.spyOn(AccountStore.prototype, "readCredentials");
+    readCredentialsSpy.mockImplementation(async function (this: unknown, uuid: string) {
+      const credentials = await originalReadCredentials.call(this, uuid);
+      await store.removeAccount(uuid);
+      return credentials;
+    });
+
+    try {
+      const failure = await refresh(CREDENTIAL).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(TokenRefreshError);
+      const message = (failure as Error).message;
+      expect(message).toMatch(/disappeared before the refresh ran/);
+      expect(message).toMatch(/found the entry already gone/);
+      expect(message).toMatch(/no refresh was attempted/);
+      expect(message).toMatch(/Remediation:/);
+      expect(refreshCalls).toBe(0);
+      expect((await readStorageFile(testDir)).accounts).toHaveLength(0);
+    } finally {
+      readCredentialsSpy.mockRestore();
+    }
+  });
+
+  test("a credential whose snapshot read finds the entry gone fails the pre-check typed without consuming a token (AzDO 2940)", async () => {
+    const store = new AccountStore();
+    await store.addAccount(POOLED_ACCOUNT);
+    const { createRefresh } = await import("../../src/v241/authorize");
+    let refreshCalls = 0;
+    const refresh = createRefresh({
+      refreshTokenFn: async () => {
+        refreshCalls += 1;
+        return { ok: true as const, patch: { accessToken: "new-access-token", expiresAt: Date.now() + 7_200_000, refreshToken: "new-refresh-token" } };
+      },
+      client: createMockClient(),
+    });
+    // The entry vanishes before the snapshot read: the pre-check itself finds
+    // nothing, so the refresh is refused before any network call.
+    const originalReadCredentials = AccountStore.prototype.readCredentials;
+    const readCredentialsSpy = vi.spyOn(AccountStore.prototype, "readCredentials");
+    readCredentialsSpy.mockImplementation(async function (this: unknown, uuid: string) {
+      await store.removeAccount(uuid);
+      return await originalReadCredentials.call(this, uuid);
+    });
+
+    try {
+      const failure = await refresh(CREDENTIAL).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(TokenRefreshError);
+      const message = (failure as Error).message;
+      expect(message).toMatch(/the credential's refresh token is not in the account pool/);
+      expect(message).toMatch(/no refresh was attempted and the stored refresh token was not consumed/);
+      expect(message).toMatch(/Remediation:/);
+      expect(refreshCalls).toBe(0);
+      expect((await readStorageFile(testDir)).accounts).toHaveLength(0);
+    } finally {
+      readCredentialsSpy.mockRestore();
+    }
+  });
 });
 
 describe("v241 refresh - classified refusal surface (P2 #2870)", () => {

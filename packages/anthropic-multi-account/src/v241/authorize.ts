@@ -23,6 +23,13 @@ import type { CredentialOAuth, IntegrationOAuthAuthorization } from "./types";
 /**
  * Redirect used for the "code" flow: the Claude console callback page displays the
  * authorization code (as `code#state`) for the user to paste into the host dialog.
+ *
+ * A constant, not configuration (AzDO 2940 note): the fork's detected OAuth config
+ * exposes no redirect field - `loadOAuthConfig` yields only `clientId`, `authorizeUrl`
+ * and `scopes` - so the redirect URI cannot ride the config. The console callback URL
+ * is the fixed redirect of the Anthropic OAuth "code" flow, and the token exchange
+ * (src/oauth/anthropic-oauth.ts) must receive the identical value, so both call sites
+ * share this constant.
  */
 const CODE_MODE_REDIRECT_URI = "https://console.anthropic.com/oauth/code/callback";
 
@@ -205,6 +212,14 @@ export interface RefreshDeps {
  * matching pool store entry. A credential the pool cannot track fails typed BEFORE the
  * refresh runs: refreshing would rotate the server-side refresh token while the pool
  * kept the stale one, stranding the account.
+ *
+ * AzDO 2940: the refresh-and-store-update runs through the pool store's own
+ * `refreshAccountCredentials` - the one implementation the runtime's proactive refresh
+ * queue uses - instead of a hand-rolled store read/write. That buys the two guards the
+ * hand-rolled version lacked: a directory lock (concurrent refreshes cannot
+ * double-consume the same server-side refresh token) and credential-snapshot matching
+ * (a pool that rotated its own copy while the refresh was on the wire yields the
+ * pool's newer credential instead of being clobbered by the loser's patch).
  */
 export function createRefresh(deps: RefreshDeps): (credential: CredentialOAuth) => Promise<CredentialOAuth> {
   const refreshTokenFn = deps.refreshTokenFn ?? refreshToken;
@@ -225,12 +240,37 @@ export function createRefresh(deps: RefreshDeps): (credential: CredentialOAuth) 
     }
     const accountId = existing.uuid;
 
-    const result = await refreshTokenFn(credential.refresh, accountId, client);
+    const credentials = await store.readCredentials(accountId);
+    if (!credentials) {
+      throw new TokenRefreshError(
+        "v241 refresh: the credential's refresh token is not in the account pool (the pool was reset, or the pool rotated its own copy), "
+          + "so no refresh was attempted and the stored refresh token was not consumed. "
+          + `Remediation: ${RE_LOGIN_REMEDIATION}.`,
+      );
+    }
+
+    const { result, account } = await store.refreshAccountCredentials(
+      accountId,
+      credentials,
+      (currentRefreshToken) => refreshTokenFn(currentRefreshToken, accountId, client),
+    );
+
+    // A vanished pool entry is its own failure, distinct from a refresh the
+    // endpoint refused. It vanished either before the store's refresh lock
+    // admitted this call (the store's permanent not-found: no refresh ran, no
+    // token was consumed) or while the refresh was in flight (the rotated
+    // tokens had nowhere to land); both fail typed with the remediation.
+    if (!account) {
+      const vanishedReason = result.ok || !result.permanent
+        ? "v241 refresh: the pool entry disappeared while the refresh was in flight, so the rotated refresh token could not be stored. "
+        : "v241 refresh: the pool entry disappeared before the refresh ran (the store's refresh lock found the entry already gone), so no refresh was attempted and no token was consumed. ";
+      throw new TokenRefreshError(`${vanishedReason}Remediation: ${RE_LOGIN_REMEDIATION}.`);
+    }
+    // The classified detail (status + endpoint message) is logged by the refresh
+    // routine itself (src/oauth/token.ts, fail-loud on the app channel); the result
+    // carries only the permanence class, so the host-facing error names the class
+    // and points at the log.
     if (!result.ok) {
-      // The classified detail (status + endpoint message) is logged by the refresh
-      // routine itself (src/oauth/token.ts, fail-loud on the app channel); the result
-      // carries only the permanence class, so the host-facing error names the class
-      // and points at the log.
       const failureClass = result.permanent ? "permanent" : "transient";
       throw new TokenRefreshError(
         `Token refresh failed (class=${failureClass}); see the plugin app log for the classified status and endpoint detail. `
@@ -239,22 +279,7 @@ export function createRefresh(deps: RefreshDeps): (credential: CredentialOAuth) 
             : "Remediation: retry; a persistent transient failure means the token endpoint is unreachable."),
       );
     }
-
     const patch = result.patch;
-    const updated = await store.mutateAccount(accountId, (account) => {
-      account.accessToken = patch.accessToken;
-      account.expiresAt = patch.expiresAt;
-      if (patch.refreshToken) {
-        account.refreshToken = patch.refreshToken;
-      }
-      account.consecutiveAuthFailures = 0;
-    });
-    if (!updated) {
-      throw new TokenRefreshError(
-        "v241 refresh: the pool entry disappeared while the refresh was in flight, so the rotated refresh token could not be stored. "
-          + `Remediation: ${RE_LOGIN_REMEDIATION}.`,
-      );
-    }
 
     return {
       type: "oauth",
