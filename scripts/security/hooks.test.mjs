@@ -46,8 +46,8 @@ function hermeticEnv(home) {
   };
 }
 
-function run(command, args, { cwd, env }) {
-  return spawnSync(command, args, { cwd, env, encoding: "utf8" });
+function run(command, args, { cwd, env, input }) {
+  return spawnSync(command, args, { cwd, env, encoding: "utf8", input });
 }
 
 function mustRun(command, args, ctx) {
@@ -276,19 +276,77 @@ describe("githooks/pre-push without a baseline", () => {
   });
 });
 
+// A pre-push stdin line: <local_ref> <local_sha> <remote_ref> <remote_sha>.
+const ALL_ZEROS = "0".repeat(40);
+
+function pushLine(repo, { localRef = "refs/heads/main", localSha = "HEAD", remoteRef = localRef, remoteSha = ALL_ZEROS } = {}) {
+  const resolvedLocal = localSha === "HEAD" ? mustRun("git", ["rev-parse", "HEAD"], repo.ctx).stdout.trim() : localSha;
+  return `${localRef} ${resolvedLocal} ${remoteRef} ${remoteSha}\n`;
+}
+
 describe("githooks/pre-push", () => {
-  it("passes on the baselined state and blocks after a new finding", async () => {
+  it("passes when nothing is pushed (empty stdin) on the baselined state", async () => {
+    const { repo } = await makeBaselinedRepo("hook-empty-stdin");
+    const result = run("sh", [prePushHook], repo.ctx);
+    assert.equal(result.status, 0, output(result));
+  });
+
+  it("passes on the baselined state and blocks a new finding carried by the pushed range", async () => {
     const { repo } = await makeBaselinedRepo("hook");
-    const clean = run("sh", [prePushHook], repo.ctx);
+    const pushedBefore = mustRun("git", ["rev-parse", "HEAD"], repo.ctx).stdout.trim();
+    const clean = run("sh", [prePushHook], { ...repo.ctx, input: pushLine(repo, { remoteSha: ALL_ZEROS }) });
     assert.equal(clean.status, 0, output(clean));
 
     const fresh = generateSecretValue();
     await commitFile(repo, "other.conf", secretLine(fresh), "add another config");
-    const blocked = run("sh", [prePushHook], repo.ctx);
+    const blocked = run("sh", [prePushHook], { ...repo.ctx, input: pushLine(repo, { remoteSha: pushedBefore }) });
     assert.equal(blocked.status, 1, output(blocked));
     assert.match(output(blocked), /leaks found: 1\b/);
     assert.match(output(blocked), /PUSH BLOCKED/);
     assert.ok(!output(blocked).includes(fresh), "hook output must not contain the secret value");
+  });
+
+  it("does not block a clean push when an unrelated tag carries a finding, in a shared clone (AzDO 2982)", async () => {
+    const { repo } = await makeBaselinedRepo("hook-unrelated-tag");
+    const fresh = generateSecretValue();
+    await commitOffMain(repo, "tag", "side.conf", secretLine(fresh));
+    const before = mustRun("git", ["rev-parse", "HEAD"], repo.ctx).stdout.trim();
+
+    // The push carries only main's clean tip; the finding lives on a tag the
+    // push does not transfer. The range-scoped hook must not block on it.
+    const result = run("sh", [prePushHook], { ...repo.ctx, input: pushLine(repo, { remoteSha: before }) });
+    assert.equal(result.status, 0, `unrelated-tag finding must not block a clean push: ${output(result)}`);
+    assert.ok(!output(result).includes(fresh), "hook output must not contain the secret value");
+  });
+
+  it("blocks a new finding pushed on a brand-new branch", async () => {
+    const { repo } = await makeBaselinedRepo("hook-new-branch");
+    const fresh = generateSecretValue();
+    await commitOffMain(repo, "branch", "side.conf", secretLine(fresh));
+    const sideSha = mustRun("git", ["rev-parse", "side"], repo.ctx).stdout.trim();
+
+    const result = run("sh", [prePushHook], {
+      ...repo.ctx,
+      input: `refs/heads/side ${sideSha} refs/heads/side ${ALL_ZEROS}\n`,
+    });
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /leaks found: 1\b/);
+    assert.match(output(result), /PUSH BLOCKED/);
+    assert.ok(!output(result).includes(fresh), "hook output must not contain the secret value");
+  });
+
+  it("skips deletions and still scans the other pushed refs", async () => {
+    const { repo } = await makeBaselinedRepo("hook-deletion");
+    const fresh = generateSecretValue();
+    await commitFile(repo, "other.conf", secretLine(fresh), "add another config");
+
+    const result = run("sh", [prePushHook], {
+      ...repo.ctx,
+      input: `refs/tags/gone ${ALL_ZEROS} refs/tags/gone ${ALL_ZEROS}\n${pushLine(repo, { remoteSha: ALL_ZEROS })}`,
+    });
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /leaks found: 1\b/);
+    assert.match(output(result), /PUSH BLOCKED/);
   });
 });
 

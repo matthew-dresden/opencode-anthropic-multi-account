@@ -6,14 +6,16 @@ Enforces the house rule: no secret-shaped material (real, test, or synthetic) in
 
 1. **Local hooks** (`githooks/`)
    - `pre-commit` scans staged changes.
-   - `pre-push` runs `scripts/security/scan-history.sh`: the full history of every ref, against the reviewed baseline.
+   - `pre-push` runs `scripts/security/scan-push-range.sh`: the commits the push adds - new to this clone - against the reviewed baseline (AzDO 2982, owner approved 2026-12-08: the hook scan is scoped to the pushed range so unrelated tags and branches in a shared clone no longer block a push; no baseline loosening).
 2. **CI** (`.github/workflows/security.yml`, job `gitleaks secret scan (new findings)`; gitleaks pinned to v8.30.1). The job runs on every push and pull request. Marking it a required status check in branch protection is an owner setting that is not configured yet, so a red result on it does not by itself block a merge.
    - the range scan (new findings only, unbaselined), and
-   - the same `scripts/security/scan-history.sh` as the hook (full history, all refs, baseline), so a missing local hook cannot skip the gate, and
+   - the same `scripts/security/scan-history.sh` as before (full history of every ref, baseline), so a missing local hook cannot skip the gate, and
    - these hook tests.
 3. **GitHub side**: secret scanning and push protection are enabled on the repository.
 
-`scan-history.sh` is the single shared command. It needs gitleaks on PATH and `.gitleaks-baseline.json` at the repo root; it fails fast (no scan) if either is missing. It runs `gitleaks detect --redact --verbose --baseline-path .gitleaks-baseline.json` over the whole history.
+`scan-history.sh` is the single shared full-history command (CI only since the AzDO 2982 scoping; the pre-push hook runs `scan-push-range.sh` instead). Both need gitleaks on PATH and `.gitleaks-baseline.json` at the repo root; both fail fast (no scan) if either is missing. `scan-history.sh` runs `gitleaks detect --redact --verbose --baseline-path .gitleaks-baseline.json` over the whole history.
+
+`scan-push-range.sh` (the pre-push hook's scan) reads git's pre-push stdin, skips deletions, and scans exactly the commits the push adds that are new to this clone (`git rev-list <pushed tips> --not --all` via `--log-opts`), with the same baseline and `--redact`. A commit already carried by another local ref (an unrelated tag or branch in a shared clone) is CI's full-history territory and does not re-block a push here.
 
 ## Install the hooks
 
@@ -71,6 +73,6 @@ Step 4 precedes step 5 because `security.yml` triggers on branch pushes and pull
 node --test "scripts/security/*.test.mjs"
 ```
 
-Needs gitleaks and git on PATH; no other dependencies. (Node 22 takes globs, not a bare directory.) Each test builds a throwaway repo under the OS temp dir and generates all secret-shaped material at runtime; none is written in the source. They cover the shared scan (baselined passes; new, changed, and re-added findings block; findings only on side branches or tag-only commits block; a missing baseline or missing gitleaks fails fast), the real `githooks/pre-push` (blocks on a new finding and when the baseline is missing), and `install-hooks.sh` (from a clone, a worktree, and a directory without `.git`; fails without setting `core.hooksPath` when gitleaks is not on PATH).
+Needs gitleaks and git on PATH; no other dependencies. (Node 22 takes globs, not a bare directory.) Each test builds a throwaway repo under the OS temp dir and generates all secret-shaped material at runtime; none is written in the source. They cover the shared full-history scan (baselined passes; new, changed, and re-added findings block; findings only on side branches or tag-only commits block; a missing baseline or missing gitleaks fails fast), the real `githooks/pre-push` (range-scoped per AzDO 2982: passes when nothing is pushed; blocks a finding in the pushed range; does not block a clean push when an unrelated tag carries a finding; blocks a finding on a brand-new branch; skips deletions while scanning the other refs; blocks when the baseline is missing), and `install-hooks.sh` (from a clone, a worktree, and a directory without `.git`; fails without setting `core.hooksPath` when gitleaks is not on PATH).
 
 Whether the committed baseline makes the real history scan clean is not a unit test: CI runs `scan-history.sh` on the real repository.
