@@ -1857,7 +1857,7 @@ function validateDashboardAssetsDir(dir: string): void {
     stats = statSync(dir);
   } catch (error) {
     throw new Error(
-      `dashboardAssetsDir "${dir}" is not usable (${error instanceof Error ? error.message : String(error)}): ` +
+      `dashboardAssetsDir "${dir}" is not usable (${errorMessage(error)}): ` +
         "the path must exist and be a directory of built dashboard assets.",
     );
   }
