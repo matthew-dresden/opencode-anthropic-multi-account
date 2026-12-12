@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { AccountKind } from "./accounts";
@@ -270,6 +271,9 @@ export class SQLiteStickySessionStore implements StickySessionStore {
 /** Longest sticky key / corrupt value text an error message or field carries. */
 export const STICKY_SESSION_ERROR_VALUE_MAX_LENGTH = 64;
 
+/** Hex characters of the sha256 of the full key that the error carries for matching. */
+export const STICKY_SESSION_KEY_FINGERPRINT_HEX_CHARS = 16;
+
 /** Keys deleted per statement; far below SQLite's bound-variable limit. */
 const DELETE_CHUNK_SIZE = 500;
 
@@ -288,7 +292,13 @@ interface StickySessionCorruptRow {
  * string order); `purged` reports how many valid rows were deleted before the
  * throw. `key` and `updatedAt` are truncated to
  * STICKY_SESSION_ERROR_VALUE_MAX_LENGTH (keys embed client-supplied session
- * ids), so a truncated key is a prefix to match against listStickySessions().
+ * ids, and rows persisted before the auth-fingerprint change embed the last
+ * 12 characters of the bearer Authorization header), so a truncated key is a
+ * prefix to match against listStickySessions(). Surfaces that must not carry
+ * the key text use `firstKeyFingerprint` instead: the sha256 of the FULL,
+ * untruncated key, first STICKY_SESSION_KEY_FINGERPRINT_HEX_CHARS hex
+ * characters - match it by hashing the keys listed by listStickySessions()
+ * the same way.
  */
 export class StickySessionCorruptError extends Error {
   readonly component = "sticky-sessions";
@@ -296,6 +306,7 @@ export class StickySessionCorruptError extends Error {
   readonly updatedAt: string;
   readonly corruptCount: number;
   readonly purged: number;
+  readonly firstKeyFingerprint: string;
 
   constructor(corrupt: readonly StickySessionCorruptRow[], purged: number) {
     const [first] = corrupt;
@@ -314,6 +325,10 @@ export class StickySessionCorruptError extends Error {
     this.updatedAt = updatedAt;
     this.corruptCount = corrupt.length;
     this.purged = purged;
+    this.firstKeyFingerprint = createHash("sha256")
+      .update(first.key)
+      .digest("hex")
+      .slice(0, STICKY_SESSION_KEY_FINGERPRINT_HEX_CHARS);
   }
 }
 
@@ -356,7 +371,14 @@ function partitionPurgeCandidates(
   return { expiredKeys, corrupt };
 }
 
-function isCanonicalIsoTimestamp(value: string): boolean {
+/**
+ * The canonical updated_at form is exactly `Date.toISOString()`: parseable
+ * AND round-trip equal. This one predicate defines "corrupt updated_at"
+ * everywhere - the purge corruption check and the gateway list marker both
+ * consume it, so a row the purge refuses to age is exactly a row the admin
+ * list marks corrupt.
+ */
+export function isCanonicalIsoTimestamp(value: string): boolean {
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
 }
