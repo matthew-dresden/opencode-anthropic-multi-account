@@ -12,14 +12,29 @@ import { jsonResponse, scrub, scrubIfString } from "@kyoli-gam/core";
 const VIRTUAL_CODEX_CLAUDE_PREFIX = "kyoli-claude/";
 const DEFAULT_CLAUDE_MAX_TOKENS = 4096;
 // Client-supplied identifiers echoed in failure messages are bounded so a
-// hostile or corrupt request cannot inflate the response.
-const MAX_ECHOED_IDENTIFIER_LENGTH = 128;
+// hostile or corrupt request cannot inflate the response. A caller may pass a
+// stricter bound per request via CodexClaudeBridgeLimits.
+const DEFAULT_MAX_ECHOED_IDENTIFIER_LENGTH = 128;
+// An SSE frame with no separator must not grow the read buffer without bound:
+// once the pending frame exceeds this byte cap the stream fails typed. A
+// caller may pass a stricter cap per request via CodexClaudeBridgeLimits.
+const DEFAULT_MAX_SSE_FRAME_BYTES = 1_048_576;
+// Shared byte counter for echo and cap decisions: one encoder for the module,
+// not a fresh TextEncoder per corrupted frame.
+const byteEncoder = new TextEncoder();
+
+export interface CodexClaudeBridgeLimits {
+  maxEchoedIdentifierLength?: number;
+  maxSseFrameBytes?: number;
+}
+
 const COMPACT_INSTRUCTIONS =
   "Summarize the conversation so a coding agent can continue with the same goals, decisions, files, commands, and unresolved issues. Keep it concise and operational.";
 
 interface CodexClaudeBridgeInput {
   context: GatewayRequestContext;
   provider: ProviderAdapter;
+  limits?: CodexClaudeBridgeLimits;
 }
 
 interface AnthropicMessageBody {
@@ -38,9 +53,14 @@ interface StreamState {
   contentBlocks: Map<number, AnthropicContentBlockState>;
   failed: boolean;
   messageStopped: boolean;
+  // Item indexes of function_call items that started streaming but have not
+  // stopped yet. A response.failed payload omits them: their arguments would
+  // default to "{}", and a client that executes any function_call it finds
+  // could run an incomplete call.
   outputItems: Array<Record<string, unknown>>;
   outputText: string;
   response: Record<string, unknown>;
+  unfinishedFunctionCallItemIndexes: Set<number>;
 }
 
 type AnthropicContentBlockState =
@@ -61,6 +81,25 @@ type AnthropicContentBlockState =
 
 export function isCodexClaudeModel(model: string | undefined): boolean {
   return typeof model === "string" && model.startsWith(VIRTUAL_CODEX_CLAUDE_PREFIX);
+}
+
+function resolveLimit(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new TypeError(
+      `CodexClaudeBridgeLimits.${name} must be a positive finite number, got ${String(value)}.`,
+    );
+  }
+  return value;
+}
+
+function resolveLimits(limits?: CodexClaudeBridgeLimits): Required<CodexClaudeBridgeLimits> {
+  return {
+    maxEchoedIdentifierLength:
+      resolveLimit(limits?.maxEchoedIdentifierLength, DEFAULT_MAX_ECHOED_IDENTIFIER_LENGTH, "maxEchoedIdentifierLength"),
+    maxSseFrameBytes:
+      resolveLimit(limits?.maxSseFrameBytes, DEFAULT_MAX_SSE_FRAME_BYTES, "maxSseFrameBytes"),
+  };
 }
 
 export function codexClaudeModelToClaudeCodeModel(model: string): string {
@@ -136,7 +175,8 @@ export async function handleCodexClaudeBridgeRequest(
     );
   }
 
-  const converted = convertCodexResponsesBodyToAnthropicMessages(body);
+  const limits = resolveLimits(input.limits);
+  const converted = convertCodexResponsesBodyToAnthropicMessages(body, limits);
   if (!converted.ok) return converted.response;
 
   const request = new Request(new URL("/v1/messages", input.context.request.url), {
@@ -155,12 +195,13 @@ export async function handleCodexClaudeBridgeRequest(
   return convertAnthropicResponseToCodexResponses(upstream, {
     model: readString(body.model) ?? converted.body.model,
     stream: converted.body.stream,
-  });
+  }, limits);
 }
 
 export async function handleCodexClaudeBridgeWebSocket(input: {
   context: GatewayWebSocketContext;
   provider: ProviderAdapter;
+  limits?: CodexClaudeBridgeLimits;
 }): Promise<void> {
   await input.context.websocket.accept({
     "x-codex-turn-state": input.context.request.headers.get("x-codex-turn-state") ?? randomUUID(),
@@ -209,6 +250,7 @@ export async function handleCodexClaudeBridgeWebSocket(input: {
         model: readString(body.model),
       },
       provider: input.provider,
+      limits: input.limits,
     });
     await sendResponseOverWebSocket(input.context, response);
   }
@@ -230,7 +272,7 @@ async function handleCodexClaudeCompactBridgeRequest(
     instructions: collectCompactInstructions(body.instructions),
     stream: false,
   };
-  const converted = convertCodexResponsesBodyToAnthropicMessages(compactBody);
+  const converted = convertCodexResponsesBodyToAnthropicMessages(compactBody, resolveLimits(input.limits));
   if (!converted.ok) return converted.response;
 
   const request = new Request(new URL("/v1/messages", input.context.request.url), {
@@ -262,7 +304,10 @@ async function handleCodexClaudeCompactBridgeRequest(
   });
 }
 
-function convertCodexResponsesBodyToAnthropicMessages(body: Record<string, unknown>):
+function convertCodexResponsesBodyToAnthropicMessages(
+  body: Record<string, unknown>,
+  limits: Required<CodexClaudeBridgeLimits>,
+):
   | { ok: true; body: AnthropicMessageBody }
   | { ok: false; response: Response } {
   const model = readString(body.model);
@@ -277,7 +322,7 @@ function convertCodexResponsesBodyToAnthropicMessages(body: Record<string, unkno
   }
   const modelSlug = model ?? "";
 
-  const convertedInput = convertResponsesInput(body.input);
+  const convertedInput = convertResponsesInput(body.input, limits);
   if (!convertedInput.ok) return convertedInput;
 
   const system = collectSystem(body.instructions, convertedInput.system);
@@ -385,7 +430,10 @@ async function sendWebSocketError(
   }));
 }
 
-function convertResponsesInput(input: unknown):
+function convertResponsesInput(
+  input: unknown,
+  limits: Required<CodexClaudeBridgeLimits>,
+):
   | { ok: true; messages: Array<Record<string, unknown>>; system: Array<Record<string, unknown>> }
   | { ok: false; response: Response } {
   if (typeof input === "string") {
@@ -437,7 +485,7 @@ function convertResponsesInput(input: unknown):
             {
               error: {
                 type: "invalid_request",
-                message: `Claude bridge function_call arguments are not a valid JSON object (call_id ${callId === undefined ? "<none>" : boundIdentifier(callId)}, tool ${boundIdentifier(name)}). Send the arguments as a JSON object string, e.g. "{}" for a call without arguments. This item may be a truncated earlier tool call replayed from the conversation history.`,
+                message: `Claude bridge function_call arguments are not a valid JSON object (call_id ${callId === undefined ? "<none>" : boundIdentifier(callId, limits.maxEchoedIdentifierLength)}, tool ${boundIdentifier(name, limits.maxEchoedIdentifierLength)}). Send the arguments as a JSON object string, e.g. "{}" for a call without arguments. This item may be a truncated earlier tool call replayed from the conversation history.`,
               },
             },
             { status: 400 },
@@ -606,12 +654,13 @@ function convertResponsesToolChoice(choice: unknown): Record<string, unknown> | 
 async function convertAnthropicResponseToCodexResponses(
   upstream: Response,
   request: { model: string; stream: boolean },
+  limits: Required<CodexClaudeBridgeLimits>,
 ): Promise<Response> {
   const contentType = upstream.headers.get("content-type") ?? "";
   if (!upstream.ok) return upstream;
 
   if (contentType.includes("text/event-stream")) {
-    return convertAnthropicStreamToResponsesStream(upstream, request.model);
+    return convertAnthropicStreamToResponsesStream(upstream, request.model, limits);
   }
 
   if (!contentType.includes("application/json")) return upstream;
@@ -631,7 +680,11 @@ async function convertAnthropicResponseToCodexResponses(
   return jsonResponse(responsePayload, { status: upstream.status });
 }
 
-function convertAnthropicStreamToResponsesStream(upstream: Response, model: string): Response {
+function convertAnthropicStreamToResponsesStream(
+  upstream: Response,
+  model: string,
+  limits: Required<CodexClaudeBridgeLimits>,
+): Response {
   if (!upstream.body) return upstream;
 
   const reader = upstream.body.getReader();
@@ -644,6 +697,7 @@ function convertAnthropicStreamToResponsesStream(upstream: Response, model: stri
     outputItems: [],
     outputText: "",
     response: createResponseShell(model),
+    unfinishedFunctionCallItemIndexes: new Set(),
   };
   let buffer = "";
   let started = false;
@@ -654,12 +708,12 @@ function convertAnthropicStreamToResponsesStream(upstream: Response, model: stri
         const next = await reader.read();
         if (next.done) {
           buffer += decoder.decode();
-          const finalEvents = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state));
+          const finalEvents = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state, limits.maxSseFrameBytes));
           for (const event of finalEvents.frames) controller.enqueue(encoder.encode(event));
           // An unterminated final frame is still a frame: a comment-only or
           // whitespace tail carries no data and is ignored, a valid one is
           // processed, and a truncated one fails the stream as corrupt.
-          for (const event of convertAnthropicFrame(finalEvents.remainder, state)) {
+          for (const event of convertAnthropicFrame(finalEvents.remainder, state, limits.maxSseFrameBytes)) {
             controller.enqueue(encoder.encode(event));
           }
           if (!state.failed && state.messageStopped) {
@@ -679,8 +733,27 @@ function convertAnthropicStreamToResponsesStream(upstream: Response, model: stri
         }
 
         buffer += decoder.decode(next.value, { stream: true });
-        const events = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state));
+        const events = drainAnthropicFrames(buffer, (frame) => convertAnthropicFrame(frame, state, limits.maxSseFrameBytes));
         buffer = events.remainder;
+
+        // bytes <= 3 * UTF-16 code units for any string (BMP characters take
+        // at most 3 UTF-8 bytes, astral pairs 4 bytes per 2 units), so the
+        // exact byte count is only measured when the cheap bound may exceed
+        // the cap - not on every pull of a well-behaved stream.
+        if (
+          !state.failed
+          && events.remainder.length * 3 > limits.maxSseFrameBytes
+          && byteEncoder.encode(events.remainder).length > limits.maxSseFrameBytes
+        ) {
+          // AzDO #2966: a frame with no separator must not grow the read
+          // buffer without bound. Fail typed and report only the configured
+          // cap, never the buffered content.
+          state.failed = true;
+          events.frames.push(failedResponseEvent(state, normalizeBridgeFailure(
+            undefined,
+            `Claude bridge SSE frame buffer exceeded ${limits.maxSseFrameBytes} bytes before a frame separator; failing the stream.`,
+          )));
+        }
 
         if (!started) {
           started = true;
@@ -691,6 +764,21 @@ function convertAnthropicStreamToResponsesStream(upstream: Response, model: stri
         }
         for (const event of events.frames) {
           controller.enqueue(encoder.encode(event));
+        }
+        if (state.failed) {
+          // AzDO #2966: the response is terminally failed; stop draining the
+          // upstream body. Cancellation is cleanup after the failed event is
+          // already delivered: if the upstream stream ended or errored before
+          // the cancel ran, the rejection carries no operational signal (the
+          // failed event and the stream-ending error were already surfaced),
+          // so rethrowing would only error an already-closed controller.
+          controller.close();
+          try {
+            await reader.cancel("the Claude bridge failed the response");
+          } catch {
+            // The upstream stream already ended or errored; nothing left to release.
+          }
+          return;
         }
         if (events.frames.length > 0) return;
       }
@@ -731,11 +819,22 @@ function drainAnthropicFrames(
   }
 }
 
-function convertAnthropicFrame(frame: string, state: StreamState): string[] {
+function convertAnthropicFrame(frame: string, state: StreamState, maxFrameBytes: number): string[] {
   const data = readSseData(frame);
   if (!data || data === "[DONE]") return [];
 
   if (state.failed) return [];
+
+  // AzDO #2966: a single terminated frame is bounded too - a huge data line
+  // with a separator never trips the read-buffer cap, but it must not be
+  // parsed either. Only the byte count is reported, never the frame content.
+  if (byteEncoder.encode(data).length > maxFrameBytes) {
+    state.failed = true;
+    return [failedResponseEvent(state, normalizeBridgeFailure(
+      undefined,
+      `Claude bridge SSE data frame exceeded ${maxFrameBytes} bytes; failing the stream.`,
+    ))];
+  }
 
   const payload = readRecordFromJson(data);
   if (!payload) {
@@ -746,7 +845,7 @@ function convertAnthropicFrame(frame: string, state: StreamState): string[] {
     state.failed = true;
     return [failedResponseEvent(state, normalizeBridgeFailure(
       undefined,
-      `Claude bridge stream carried a corrupt SSE data frame (${new TextEncoder().encode(data).length} bytes) that is not a JSON object. Retry the request; if it persists, check the upstream connection for truncation or proxy interference.`,
+      `Claude bridge stream carried a corrupt SSE data frame (${byteEncoder.encode(data).length} bytes) that is not a JSON object. Retry the request; if it persists, check the upstream connection for truncation or proxy interference.`,
     ))];
   }
 
@@ -758,6 +857,16 @@ function convertAnthropicFrame(frame: string, state: StreamState): string[] {
     return [];
   }
   if (type === "message_stop") {
+    if (state.unfinishedFunctionCallItemIndexes.size > 0) {
+      // AzDO #2966: message_stop with an open tool call is a truncated
+      // message. Completing it would hand the client a function_call item
+      // whose arguments default to "{}"; the stream fails typed instead.
+      state.failed = true;
+      return [failedResponseEvent(state, normalizeBridgeFailure(
+        undefined,
+        `Claude bridge stream reached message_stop with ${state.unfinishedFunctionCallItemIndexes.size} tool call(s) still streaming; failing the stream.`,
+      ))];
+    }
     state.messageStopped = true;
     return [];
   }
@@ -805,6 +914,7 @@ function startContentBlock(
       arguments: JSON.stringify(seedInput ?? {}),
     };
     state.outputItems.push(item);
+    state.unfinishedFunctionCallItemIndexes.add(itemIndex);
     state.contentBlocks.set(index, {
       argumentsText: hasSeed ? item.arguments : "",
       callId,
@@ -874,8 +984,22 @@ function stopContentBlock(index: number, state: StreamState): string[] {
   state.contentBlocks.delete(index);
   if (block.type !== "tool_use") return [];
 
+  // AzDO #2966: a tool call that stops with arguments that never became a
+  // JSON object is a truncated call. Completing it would hand the client a
+  // function_call item with broken arguments, so the stream fails typed and
+  // reports only the byte count, never the arguments content.
+  const argumentsText = block.argumentsText.trim();
+  if (argumentsText.length > 0 && readRecordFromJson(argumentsText) === undefined) {
+    state.failed = true;
+    return [failedResponseEvent(state, normalizeBridgeFailure(
+      undefined,
+      `Claude bridge stopped a tool call whose streamed arguments are not a valid JSON object (${byteEncoder.encode(block.argumentsText).length} bytes). Retry the request; if it persists, check the upstream connection for truncation or proxy interference.`,
+    ))];
+  }
+
   const item = state.outputItems[block.itemIndex];
   if (item) item.arguments = block.argumentsText || "{}";
+  state.unfinishedFunctionCallItemIndexes.delete(block.itemIndex);
   return [
     responsesEvent("response.function_call_arguments.done", {
       type: "response.function_call_arguments.done",
@@ -933,6 +1057,7 @@ function convertAnthropicMessageToResponsePayload(payload: unknown, model: strin
     outputItems: [],
     outputText: "",
     response,
+    unfinishedFunctionCallItemIndexes: new Set(),
   };
 
   if (!failure && !Array.isArray(message.content)) {
@@ -954,16 +1079,20 @@ function convertAnthropicMessageToResponsePayload(payload: unknown, model: strin
     const record = readRecord(part);
     if (!record) continue;
     startContentBlock(index, record, state);
-    if (readString(record.type) === "text") {
+    const type = readString(record.type);
+    if (type === "text") {
       updateContentBlock(index, { type: "text_delta", text: readString(record.text) ?? "" }, state);
+      stopContentBlock(index, state);
+    }
+    if (type === "tool_use") {
+      // A JSON payload carries the complete arguments: stop the block so the
+      // call is validated and marked complete (AzDO #2966).
       stopContentBlock(index, state);
     }
   }
 
   const finalized = finalizeResponse(state);
-  return failure
-    ? { ...finalized, status: "failed", error: failure }
-    : finalized;
+  return failure ? failedResponsePayload(state, failure) : finalized;
 }
 
 function readJsonTerminalFailure(
@@ -1064,6 +1193,29 @@ function finalizeResponse(state: StreamState): Record<string, unknown> {
   };
 }
 
+function failedResponseEvent(state: StreamState, error: Record<string, unknown>): string {
+  return responsesEvent("response.failed", {
+    type: "response.failed",
+    response: failedResponsePayload(state, error),
+  });
+}
+
+function failedResponsePayload(state: StreamState, error: Record<string, unknown>): Record<string, unknown> {
+  // AzDO #2966: a response.failed payload must not carry started-but-
+  // unfinished function_call items - their arguments would default to "{}",
+  // and a client that executes any function_call it finds could run an
+  // incomplete call. Unfinished calls are omitted; completed calls and
+  // message items stay.
+  return {
+    ...finalizeResponse(state),
+    status: "failed",
+    error,
+    output: state.outputItems.filter((item, index) =>
+      item.type !== "function_call"
+      || !state.unfinishedFunctionCallItemIndexes.has(index)),
+  };
+}
+
 function ensureAssistantMessageItem(state: StreamState): number {
   const index = state.outputItems.findIndex((item) => item.type === "message");
   if (index >= 0) return index;
@@ -1088,13 +1240,6 @@ function appendAssistantText(state: StreamState, text: string): void {
     first.text = `${readString(first.text) ?? ""}${text}`;
   }
   if (item) item.status = "completed";
-}
-
-function failedResponseEvent(state: StreamState, error: Record<string, unknown>): string {
-  return responsesEvent("response.failed", {
-    type: "response.failed",
-    response: { ...finalizeResponse(state), status: "failed", error },
-  });
 }
 
 function responsesEvent(event: string, data: Record<string, unknown>): string {
@@ -1129,11 +1274,11 @@ function describeJsonType(value: unknown): string {
   return typeof value === "object" ? "an object" : `a ${typeof value}`;
 }
 
-function boundIdentifier(value: string): string {
+function boundIdentifier(value: string, maxLength: number): string {
   // Bound by code point so a surrogate pair is never split.
   const codePoints = Array.from(value);
-  return codePoints.length > MAX_ECHOED_IDENTIFIER_LENGTH
-    ? `${codePoints.slice(0, MAX_ECHOED_IDENTIFIER_LENGTH).join("")}…`
+  return codePoints.length > maxLength
+    ? `${codePoints.slice(0, maxLength).join("")}…`
     : value;
 }
 
