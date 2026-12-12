@@ -158,7 +158,8 @@ corrupt value:
 `firstKeyFingerprint` is the SHA-256 of the full (untruncated) key, first 16 hex characters.
 Match it by hashing the `key` of every row listed by `GET /admin/sticky-sessions` the same way,
 then delete the matching row with `POST /admin/sticky-sessions/delete` or rewrite its
-`updated_at` as an ISO-8601 timestamp. `GET /admin/sticky-sessions` marks such rows with
+`updated_at` as a canonical millisecond ISO-8601 timestamp (the `Date.toISOString()` form).
+`GET /admin/sticky-sessions` marks such rows with
 `corruptUpdatedAt: true` and reports their number as `corruptUpdatedAtCount`, instead of
 silently presenting a corrupt row as fresh (for these rows `isStale` is `false` and
 `expiresAt` is `null`, the same values the old silent mapping produced).
