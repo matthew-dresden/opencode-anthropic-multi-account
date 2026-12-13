@@ -22,6 +22,7 @@ import type { Socket } from "node:net";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { timingSafeSecretsMatch } from "./timing-safe";
 import {
   createDefaultGatewayConfig,
   createAccountRefreshUpdate,
@@ -432,7 +433,11 @@ async function handleRunnerCredentialRequest(
       { status: 405 },
     );
   }
-  if (!runnerToken || request.headers.get("authorization") !== `Bearer ${runnerToken}`) {
+  // Timing-safe (AzDO 3153): the comparison used to be a plain string
+  // inequality, which can return at the first differing character and leak
+  // the matched prefix length through response timing - the endpoint hands
+  // out live Claude OAuth credentials.
+  if (!runnerToken || !timingSafeSecretsMatch(request.headers.get("authorization"), `Bearer ${runnerToken}`)) {
     return jsonResponse(
       { error: { type: "unauthorized", message: "Runner credential API requires a valid bearer token." } },
       { status: 401, headers: { "www-authenticate": "Bearer" } },
@@ -2655,7 +2660,12 @@ function isAuthorizedAdminRequest(request: Request, adminToken: string | undefin
   const bearerToken = authorization.startsWith("Bearer ")
     ? authorization.slice("Bearer ".length)
     : undefined;
-  return bearerToken === adminToken || request.headers.get("x-kyoli-admin-token") === adminToken;
+  // Timing-safe (AzDO 3153): both bearer-secret comparisons used to be plain
+  // string equality; they now route through the timing-safe helper, which
+  // digests both sides (equal lengths, no throw) and refuses a missing or
+  // empty value closed.
+  return timingSafeSecretsMatch(bearerToken, adminToken)
+    || timingSafeSecretsMatch(request.headers.get("x-kyoli-admin-token"), adminToken);
 }
 
 function readProviderQuery(url: URL): ProviderId | "invalid" | undefined {
