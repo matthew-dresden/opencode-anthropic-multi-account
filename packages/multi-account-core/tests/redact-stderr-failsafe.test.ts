@@ -126,4 +126,42 @@ describe("AzDO 3155: the registry-saturated emit is fail-safe", () => {
     });
     expect(code).toBe(0);
   }, 30_000);
+
+  it("a second saturation episode against the same closed pipe still exits 0 (the guard is persistent, not once)", async () => {
+    const tsxBin = fileURLToPath(new URL("../../../node_modules/.bin/tsx", import.meta.url));
+    const fixture = fileURLToPath(new URL("./support/epipe-fixture-two-episodes.ts", import.meta.url));
+    // node_modules/.bin/tsx is a shebang shell wrapper: spawn it directly,
+    // never as a node script argument.
+    const child = spawn(tsxBin, [fixture], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stderr?.destroy();
+    child.stdout?.destroy();
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("exit", (exitCode) => resolve(exitCode));
+    });
+    // A self-removing once-guard consumes episode 1's EPIPE and leaves
+    // episode 2 unhandled: exit 1. The persistent guard survives both.
+    expect(code).toBe(0);
+  }, 30_000);
+
+  it("two in-process episodes on the same failing stream are both guarded", async () => {
+    const fake = new ClosedPipeStderr();
+    const { restore } = setProcessStderr(fake);
+    try {
+      saturateRegistry("epipe-in-process-2");
+      await settle();
+      // Episode 2: every prior owner is released first (a single release
+      // leaves other owners' pending holds keeping the registry saturated,
+      // which would swallow the second episode), the re-saturation emits
+      // again, and the SAME persistent guard must consume the second
+      // asynchronous EPIPE.
+      for (const owner of [...owners]) releaseSecrets(owner);
+      saturateRegistry("epipe-in-process-3");
+      await settle();
+    } finally {
+      restore();
+    }
+  });
 });

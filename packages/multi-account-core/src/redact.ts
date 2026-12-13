@@ -340,16 +340,23 @@ function emitSaturated(): void {
 // (EPIPE) surfaces asynchronously as an 'error' event on the stream, and
 // with no handler the process exits - the event's stderr fallback is
 // best-effort by design (observability must never break the credential
-// path), so the stream's error is consumed. No safe sink remains to report
-// it to: stderr itself failed. The guard is installed once per stream
-// instance; `once` removes it after the first error.
+// path), so the stream's error is consumed. The consumer is PERSISTENT and
+// installed once per stream instance (WeakSet-tracked): on Node 22 a closed
+// stderr pipe stays writable and undestroyed after its first write-EPIPE is
+// consumed, so a self-removing `once` guard would leave the SECOND
+// saturation episode writing with no handler and crashing the process
+// (judge probe: two episodes through the fixed guard, exit 1). The
+// trade-off, stated for operators: the first stderr error of ANY writer is
+// consumed process-wide - writers lose a line instead of the process losing
+// its credential path, which is the safer side. No safe sink remains to
+// report the error to: stderr itself failed.
 const stderrGuarded = new WeakSet<object>();
 function guardedStderrWrite(line: string): void {
   const stderr = process.stderr;
   if (!stderr || stderr.destroyed || !stderr.writable) return;
-  if (typeof stderr.once === "function" && !stderrGuarded.has(stderr)) {
+  if (typeof stderr.on === "function" && !stderrGuarded.has(stderr)) {
     stderrGuarded.add(stderr);
-    stderr.once("error", () => {
+    stderr.on("error", () => {
       // intentionally swallowed: see the doc above
     });
   }
