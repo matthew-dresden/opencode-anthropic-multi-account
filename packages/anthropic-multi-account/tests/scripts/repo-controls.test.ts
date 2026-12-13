@@ -191,3 +191,41 @@ describe("README documents the repository controls without overstating them", ()
     expect(readmeSection()).toMatch(/configured in the repository's branch protection \(settings\)/);
   });
 });
+
+describe("the verdict gate caller's required-checks input", () => {
+  const gateChecks = () => {
+    const text = readFileSync(join(repoRoot, ".github/workflows/verdict-gate.yml"), "utf8");
+    const match = /^ *required-checks: "([^"]+)"/m.exec(text);
+    expect(match).toBeTruthy();
+    return match![1]!.split(",").map((name) => name.trim()).filter((name) => name !== "");
+  };
+
+  test("stays exactly the branch-protection list the README documents as required", () => {
+    expect(gateChecks()).toEqual([
+      "typecheck",
+      "test",
+      "build",
+      "build-node-matrix (20)",
+      "build-node-matrix (22)",
+      "build-node-matrix (24)",
+      "actionlint",
+      "analyze",
+      "gitleaks secret scan (new findings)",
+    ]);
+  });
+
+  test("covers every required check the README documents", () => {
+    const text = readFileSync(join(repoRoot, "README.md"), "utf8");
+    const bullet = text.split("\n").find((line) => line.includes("**Required checks on `main`**")) ?? "";
+    expect(bullet).not.toBe("");
+    const documented = [...bullet.matchAll(/`([^`]+)`/g)]
+      .map((entry) => entry[1] ?? "")
+      .filter((name) => !name.endsWith(".yml") && !name.startsWith(".github/") && name !== "main");
+    for (const name of documented) expect(gateChecks()).toContain(name);
+  });
+
+  test("comment re-runs stay guarded to pull-request comments", () => {
+    const text = readFileSync(join(repoRoot, ".github/workflows/verdict-gate.yml"), "utf8");
+    expect(text.includes("github.event.issue.pull_request != null")).toBe(true);
+  });
+});
