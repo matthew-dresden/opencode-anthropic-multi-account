@@ -186,14 +186,37 @@ export const MASK_MIN_LENGTH = 16;
 export const MASK_VISIBLE_CHARS = 4;
 
 // Nesting depth limit for redactValue: an object at depth >= MAX_DEPTH becomes
-// the [max-depth] placeholder (primitives are not replaced), and an ancestors set cuts cycles. No limit applies to the node
-// count or the total work: the ancestors set is cleared on exit, so a shared
-// reference reachable by several paths is walked once per path (measured on
-// the development machine: a shared-reference DAG with fan-out 8 took about
-// 12 ms at depth 5, 90 ms at depth 6 and 700 ms at depth 7, roughly 7.5x per
-// level), and a wide array is walked entry by entry (1,000,000 short strings
-// took about 64 ms). The inputs are objects the plugins build for log entries.
+// the [max-depth] placeholder (primitives are not replaced), and an ancestors set cuts cycles.
+//
+// Work is bounded too (AzDO 3154). A memoizing walk gives every node ONE
+// redacted copy per redactValue() call: a shared reference reachable by
+// several paths is walked once and reused (before the fix it was walked once
+// per path: a shared-reference DAG with fan-out 8 took about 12 ms at depth
+// 5, 90 ms at depth 6 and 700 ms at depth 7, roughly 7.5x per level). A node
+// budget (MAX_WALK_NODES walk calls per redactValue() call) caps the total:
+// beyond it the remainder fails to the conservative redaction - [REDACTED] -
+// never unbounded work. A wide array is still walked entry by entry within
+// the budget (1,000,000 short strings took about 64 ms). The inputs are
+// objects the plugins build for log entries.
 const MAX_DEPTH = 16;
+
+/**
+ * The node budget of one redactValue() call: the maximum number of walk
+ * calls (every node visited, primitives included). The measured cost of a
+ * full walk is about 64 ms per million short strings, so the budget bounds
+ * a hostile structure to that order of work; beyond it the remainder is
+ * [REDACTED] (the conservative side) rather than walked.
+ */
+export const MAX_WALK_NODES = 1_048_576;
+
+// Per-redactValue() walk state: the ancestors set that cuts cycles (nodes on
+// the current path only), the memo that gives each node one redacted copy
+// (shared references are walked once, AzDO 3154), and the node budget left.
+interface WalkContext {
+  ancestors: Set<unknown>;
+  memo: Map<unknown, unknown>;
+  nodesLeft: number;
+}
 
 // Anything outside visible ASCII separates segments: whitespace, control
 // characters (NUL, CR, LF, TAB, DEL) and non-ASCII alike.
@@ -540,25 +563,25 @@ function isBinary(value: unknown): boolean {
 
 // `fieldSafe` is true when the field that holds `value` may be shown (true in
 // normal mode; in conservative mode true for the conservativeLoggingSafeFields).
-function readProperty(source: object, key: string | number, depth: number, ancestors: Set<unknown>, fieldSafe: boolean): unknown {
+function readProperty(source: object, key: string | number, depth: number, ctx: WalkContext, fieldSafe: boolean): unknown {
   let raw: unknown;
   try {
     raw = (source as Record<string | number, unknown>)[key];
   } catch {
     return UNREADABLE_PLACEHOLDER;
   }
-  return walk(raw, depth + 1, ancestors, fieldSafe);
+  return walk(raw, depth + 1, ctx, fieldSafe);
 }
 
 function fieldIsSafe(key: string): boolean {
   return !saturated || SAFE_FIELDS.has(key);
 }
 
-function plainObject(source: object, depth: number, ancestors: Set<unknown>, skip: readonly string[] = []): Record<string, unknown> {
+function plainObject(source: object, depth: number, ctx: WalkContext, skip: readonly string[] = []): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(source)) {
     if (skip.includes(key)) continue;
-    out[scrub(key)] = readProperty(source, key, depth, ancestors, fieldIsSafe(key));
+    out[scrub(key)] = readProperty(source, key, depth, ctx, fieldIsSafe(key));
   }
   return out;
 }
@@ -566,16 +589,21 @@ function plainObject(source: object, depth: number, ancestors: Set<unknown>, ski
 // An Error becomes a plain object: its own properties are scrubbed copies, so
 // JSON.stringify does not collapse it to {}, and the message/stack/cause chain
 // are covered. AggregateError members ride along as `errors`.
-function errorObject(err: Error, depth: number, ancestors: Set<unknown>): Record<string, unknown> {
+function errorObject(err: Error, depth: number, ctx: WalkContext): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of ["name", "code", "message", "stack", "cause"]) {
-    out[key] = readProperty(err, key, depth, ancestors, fieldIsSafe(key));
+    out[key] = readProperty(err, key, depth, ctx, fieldIsSafe(key));
   }
-  if ("errors" in err) out.errors = readProperty(err, "errors", depth, ancestors, fieldIsSafe("errors"));
-  return { ...plainObject(err, depth, ancestors, [...Object.keys(out), "errors"]), ...out };
+  if ("errors" in err) out.errors = readProperty(err, "errors", depth, ctx, fieldIsSafe("errors"));
+  return { ...plainObject(err, depth, ctx, [...Object.keys(out), "errors"]), ...out };
 }
 
-function walk(value: unknown, depth: number, ancestors: Set<unknown>, fieldSafe: boolean): unknown {
+function walk(value: unknown, depth: number, ctx: WalkContext, fieldSafe: boolean): unknown {
+  // The node budget (AzDO 3154): once it is spent, the remainder of the walk
+  // fails to the conservative redaction - [REDACTED] - instead of continuing
+  // unbounded.
+  if (ctx.nodesLeft <= 0) return REDACTED;
+  ctx.nodesLeft -= 1;
   switch (typeof value) {
     case "string":
       return fieldSafe ? scrub(value) : REDACTED;
@@ -593,21 +621,32 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>, fieldSafe:
   if (value === null) return null;
   if (!fieldSafe) return REDACTED;
   if (depth >= MAX_DEPTH) return MAX_DEPTH_PLACEHOLDER;
+  // The memo (AzDO 3154): a node fully walked earlier in this redactValue()
+  // call contributes its one bounded copy, so a shared reference is walked
+  // once regardless of how many paths reach it. The check sits behind the
+  // depth cap (the copy already carries the cap) and in front of the cycle
+  // check (a node still being walked is not in the memo yet).
+  const memoized = ctx.memo.get(value);
+  if (memoized !== undefined) return memoized;
   if (isBinary(value)) return BINARY_PLACEHOLDER;
-  if (ancestors.has(value)) return CIRCULAR_PLACEHOLDER;
-  ancestors.add(value);
+  if (ctx.ancestors.has(value)) return CIRCULAR_PLACEHOLDER;
+  ctx.ancestors.add(value);
+  let result: unknown;
   try {
     const object = value as object;
-    if (object instanceof Error || types.isNativeError(object)) return errorObject(object as Error, depth, ancestors);
-    if (Array.isArray(object)) return object.map((_, index) => readProperty(object, index, depth, ancestors, fieldSafe));
-    if (object instanceof Map) return [...object].map(([k, v]) => [walk(k, depth + 1, ancestors, fieldSafe), walk(v, depth + 1, ancestors, fieldSafe)]);
-    if (object instanceof Set) return [...object].map((v) => walk(v, depth + 1, ancestors, fieldSafe));
-    const toJSON = (object as { toJSON?: unknown }).toJSON;
-    if (typeof toJSON === "function") return walk((toJSON as () => unknown).call(object), depth + 1, ancestors, fieldSafe);
-    return plainObject(object, depth, ancestors);
+    if (object instanceof Error || types.isNativeError(object)) result = errorObject(object as Error, depth, ctx);
+    else if (Array.isArray(object)) result = object.map((_, index) => readProperty(object, index, depth, ctx, fieldSafe));
+    else if (object instanceof Map) result = [...object].map(([k, v]) => [walk(k, depth + 1, ctx, fieldSafe), walk(v, depth + 1, ctx, fieldSafe)]);
+    else if (object instanceof Set) result = [...object].map((v) => walk(v, depth + 1, ctx, fieldSafe));
+    else {
+      const toJSON = (object as { toJSON?: unknown }).toJSON;
+      result = typeof toJSON === "function" ? walk((toJSON as () => unknown).call(object), depth + 1, ctx, fieldSafe) : plainObject(object, depth, ctx);
+    }
   } finally {
-    ancestors.delete(value);
+    ctx.ancestors.delete(value);
   }
+  ctx.memo.set(value, result);
+  return result;
 }
 
 /**
@@ -615,8 +654,11 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>, fieldSafe:
  * JSON.stringify. Strings and object keys are scrubbed, Errors become plain
  * objects (cause chain and AggregateError members included), binary values
  * become a placeholder string. An object 16 or more levels below the root
- * (depth >= MAX_DEPTH) becomes "[max-depth]"; primitives are not replaced. A cycle becomes "[circular]"; the node count and the total work
- * are not limited (see MAX_DEPTH). The return type is the input type so a log
+ * (depth >= MAX_DEPTH) becomes "[max-depth]"; primitives are not replaced. A cycle becomes "[circular]"; the work is bounded
+ * (AzDO 3154): a shared node contributes one redacted copy per call (a
+ * memoizing walk), and MAX_WALK_NODES walk calls cap the total - beyond it
+ * the remainder is [REDACTED], never unbounded work (see MAX_DEPTH). The
+ * return type is the input type so a log
  * body keeps its declared shape; at run time an Error inside it is a plain
  * object. In conservative mode (see the header) the string or object value of
  * a field not in conservativeLoggingSafeFields is [REDACTED] (numbers,
@@ -627,7 +669,10 @@ function walk(value: unknown, depth: number, ancestors: Set<unknown>, fieldSafe:
 export function redactValue<T>(value: T): T {
   // The root envelope is walked key by key; a bare string root is free text.
   const rootSafe = typeof value === "object" && value !== null ? true : !saturated;
-  return walk(value, 0, new Set(), rootSafe) as T;
+  // The walk state (cycles, memo, node budget) is fresh per call: two calls
+  // share nothing.
+  const ctx: WalkContext = { ancestors: new Set(), memo: new Map(), nodesLeft: MAX_WALK_NODES };
+  return walk(value, 0, ctx, rootSafe) as T;
 }
 
 // --------------------------------------------------------------------------
