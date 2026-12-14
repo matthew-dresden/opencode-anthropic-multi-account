@@ -171,6 +171,7 @@ const REDACTED_JWT = "[REDACTED_JWT]";
 const BINARY_PLACEHOLDER = "[binary]";
 const MAX_DEPTH_PLACEHOLDER = "[max-depth]";
 const CIRCULAR_PLACEHOLDER = "[circular]";
+const SHARED_PLACEHOLDER = "[shared]";
 const UNREADABLE_PLACEHOLDER = "[unreadable]";
 const UNPRINTABLE_PLACEHOLDER = "[unprintable]";
 const MASK_PLACEHOLDER = "****";
@@ -190,9 +191,14 @@ export const MASK_VISIBLE_CHARS = 4;
 //
 // Work is bounded too (AzDO 3154). A memoizing walk gives every node ONE
 // redacted copy per redactValue() call: a shared reference reachable by
-// several paths is walked once and reused (before the fix it was walked once
-// per path: a shared-reference DAG with fan-out 8 took about 12 ms at depth
-// 5, 90 ms at depth 6 and 700 ms at depth 7, roughly 7.5x per level). A node
+// several paths is walked once, and every LATER reference contributes the
+// [shared] marker - so the redacted output stays acyclic and
+// JSON.stringify-linear (handing the shared copy to every reference would
+// preserve the input DAG's exponential path count in the output and stall
+// the consumer's serialization one hop downstream of the walk; before the
+// fix the shared reference was walked once per path: a shared-reference DAG
+// with fan-out 8 took about 12 ms at depth 5, 90 ms at depth 6 and 700 ms
+// at depth 7, roughly 7.5x per level). A node
 // budget (MAX_WALK_NODES walk calls per redactValue() call) caps the total:
 // beyond it the remainder fails to the conservative redaction - [REDACTED] -
 // never unbounded work. A wide array is still walked entry by entry within
@@ -210,8 +216,10 @@ const MAX_DEPTH = 16;
 export const MAX_WALK_NODES = 1_048_576;
 
 // Per-redactValue() walk state: the ancestors set that cuts cycles (nodes on
-// the current path only), the memo that gives each node one redacted copy
-// (shared references are walked once, AzDO 3154), and the node budget left.
+// the current path only), the memo that marks each already-walked node (its
+// first reference carries the one bounded copy; later references become
+// [shared], keeping the output JSON.stringify-linear - AzDO 3154), and the
+// node budget left.
 interface WalkContext {
   ancestors: Set<unknown>;
   memo: Map<unknown, unknown>;
@@ -622,12 +630,16 @@ function walk(value: unknown, depth: number, ctx: WalkContext, fieldSafe: boolea
   if (!fieldSafe) return REDACTED;
   if (depth >= MAX_DEPTH) return MAX_DEPTH_PLACEHOLDER;
   // The memo (AzDO 3154): a node fully walked earlier in this redactValue()
-  // call contributes its one bounded copy, so a shared reference is walked
-  // once regardless of how many paths reach it. The check sits behind the
-  // depth cap (the copy already carries the cap) and in front of the cycle
-  // check (a node still being walked is not in the memo yet).
-  const memoized = ctx.memo.get(value);
-  if (memoized !== undefined) return memoized;
+  // call contributes the [shared] marker at every LATER reference, so a
+  // shared reference is WALKED once no matter how many paths reach it AND
+  // the redacted output stays JSON.stringify-linear: handing the same copy
+  // to every reference would preserve the input DAG's exponential path
+  // count in the output and stall the consumer's serialization (the
+  // client.app.log sink stringifies the entry) one hop downstream of the
+  // walk. The check sits behind the depth cap (the copy already carries the
+  // cap) and in front of the cycle check (a node still being walked is not
+  // in the memo yet, so a cycle still becomes [circular]).
+  if (ctx.memo.has(value)) return SHARED_PLACEHOLDER;
   if (isBinary(value)) return BINARY_PLACEHOLDER;
   if (ctx.ancestors.has(value)) return CIRCULAR_PLACEHOLDER;
   ctx.ancestors.add(value);
@@ -655,8 +667,9 @@ function walk(value: unknown, depth: number, ctx: WalkContext, fieldSafe: boolea
  * objects (cause chain and AggregateError members included), binary values
  * become a placeholder string. An object 16 or more levels below the root
  * (depth >= MAX_DEPTH) becomes "[max-depth]"; primitives are not replaced. A cycle becomes "[circular]"; the work is bounded
- * (AzDO 3154): a shared node contributes one redacted copy per call (a
- * memoizing walk), and MAX_WALK_NODES walk calls cap the total - beyond it
+ * (AzDO 3154): a shared node is walked once per call and its LATER
+ * references become "[shared]" (the output stays acyclic and
+ * JSON.stringify-linear), and MAX_WALK_NODES walk calls cap the total - beyond it
  * the remainder is [REDACTED], never unbounded work (see MAX_DEPTH). The
  * return type is the input type so a log
  * body keeps its declared shape; at run time an Error inside it is a plain

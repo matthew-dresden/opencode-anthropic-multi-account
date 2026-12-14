@@ -1,16 +1,22 @@
 // AzDO 3154: redactValue must be work-bounded on shared-reference structures.
 //
 // The walk caps depth (MAX_DEPTH) and cuts cycles (ancestors set), but a
-// shared sub-structure is re-walked once per reference path: a fan-out DAG
-// with depth d and fan-out f re-visits the shared leaf f^d times (measured on
-// the development machine: fan-out 8 at depth 7 took about 700 ms, growing
-// roughly 7.5x per level). The fix is a memoizing walk (one bounded copy per
-// node) with a node budget that fails the remainder to the conservative
-// redaction ([REDACTED]).
+// shared sub-structure used to be re-walked once per reference path: a
+// fan-out DAG with depth d and fan-out f re-visited the shared leaf f^d
+// times (measured on the development machine: fan-out 8 at depth 7 took
+// about 700 ms, growing roughly 7.5x per level). The fix is a memoizing
+// walk (the first reference of a node carries its one bounded copy; LATER
+// references become the [shared] marker, so the redacted output also stays
+// JSON.stringify-linear) with a node budget that fails the remainder to the
+// conservative redaction ([REDACTED]).
 //
 // The red test counts property reads on the shared leaf through a Proxy: the
 // unbounded walk reads it once per path (f^d reads), the memoized walk reads
-// it once.
+// it once. A second red test pins the serialized size: handing the shared
+// copy to every reference preserved the input DAG's exponential path count
+// in the OUTPUT and stalled the consumer's JSON.stringify one hop downstream
+// (a fan-out-2 depth-24 DAG serialized to 1.7M characters before the
+// flatten).
 import { describe, expect, test } from "vitest";
 import { REDACTED, redactValue, reconcileSecrets } from "../src/redact";
 import * as redactModule from "../src/redact";
@@ -62,16 +68,33 @@ describe("AzDO 3154: redactValue is work-bounded on shared-reference structures"
     expect(counter.reads).toBeLessThanOrEqual(16);
   });
 
-  test("a diamond-shared subtree is redacted at every reference (the memoized copy is complete)", () => {
+  test("a diamond-shared subtree is redacted at every reference (first reference full, later references [shared])", () => {
     const secret = "node-budget-diamond-secret-a1b2c3";
     register(secret);
     const shared = { token: secret };
     const root = { left: shared, right: { middle: shared, other: "kept" } };
-    const out = redactValue(root) as { left: { token: string }; right: { middle: { token: string }; other: string } };
+    const out = redactValue(root) as unknown as { left: { token: string }; right: { middle: string; other: string } };
     expect(out.left.token).toBe(REDACTED);
-    expect(out.right.middle.token).toBe(REDACTED);
+    expect(out.right.middle).toBe("[shared]");
     expect(out.right.other).toBe("kept");
     expect(JSON.stringify(out)).not.toContain(secret);
+  });
+
+  test("the serialized output of a shared-reference DAG is bounded (JSON.stringify stays linear)", () => {
+    // The memo must not hand the SAME copy to every reference: the redacted
+    // output would preserve the input DAG's exponential path count and the
+    // consumer's JSON.stringify (client.app.log sinks serialize the entry)
+    // would stall exactly where the walk no longer does. Later references
+    // contribute a small marker; the serialized size stays linear in the
+    // unique nodes. Red before the flatten: 2^14 paths serialized to ~500K
+    // characters against this 10,000 bound. Depth 14 sits inside the depth
+    // cap so the leaf content itself stays reachable.
+    const dag = fanoutDag(14, 2, { payload: "shared-leaf-value" });
+    const out = redactValue(dag) as Record<string, unknown>;
+    const serialized = JSON.stringify(out);
+    expect(serialized.length).toBeLessThan(10_000);
+    expect(serialized).toContain("shared-leaf-value");
+    expect(serialized).toContain("[shared]");
   });
 
   test("a cycle through a shared node is still cut ([circular]) and bounded", () => {
