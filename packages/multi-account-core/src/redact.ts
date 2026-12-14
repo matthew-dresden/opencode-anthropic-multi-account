@@ -324,14 +324,46 @@ function emitSaturated(): void {
   };
   // Observability must not break the credential path: a listener that throws
   // and a synchronous stderr write failure do not propagate out of a load, a
-  // write or a request. The try/catch covers synchronous throws only: an
-  // asynchronous stream error (for example a closed stderr pipe) is not
-  // caught (probe: exit code 1); tracked in the estate backlog.
+  // write or a request. A closed stderr pipe fails asynchronously - an
+  // 'error' event on the stream which, with no handler installed, exits the
+  // process (probe: exit code 1) - so the fallback write is guarded
+  // (guardedStderrWrite, AzDO 3155).
   try {
-    if (listeners.size === 0) process.stderr.write(`${JSON.stringify(event)}\n`);
+    if (listeners.size === 0) guardedStderrWrite(`${JSON.stringify(event)}\n`);
     else for (const listener of listeners) listener(event);
   } catch {
     // intentionally swallowed: see above
+  }
+}
+
+// The stderr fallback's per-stream error guard (AzDO 3155). A closed pipe
+// (EPIPE) surfaces asynchronously as an 'error' event on the stream, and
+// with no handler the process exits - the event's stderr fallback is
+// best-effort by design (observability must never break the credential
+// path), so the stream's error is consumed. The consumer is PERSISTENT and
+// installed once per stream instance (WeakSet-tracked): on Node 22 a closed
+// stderr pipe stays writable and undestroyed after its first write-EPIPE is
+// consumed, so a self-removing `once` guard would leave the SECOND
+// saturation episode writing with no handler and crashing the process
+// (judge probe: two episodes through the fixed guard, exit 1). The
+// trade-off, stated for operators: the first stderr error of ANY writer is
+// consumed process-wide - writers lose a line instead of the process losing
+// its credential path, which is the safer side. No safe sink remains to
+// report the error to: stderr itself failed.
+const stderrGuarded = new WeakSet<object>();
+function guardedStderrWrite(line: string): void {
+  const stderr = process.stderr;
+  if (!stderr || stderr.destroyed || !stderr.writable) return;
+  if (typeof stderr.on === "function" && !stderrGuarded.has(stderr)) {
+    stderrGuarded.add(stderr);
+    stderr.on("error", () => {
+      // intentionally swallowed: see the doc above
+    });
+  }
+  try {
+    stderr.write(line);
+  } catch {
+    // a synchronous write failure is dropped: see the doc above
   }
 }
 
