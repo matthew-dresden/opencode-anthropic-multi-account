@@ -116,12 +116,18 @@ and Bun 1.4.5: for a NUL, CR or LF the Node errors include the value, the Bun er
   registered strings with `[REDACTED]`. `redactValue` walks strings, object keys, `Error`
   objects (message, stack, `cause` chain, `AggregateError` members and own properties), maps
   and sets. An object 16 or more levels below the root becomes `[max-depth]` (probe: 15 wrappers keep the leaf, 16 produce it) and a cycle becomes
-  `[circular]`. No limit applies to the node count or the total work: a shared reference reachable
-  by several paths is walked once per path, and a wide array is walked entry by entry. Measured
-  on the development machine, a shared-reference DAG with fan-out 8 took about 12 ms at
-  depth 5, 90 ms at depth 6 and 700 ms at depth 7 (roughly 7.5x per level), and an array of
-  1,000,000 short strings about 64 ms. The inputs are objects the plugins build for log
-  entries. Beyond the registry, a fallback replaces a `Bearer <token>` (with
+  `[circular]`. The work is bounded (Azure DevOps #3154): a shared reference is
+  WALKED once per `redactValue` call and every LATER reference contributes the
+  `[shared]` marker, so the redacted output stays acyclic and JSON.stringify-linear
+  (before the fix a shared reference reachable by several paths was walked once per
+  path, and a shared-reference DAG with fan-out 8 took about 12 ms at depth 5, 90 ms
+  at depth 6 and 700 ms at depth 7, roughly 7.5x per level), and `MAX_WALK_NODES`
+  (1,048,576) caps the walk calls per call - about 64 ms per
+  million short strings - so beyond the budget the remainder fails to the conservative
+  redaction (`[REDACTED]`), never unbounded work. A wide array is still walked entry by entry
+  within the budget (an array of 1,000,000 short strings took about 64 ms). The inputs are
+  objects the plugins build for log entries. Beyond the registry, a fallback replaces a
+  `Bearer <token>` (with
   `Bearer [REDACTED]`), an `sk-ant-...` token (with `[REDACTED]`) and a JWT (with
   `[REDACTED_JWT]`), whether or not it is registered. The JWT shape is three dot-separated
   parts, the first two starting `eyJ` and the third non-empty, and the match must not start in
@@ -268,7 +274,8 @@ and Bun 1.4.5: for a NUL, CR or LF the Node errors include the value, the Bun er
 The limits are constants defined in `src/redact.ts` (`MIN_SECRET_CHARS`, `MAX_KEY_CHARS`,
 `MAX_SEGMENTS_PER_SECRET`, `MAX_REGISTRY_ENTRIES`, `MAX_REGISTRY_CHARS`,
 `IN_FLIGHT_SECRETS_PER_SOURCE`, `MAX_LISTED_FAILURES`, `MASK_MIN_LENGTH`,
-`MASK_VISIBLE_CHARS`); this README restates their values and no test pins that copy. They are
+`MASK_VISIBLE_CHARS`, `MAX_WALK_NODES`); this README restates their values and no test pins
+that copy. They are
 security bounds, not tunables, so there are no environment overrides.
 
 ## Checks
