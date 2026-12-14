@@ -38,7 +38,10 @@ import ts from "typescript";
  *     debugLog / createRequestLog wrapper with a parameter use that is not
  *     scrubbed.
  * A site is routed when it sits inside a call to an identifier named like a
- * choke-point function (src/redact.ts CHOKE_POINT_EXPORTS) within the same
+ * choke-point function (src/redact.ts CHOKE_POINT_EXPORTS, plus any routed
+ * names the caller extends the set with - today the gateway's timing-safe
+ * bearer comparison helper, trusted and pinned by
+ * tests/callsite-routing.test.ts) within the same
  * non-arrow function; otherwise it is reported. A member call such as
  * `redact.scrub(x)` is not recognised as a choke call (reported unrouted, probed).
  * What it does NOT see (probed and missed): a caught error nested in an object
