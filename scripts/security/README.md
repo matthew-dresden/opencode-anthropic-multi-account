@@ -57,15 +57,13 @@ Every scan (the baselined scan, the CI range scan, and the regenerate command) a
 
 ### Flat release tags
 
-The driver cuts flat release commits (tags `v1.0.x`; `dist/index.js` in an orphan commit). Those commits carry the two approved classes again, as findings in new commits, and baseline entries are pinned to the commit hash, author, and date. In order:
+The release flow cuts flat release commits (tags `v1.0.x`; `dist/index.js` in an orphan commit) - the flat-release arm of `.github/workflows/release.yml` builds the bundle, cuts the orphan distribution commit (`cut-flat-dist.mjs`) and tags the ORPHAN commit's sha through the release kit's immutable-tag executor; tags are never cut by hand anymore, and an existing tag is never moved. Those commits carry the two approved classes again, as findings in new commits, and baseline entries are pinned to the commit hash, author, and date. The owner's post-tag ritual, in order:
 
-1. Create the flat commit and tag locally, and never amend or rewrite them afterwards: rewriting changes the hash, author, or date and invalidates their baseline entries.
-2. Regenerate the baseline per "Regenerate and review".
-3. Review that every added entry belongs to an owner-approved class.
-4. Land the baseline commit by PR.
-5. Push the tag.
+1. After the automated tag lands, regenerate the baseline per "Regenerate and review" (the new orphan commit's findings appear in the scan).
+2. Review that every added entry belongs to an owner-approved class.
+3. Land the baseline commit by PR.
 
-Step 4 precedes step 5 because `security.yml` triggers on branch pushes and pull requests, not tag pushes. At tag-push time the pre-push hook is the only check. CI then fails on the next branch or PR run after the tag commit exists, until the baseline-extension commit has landed.
+The tag precedes the baseline because the automation tags immediately: `security.yml` triggers on branch pushes and pull requests, not tag pushes, so CI fails on the next branch or PR run after the orphan commit exists, until the baseline-extension commit has landed. The carried-forward approved classes ride inside each flat tree's own `.gitleaksignore` (verbatim from the source tree), the same lineage the driver's hand cuts carried across v1.0.1-v1.0.8.
 
 ## Tests
 

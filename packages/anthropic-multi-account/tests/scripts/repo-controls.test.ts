@@ -24,7 +24,6 @@ const guardedPaths = [
   "/pnpm-lock.yaml",
   "/pnpm-workspace.yaml",
   "/turbo.json",
-  "/.changeset/",
   "/scripts/",
 ];
 

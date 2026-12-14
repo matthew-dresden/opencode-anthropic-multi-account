@@ -161,13 +161,7 @@ jobs:
           should_update=false
           deferred=false
           if [ -n "$class_name" ]; then
-            pending_changeset=$(find .changeset -maxdepth 1 -type f -name '*.md' ! -name 'README.md' -print -quit)
-            if [ -n "$pending_changeset" ]; then
-              deferred=true
-              echo "::notice::Deferring Class $class_name update until pending release input $pending_changeset is consumed, preserving an isolated auto-release."
-            else
-              should_update=true
-            fi
+            should_update=true
           fi
           {
             echo "class_name=$class_name"
@@ -268,7 +262,6 @@ jobs:
           PR_TITLE: ${{ steps.prepare.outputs.pr_title }}
           PR_BODY_PATH: ${{ steps.prepare.outputs.pr_body_path }}
           CHANGED_FILES: ${{ steps.prepare.outputs.changed_files }}
-          CHANGESET_PATH: ${{ steps.prepare.outputs.changeset_path }}
           TARGET_VERSION: ${{ steps.prepare.outputs.target_version }}
         run: |
           set -euo pipefail
@@ -294,7 +287,6 @@ jobs:
               and .headRepositoryOwner.login == env.repository_owner
               and .baseRefName == "main"
               and (.headRefName | startswith(env.branch_prefix))
-              and ([.labels[].name] | index("claude-code-auto-release") != null)
             )) | .[0] // {}')
           existing_url=$(jq -r '.url // empty' <<< "$existing_pr")
           if [ -n "$existing_url" ]; then
@@ -306,16 +298,9 @@ jobs:
             existing_files=$(gh api \
               "repos/${GITHUB_REPOSITORY}/pulls/${existing_number}/files?per_page=100" \
               --jq '[.[].filename]')
-            expected_changeset="^\\.changeset/claude-code-auto-${class_token}-[0-9a-z.-]+\\.md$"
             valid_files=$(jq \
-              --arg changeset "$expected_changeset" \
-              'length == 2
-                and index("packages/providers/claude-code/src/fingerprint/data.json") != null
-                and any(.[]; test($changeset))' \
-              <<< "$existing_files")
-            existing_changeset=$(jq \
-              --arg changeset "$expected_changeset" \
-              -r '.[] | select(test($changeset))' \
+              'length == 1
+                and index("packages/providers/claude-code/src/fingerprint/data.json") != null' \
               <<< "$existing_files")
 
             git fetch --no-tags \
@@ -323,8 +308,7 @@ jobs:
               "$existing_oid"
             if [ "$valid_files" = "true" ] \
               && [ "$existing_base_oid" = "$current_base_oid" ] \
-              && git diff --quiet "$existing_oid" -- packages/providers/claude-code/src/fingerprint/data.json \
-              && git show "$existing_oid:$existing_changeset" | cmp -s "$CHANGESET_PATH" -; then
+              && git diff --quiet "$existing_oid" -- packages/providers/claude-code/src/fingerprint/data.json; then
               echo "Reusing current Class $CLASS_NAME update PR for v$TARGET_VERSION: $existing_url"
               {
                 echo "pr_url=$existing_url"
@@ -342,11 +326,6 @@ jobs:
             --repo "${{ github.repository }}" \
             --color FBCA04 \
             --description "Claude Code package drift requires kyoli compatibility review" \
-            2>/dev/null || true
-          gh label create claude-code-auto-release \
-            --repo "${{ github.repository }}" \
-            --color 0E8A16 \
-            --description "Trusted Class A/B update eligible for isolated auto-release" \
             2>/dev/null || true
 
           git config user.email "actions@github.com"
@@ -372,8 +351,7 @@ jobs:
             --base main \
             --title "$PR_TITLE" \
             --body-file "$PR_BODY_PATH" \
-            --label claude-code-drift \
-              --label claude-code-auto-release)
+            --label claude-code-drift)
           echo "Opened $pr_url"
           {
             echo "pr_url=$pr_url"
@@ -488,7 +466,7 @@ jobs:
           {
             echo "## Claude Code automatic update failure"
             echo ""
-            echo "The exact-version Class A/B pipeline failed before it could prove and release the update."
+            echo "The exact-version Class A/B pipeline failed before it could prove and merge the update."
             echo ""
             echo "- Target: \`${TARGET_VERSION:-unknown}\`"
             echo "- Run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

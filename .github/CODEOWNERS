@@ -19,8 +19,7 @@
 /package.json @matthew-dresden
 /pnpm-lock.yaml @matthew-dresden
 
-# Workspace, build pipeline, release changesets, and the remaining scripts.
+# Workspace, build pipeline, and the remaining scripts.
 /pnpm-workspace.yaml @matthew-dresden
 /turbo.json @matthew-dresden
-/.changeset/ @matthew-dresden
 /scripts/ @matthew-dresden

@@ -1,5 +1,6 @@
 {
   "name": "kyoli-gam-monorepo",
+  "version": "1.0.8",
   "private": true,
   "packageManager": "pnpm@10.29.2",
   "engines": {
@@ -15,15 +16,9 @@
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
     "test:contract:native": "pnpm --filter opencode-multi-account-core test:contract:native && pnpm --filter opencode-codex-multi-account test:contract:native && pnpm --filter opencode-anthropic-multi-account test:contract:native",
-    "serve": "pnpm --filter @kyoli-gam/cli serve",
-    "changeset": "changeset",
-    "changeset:version": "changeset version",
-    "changeset:status": "changeset status",
-    "release": "pnpm run build && changeset publish"
+    "serve": "pnpm --filter @kyoli-gam/cli serve"
   },
   "devDependencies": {
-    "@changesets/changelog-github": "^1.0.0",
-    "@changesets/cli": "^3.0.0",
     "tsup": "^8.5.1",
     "tsx": "^4.23.12",
     "turbo": "^2.10.12",

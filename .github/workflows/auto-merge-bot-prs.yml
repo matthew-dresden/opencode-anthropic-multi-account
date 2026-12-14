@@ -26,8 +26,8 @@ name: Auto-merge bot PRs
 # freshness stay with branch protection's required checks, which GitHub
 # evaluates against the pull request's CURRENT head when the armed merge
 # completes - an armed merge never completes on a superseded head, and the
-# repo's two other merge paths (release.yml's changesets release PR merge
-# and claude-code-live-template-watch.yml's drift update PR merge) already
+# repo's two other merge paths (release.yml's flat-release arm and
+# claude-code-live-template-watch.yml's drift update PR merge) already
 # carry their own explicit head-match guards.
 
 on:
