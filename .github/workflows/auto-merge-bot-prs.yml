@@ -1,7 +1,37 @@
 name: Auto-merge bot PRs
 
+# The Dependabot plane: gated auto-merge enablement for Dependabot pull
+# requests (AzDO #3115, the fleet's hardened dependabot-plane lineage). The
+# trigger is pull_request - NOT pull_request_target: since 2026-12-02 GitHub
+# blocks pull_request_target in public repositories without an explicit
+# Actions event policy, and a blocked run dies as a zero-job
+# startup_failure - this workflow startup-failed on every pull request
+# (Dependabot ones included) since then, so no bot pull request has armed
+# since the block. Dependabot's own pull_request runs are GitHub's
+# documented pattern for Dependabot automation. The run stays a no-op unless
+# the pull request's AUTHOR is dependabot[bot]: the author identity is
+# unforgeable, it covers every genuine Dependabot pull request on all four
+# activity types (the author never changes, including on
+# reopened/ready_for_review and on a human's extra push to the branch), and
+# a head-branch-name clause would be forgeable by naming any branch
+# dependabot/**. On a Dependabot-triggered pull_request run the
+# GITHUB_TOKEN is read-only by default; the permissions block below raises
+# it, the documented resolution. Pwn requests are out of scope by
+# construction: this workflow performs no checkout and only calls the gh
+# API. Draft pull requests are refused: auto-merge never arms on a draft.
+# The merge policy is unchanged: only non-major version updates arm
+# (dependabot/fetch-metadata classifies the update), and the merge command
+# carries --auto (squash, branch deletion); a bare merge could fire on a red
+# pull request and is forbidden. Merge-time check-greenness and head
+# freshness stay with branch protection's required checks, which GitHub
+# evaluates against the pull request's CURRENT head when the armed merge
+# completes - an armed merge never completes on a superseded head, and the
+# repo's two other merge paths (release.yml's changesets release PR merge
+# and claude-code-live-template-watch.yml's drift update PR merge) already
+# carry their own explicit head-match guards.
+
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
@@ -11,20 +41,18 @@ permissions:
 jobs:
   auto-merge:
     runs-on: ubuntu-latest
-    if: |
-      github.event.pull_request.user.login == 'dependabot[bot]'
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.draft == false
     steps:
       - name: Fetch Dependabot metadata
         id: dep_meta
-        if: github.event.pull_request.user.login == 'dependabot[bot]'
         uses: dependabot/fetch-metadata@v3.1.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Enable native auto-merge
-        if: |
-          github.event.pull_request.user.login == 'dependabot[bot]' &&
-          steps.dep_meta.outputs.update-type != 'version-update:semver-major'
+        if: steps.dep_meta.outputs.update-type != 'version-update:semver-major'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
