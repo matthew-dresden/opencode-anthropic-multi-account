@@ -11,6 +11,13 @@ const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 // The choke-point functions of src/redact.ts. The test checks that these names exist as
 // exports; it does NOT list call sites - those are discovered below.
 const CHOKE_NAMES = redact.CHOKE_POINT_EXPORTS;
+// The routed names beyond the choke point. The gateway's timing-safe bearer
+// comparison helper (AzDO 3153) is an authorizer, not a redactor: it consumes
+// the inbound Authorization value (and the expected `Bearer` template) for a
+// constant-time comparison, so the `Bearer` template at its call sites is
+// compared, never emitted. The scanner trusts the name exactly like the
+// choke-point names, so the name is pinned to its exported function below.
+const EXTRA_ROUTED_NAMES = ["timingSafeSecretsMatch"] as const;
 // The implementation of the choke point itself is exempt from the scan.
 const CHOKE_POINT_FILE = "packages/multi-account-core/src/redact.ts";
 
@@ -20,12 +27,19 @@ function describeSites(sites: readonly Site[]): string {
 
 describe("the call-site scanner finds no unrouted error-format, log, output or Authorization site of the shapes it detects in the shipped sources", () => {
   const dirs = discoverSourceDirs(REPO_ROOT);
-  const scan = scanSources({ root: REPO_ROOT, dirs, chokeNames: CHOKE_NAMES, exemptFiles: [CHOKE_POINT_FILE] });
+  const scan = scanSources({ root: REPO_ROOT, dirs, chokeNames: [...CHOKE_NAMES, ...EXTRA_ROUTED_NAMES], exemptFiles: [CHOKE_POINT_FILE] });
 
   test("the choke point exports the functions the scan treats as routing", () => {
     expect(CHOKE_NAMES.length).toBeGreaterThan(0);
     for (const name of CHOKE_NAMES) {
       expect(typeof (redact as Record<string, unknown>)[name], `${name} must be an exported function of src/redact.ts`).toBe("function");
+    }
+  });
+
+  test("the extension routed names exist as the exported functions they are trusted to be", async () => {
+    const timingSafe = await import("../../gateway/src/timing-safe");
+    for (const name of EXTRA_ROUTED_NAMES) {
+      expect(typeof (timingSafe as Record<string, unknown>)[name], `${name} must be an exported function of packages/gateway/src/timing-safe.ts`).toBe("function");
     }
   });
 
