@@ -59,10 +59,21 @@ to open the menu or add accounts.
   `tui.showToast` fails typed at setup (a `HostContractError` naming the missing channel;
   see `resolveV241Client` in `src/v241/client.ts`) instead of degrading silently. Fix the
   host, or omit `ctx.client` to use the stderr-backed client.
-- The pool's Bearer token is injected only for the `anthropic` provider on the https
-  Anthropic API origin (scheme, host and port of the detected OAuth config's
+- The pool's Bearer token is injected only for this plugin's served provider ids on
+  the https Anthropic API origin (scheme, host and port of the detected OAuth config's
   `baseApiUrl`); any other base URL keeps its own headers. A `baseApiUrl` that is not
   an https URL fails typed instead of being trusted.
+- Served provider ids (the anthropic pool mode): the `anthropic` base id exactly plus
+  instance ids on the `anthropic-` dash prefix. A session hook registered with the
+  host's exact-equality `providerID` filter would never see instance ids, so both
+  session hooks register unfiltered and the handlers gate the served ids themselves.
+  An instance id that names a pool in `multiauth-pools.json` (the estate's pool mode
+  renders one pool per declaring instance, the pool name the instance's effective id)
+  draws its Bearer from that pool's members - round-robin across sessions, sticky per
+  session - and rotates inside that pool on 401/429. Every other served id (the base
+  id, an instance with no pool block, a disabled pool) rides the default pool's active
+  account. Pool-bound serving never moves the default pool's active account, and the
+  default lane never draws from an instance's pool.
 
 ## Environment variables
 

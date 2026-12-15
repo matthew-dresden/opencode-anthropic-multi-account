@@ -287,3 +287,131 @@ describe("pool-chain executor integration", () => {
     expect(cascadeStateManager.getSnapshot()).toBeNull();
   });
 });
+
+describe("pool-chain executor - the per-instance pool binding (AzDO #3125)", () => {
+  let client: PluginClient;
+
+  beforeEach(() => {
+    client = createMockClient();
+  });
+
+  function buildBoundHarness() {
+    // The global active account is acct-3, OUTSIDE every pool, so every
+    // assertion can tell default-pool selection from bound-pool selection.
+    const manager = createMockPoolChainManager([
+      createAccount("acct-3"),
+      createAccount("acct-1"),
+      createAccount("acct-2"),
+    ]);
+    const served: string[] = [];
+    const runtimeFactory = createRuntimeFactoryByUuid({
+      "acct-3": async () => {
+        served.push("acct-3");
+        return jsonResponse({ ok: true, account: "acct-3" }, 200);
+      },
+      "acct-1": async () => {
+        served.push("acct-1");
+        return jsonResponse({ ok: true, account: "acct-1" }, 200);
+      },
+      "acct-2": async () => {
+        served.push("acct-2");
+        return jsonResponse({ ok: true, account: "acct-2" }, 200);
+      },
+    });
+    const poolManager = new PoolManager();
+    const cascadeStateManager = new CascadeStateManager();
+    const poolChainConfig: PoolChainConfig = {
+      pools: [
+        { name: "anthropic-pool-a", baseProvider: "anthropic", members: ["acct-1", "acct-2"], enabled: true },
+      ],
+      chains: [],
+    };
+    return { manager, runtimeFactory, poolManager, cascadeStateManager, poolChainConfig, served };
+  }
+
+  test("a provider id bound to its named pool serves from that pool, never the global active account", async () => {
+    const { manager, runtimeFactory, poolManager, cascadeStateManager, poolChainConfig, served } = buildBoundHarness();
+
+    const response = await executeWithPoolChainRotation(
+      manager,
+      runtimeFactory,
+      poolManager,
+      cascadeStateManager,
+      poolChainConfig,
+      client,
+      "https://api.example.com/v1/messages",
+      { method: "POST", body: JSON.stringify({ prompt: "bound-harness-1" }) },
+      "anthropic-pool-a",
+    );
+
+    expect(response.status).toBe(200);
+    expect(served).toEqual(["acct-1"]);
+    expect(served).not.toContain("acct-3");
+  });
+
+  test("bound selection round-robins within the pool across distinct sessions", async () => {
+    const { manager, runtimeFactory, poolManager, cascadeStateManager, poolChainConfig, served } = buildBoundHarness();
+
+    await executeWithPoolChainRotation(
+      manager,
+      runtimeFactory,
+      poolManager,
+      cascadeStateManager,
+      poolChainConfig,
+      client,
+      "https://api.example.com/v1/messages",
+      { method: "POST", body: JSON.stringify({ prompt: "bound-harness-session-one" }) },
+      "anthropic-pool-a",
+    );
+    await executeWithPoolChainRotation(
+      manager,
+      runtimeFactory,
+      poolManager,
+      cascadeStateManager,
+      poolChainConfig,
+      client,
+      "https://api.example.com/v1/messages",
+      { method: "POST", body: JSON.stringify({ prompt: "bound-harness-session-two" }) },
+      "anthropic-pool-a",
+    );
+
+    expect(served).toEqual(["acct-1", "acct-2"]);
+  });
+
+  test("a provider id with no named pool keeps the global selection", async () => {
+    const { manager, runtimeFactory, poolManager, cascadeStateManager, poolChainConfig, served } = buildBoundHarness();
+
+    const response = await executeWithPoolChainRotation(
+      manager,
+      runtimeFactory,
+      poolManager,
+      cascadeStateManager,
+      poolChainConfig,
+      client,
+      "https://api.example.com/v1/messages",
+      { method: "POST", body: JSON.stringify({ prompt: "bound-harness-unbound" }) },
+      "anthropic",
+    );
+
+    expect(response.status).toBe(200);
+    expect(served).toEqual(["acct-3"]);
+  });
+
+  test("an undefined provider id keeps the global selection", async () => {
+    const { manager, runtimeFactory, poolManager, cascadeStateManager, poolChainConfig, served } = buildBoundHarness();
+
+    const response = await executeWithPoolChainRotation(
+      manager,
+      runtimeFactory,
+      poolManager,
+      cascadeStateManager,
+      poolChainConfig,
+      client,
+      "https://api.example.com/v1/messages",
+      { method: "POST", body: JSON.stringify({ prompt: "bound-harness-undefined" }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(served).toEqual(["acct-3"]);
+  });
+});

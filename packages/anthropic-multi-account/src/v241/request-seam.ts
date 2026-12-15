@@ -4,6 +4,7 @@ import { getBetaHeader, getPerRequestHeaders, getStaticHeaders } from "../reques
 import { getUpstreamSessionId } from "../request/upstream-request";
 import { detectOAuthConfig } from "../oauth/anthropic-oauth";
 import { deliverLogWithStderrFallback } from "../shared/log-delivery";
+import { poolInstanceBindingFor, isServedProviderId, resolvePoolForProvider, type PoolInstanceBinding } from "../runtime/pool-binding";
 import type { PluginClient } from "../shared/types";
 import { createEmptyPoolAuth } from "./empty-auth";
 import { HostContractError } from "./errors";
@@ -14,7 +15,7 @@ import type {
   PluginContext,
   SessionHookOptions,
 } from "./types";
-import { bearerAuthorization } from "opencode-multi-account-core";
+import { bearerAuthorization, loadPoolChainConfig, PoolManager, type PoolChainConfig } from "opencode-multi-account-core";
 
 /**
  * Decision on the 2.4.x "retry" hook: NOT registered. The fork's rotation/retry
@@ -26,10 +27,10 @@ import { bearerAuthorization } from "opencode-multi-account-core";
  */
 
 export interface RequestSeamDeps {
-  /** Pool active access token; null when no account is usable (fail-soft). */
-  getActiveAccessToken: () => Promise<string | null>;
-  /** Called for 401/429 responses; swaps the pool active account. */
-  rotateOnFailure?: (status: number) => Promise<void>;
+  /** Pool/instance active access token; null when no account is usable (fail-soft). The provider id and session id select the serving lane: a bound instance draws from its named pool, everything else from the default pool. */
+  getActiveAccessToken: (providerID: string, sessionID: string) => Promise<string | null>;
+  /** Called for 401/429 responses; swaps the serving account. Pool-bound instances rotate inside their pool; the default pool rotates its active account. */
+  rotateOnFailure: (providerID: string, status: number, sessionID: string) => Promise<void>;
   /** Auth-independent, fork-owned headers (static + per-request + beta). */
   buildHeaders?: () => Record<string, string>;
   /** The Anthropic API base URL whose origin (https scheme, host and port) may receive the Bearer token; defaults to the detected OAuth config's baseApiUrl. */
@@ -120,19 +121,25 @@ function defaultForkHeaders(): Record<string, string> {
  * (opencode-core/src/session/model-request.ts), and `event.headers` starts as the
  * base headers: mutate it, overriding only the keys this plugin owns, so base keys
  * survive. No active pool account -> leave headers untouched (API key path keeps working).
- * Only the anthropic provider, and only requests to the https Anthropic API origin
- * (scheme, host and port; an absent baseURL is the provider default), ever receive the
- * pool's Bearer token.
+ *
+ * Served ids (AzDO #3125): the base id exactly plus instance ids on the
+ * `anthropic-` dash prefix - the estate's pool mode declares one provider
+ * instance per pool. A bound instance (a pool named by the id in the plugin's
+ * pool document) draws its Bearer from that pool's members; every other served
+ * id rides the default pool's active account. Only requests to the https
+ * Anthropic API origin (scheme, host and port) ever receive the token, whatever
+ * the provider id says - the origin gate is the security plane, the id gate is
+ * only the lane selector.
  */
 export function createModelRequestHandler(
   deps: RequestSeamDeps,
 ): (event: ModelRequestEvent) => Promise<void> {
   const resolveBaseApiUrl = deps.resolveBaseApiUrl ?? detectedBaseApiUrl;
   return async (event) => {
-    if (event.model.providerID !== INTEGRATION_ID) return;
+    if (!isServedProviderId(INTEGRATION_ID, event.model.providerID)) return;
     if (event.baseURL !== undefined && !(await isAnthropicBaseURL(event.baseURL, resolveBaseApiUrl))) return;
 
-    const token = await deps.getActiveAccessToken();
+    const token = await deps.getActiveAccessToken(event.model.providerID, event.sessionID);
     if (!token) return;
 
     // Symmetric with the x-api-key removal - a case-variant base
@@ -150,24 +157,23 @@ export function createHttpResponseHandler(
   deps: RequestSeamDeps,
 ): (event: HttpResponseEvent) => Promise<void> {
   return async (event) => {
+    if (!isServedProviderId(INTEGRATION_ID, event.model.providerID)) return;
     const status = event.response.status;
     if (status !== 401 && status !== 429) return;
-    await deps.rotateOnFailure?.(status);
+    await deps.rotateOnFailure(event.model.providerID, status, event.sessionID);
   };
 }
 
 /** Registers both session hooks on the plugin's provider, matching the built-in claude provider. */
 export function registerRequestSeam(ctx: PluginContext, deps: RequestSeamDeps): Promise<void> {
-  const options: SessionHookOptions = { providerID: INTEGRATION_ID };
+  // No providerID filter: the host's registration filter is exact equality, so a
+  // filtered registration would never see the anthropic-* instance ids. The
+  // handlers gate the served ids themselves (see createModelRequestHandler).
+  const options: SessionHookOptions | undefined = undefined;
   return Promise.all([
     ctx.session.hook("model.request", createModelRequestHandler(deps), options),
     ctx.session.hook("http.response", createHttpResponseHandler(deps), options),
   ]).then(() => undefined);
-}
-
-export interface PoolAccessors {
-  getActiveAccessToken: () => Promise<string | null>;
-  rotateOnFailure: (status: number) => Promise<void>;
 }
 
 export interface PoolAccessorDeps {
@@ -179,10 +185,22 @@ export interface PoolAccessorDeps {
  * Default RequestSeamDeps over the fork's real pool machinery (AccountStore +
  * AccountManager). The manager is created lazily and reloaded from the store on each
  * use, so accounts added later (e.g. via the 2.4.x authorize flow) are picked up.
+ *
+ * The per-instance pool binding (AzDO #3125): the plugin's pool document
+ * (multiauth-pools.json) is read lazily on first use and re-read per call, so a
+ * redeployed document is honored without a restart - the same freshness the
+ * pre-2.4 plane's per-rotation read gives. An instance id with a named, enabled
+ * pool draws and rotates inside that pool through a PoolInstanceBinding; the
+ * binding never consults the manager's selectAccount, so the default lane's
+ * active account is untouched by instance traffic. Every other served id (the
+ * base id, instances with no pool block, disabled pools) rides the default
+ * pool's active account exactly as before.
  */
-export function createPoolAccessors(deps: PoolAccessorDeps): PoolAccessors {
+export function createPoolAccessors(deps: PoolAccessorDeps): RequestSeamDeps {
   const client = deps.client;
   let managerPromise: Promise<AccountManager> | null = null;
+  let binding: PoolInstanceBinding | null = null;
+  let poolManager: PoolManager | null = null;
 
   async function loadManager(): Promise<AccountManager> {
     const pending = managerPromise ?? AccountManager.create(new AccountStore(), createEmptyPoolAuth(), client);
@@ -197,10 +215,29 @@ export function createPoolAccessors(deps: PoolAccessorDeps): PoolAccessors {
     }
   }
 
+  async function ensureBinding(): Promise<{ binding: PoolInstanceBinding; config: PoolChainConfig }> {
+    const config = await loadPoolChainConfig();
+    poolManager ??= new PoolManager();
+    poolManager.loadPools(config.pools ?? []);
+    binding = poolInstanceBindingFor(poolManager);
+    return { binding, config };
+  }
+
   return {
-    getActiveAccessToken: async () => {
+    getActiveAccessToken: async (providerID, sessionID) => {
       const manager = await loadManager();
       await manager.refresh();
+      const { binding: activeBinding, config } = await ensureBinding();
+      const pool = resolvePoolForProvider(config, providerID);
+
+      if (pool) {
+        const uuid = await activeBinding.select(manager, pool, sessionID);
+        if (!uuid) return null;
+        const account = manager.getAccounts().find((candidate) => candidate.uuid === uuid);
+        if (!account || account.isAuthDisabled) return null;
+        return account.accessToken ?? null;
+      }
+
       const active = manager.getActiveAccount();
       // An auth-disabled account must not inject a dead Bearer - the
       // documented API-key fallback only survives when the seam leaves headers untouched.
@@ -208,9 +245,45 @@ export function createPoolAccessors(deps: PoolAccessorDeps): PoolAccessors {
       return active.accessToken ?? null;
     },
 
-    rotateOnFailure: async (status) => {
+    rotateOnFailure: async (providerID, status, sessionID) => {
       const manager = await loadManager();
       await manager.refresh();
+      const { binding: activeBinding, config } = await ensureBinding();
+      const pool = resolvePoolForProvider(config, providerID);
+
+      if (pool) {
+        const servedUuid = activeBinding.servedUuidFor(pool.name, sessionID)
+          ?? activeBinding.lastServed(pool.name);
+        if (!servedUuid) {
+          // Surfaced, not swallowed: the upstream failure is real but the pool has no
+          // served member to mark or move, so the operator must know nothing rotated.
+          await deliverLogWithStderrFallback(client, {
+            level: "warn",
+            message: `Upstream responded ${status} on ${providerID} but the instance's pool has no served member for this session, so no rotation happened. Check the pool's members against the plugin's accounts.`,
+            extra: { status, providerID },
+          });
+          return;
+        }
+
+        if (status === 401) {
+          // Count the auth failure (fork semantics: the account is disabled after
+          // max_consecutive_auth_failures) and add a rate-limit cooldown so the
+          // selection below moves to another pool member immediately.
+          await manager.markAuthFailure(servedUuid, { ok: false, permanent: false });
+          await manager.markRateLimited(servedUuid);
+        } else if (status === 429) {
+          await manager.markRateLimited(servedUuid);
+        } else {
+          return;
+        }
+
+        // Exhaust in the pool plane and clear the session's binding: the next
+        // selection round-robins to another pool member. The default lane's
+        // active account is deliberately untouched.
+        activeBinding.exhaust(servedUuid);
+        return;
+      }
+
       const active = manager.getActiveAccount();
       if (!active?.uuid) {
         // Surfaced, not swallowed: the upstream failure is real but the pool has no

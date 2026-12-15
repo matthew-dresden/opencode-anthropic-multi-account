@@ -20,6 +20,7 @@ import { ProactiveRefreshQueue } from "./accounts/proactive-refresh";
 import { AccountStore } from "./accounts/store";
 import { AccountRuntimeFactory } from "./runtime/factory";
 import { debugLog, getAccountLabel } from "./shared/utils";
+import { isServedProviderId } from "./runtime/pool-binding";
 import { ANTHROPIC_OAUTH_ADAPTER } from "./shared/constants";
 import { claudeCodeIntegration } from "./claude-code";
 import {
@@ -116,8 +117,11 @@ function isAnthropicChatHook(input: {
   provider?: { info?: { id?: string } };
   model?: { providerID?: string };
 }): boolean {
-  return input.provider?.info?.id === ANTHROPIC_OAUTH_ADAPTER.authProviderId
-    || input.model?.providerID === ANTHROPIC_OAUTH_ADAPTER.authProviderId;
+  // The plugin's lane is the base id exactly plus the anthropic-* instance ids
+  // (AzDO #3125): the estate's pool mode declares one provider instance per
+  // pool, and every instance rides this plugin's hooks.
+  return isServedProviderId(ANTHROPIC_OAUTH_ADAPTER.authProviderId, input.provider?.info?.id)
+    || isServedProviderId(ANTHROPIC_OAUTH_ADAPTER.authProviderId, input.model?.providerID);
 }
 
 export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
@@ -311,7 +315,7 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
         onInvalidate(uuid);
         void lifecycle.getManager()?.refresh();
       }),
-    executeWithAccountRotation: async (activeManager, activeRuntimeFactory, _client, input, init) => {
+    executeWithAccountRotation: async (activeManager, activeRuntimeFactory, _client, input, init, providerID) => {
       const activeAccount = activeManager.getActiveAccount();
       ensureHeartbeat(activeAccount?.accessToken, activeAccount);
       await ensurePoolInfrastructure();
@@ -326,6 +330,7 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
           poolManager: poolManager!,
           cascadeStateManager: cascadeStateManager!,
           poolChainConfig,
+          providerID,
         },
       );
     },
@@ -361,7 +366,7 @@ export const ClaudeMultiAuthPlugin: Plugin = async (ctx) => {
           input: { provider?: { info?: { id?: string } } },
           output: { headers: Record<string, string> },
         ) => {
-          if (input.provider?.info?.id !== ANTHROPIC_OAUTH_ADAPTER.authProviderId) return;
+          if (!isServedProviderId(ANTHROPIC_OAUTH_ADAPTER.authProviderId, input.provider?.info?.id)) return;
 
           const sessionId = getUpstreamSessionId();
           applyOrderedHeaders(output, {

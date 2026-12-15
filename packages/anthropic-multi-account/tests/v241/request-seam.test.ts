@@ -15,11 +15,17 @@ import type { HttpResponseEvent, ModelRequestEvent } from "../../src/v241/types"
 // 2.4.x contract (opencode-plugin/plugin/src/promise/registration.ts + core
 // src/session/model-request.ts): the "model.request" hook's FINAL `event.headers`
 // become the request headers, so the adapter must preserve base keys it does not
-// own. Both session hooks are registered with `{ providerID: "anthropic" }` like the
-// built-in claude provider does (core src/plugin/provider/claude-agent/session.ts).
+// own. The host's registration filter is EXACT equality on options.providerID
+// (core bundled hook dispatch: an undefined options.providerID delivers every
+// provider's event to the callback), so serving the anthropic-* instance ids
+// (AzDO #3125) registers both hooks WITHOUT a providerID filter and gates the
+// served ids handler-side: the base id exactly, instance ids on the
+// `anthropic-` dash prefix, nothing else. The origin gate below stays the
+// security plane: the pool's Bearer token only ever travels to the trusted
+// Anthropic API origin, whatever the provider id says.
 
 describe("registerRequestSeam", () => {
-  test("registers model.request and http.response hooks filtered to the anthropic provider", async () => {
+  test("registers model.request and http.response hooks WITHOUT a providerID filter (the handler gates the served ids)", async () => {
     const { registerRequestSeam } = await import("../../src/v241/request-seam");
     const { ctx, sessionHookCalls } = createV241Ctx();
 
@@ -31,7 +37,22 @@ describe("registerRequestSeam", () => {
 
     expect(sessionHookCalls.map((call) => call.name).sort()).toEqual(["http.response", "model.request"]);
     for (const call of sessionHookCalls) {
-      expect(call.options).toEqual({ providerID: "anthropic" });
+      expect(call.options).toBeUndefined();
+    }
+  });
+
+  test("the handler receives foreign-provider events and must gate them itself (no host filter to rely on)", async () => {
+    const { registerRequestSeam } = await import("../../src/v241/request-seam");
+    const { ctx, sessionHookCalls } = createV241Ctx();
+
+    await registerRequestSeam(ctx, {
+      getActiveAccessToken: async () => "fixture-access-token",
+      rotateOnFailure: async () => {},
+      buildHeaders: () => ({}),
+    });
+
+    for (const call of sessionHookCalls) {
+      expect(call.options).toBeUndefined();
     }
   });
 
@@ -142,10 +163,10 @@ describe("registerRequestSeam", () => {
     expect(event.headers["x-fork-static"]).toBe("fixture-static");
   });
 
-  test("http.response handler triggers rotation on 401 and 429 only", async () => {
+  test("http.response handler triggers rotation on 401 and 429 only, naming the provider id and session", async () => {
     const { registerRequestSeam } = await import("../../src/v241/request-seam");
     const { ctx, sessionHookCalls } = createV241Ctx();
-    const rotateOnFailure = vi.fn(async (_status: number): Promise<void> => {});
+    const rotateOnFailure = vi.fn(async (_providerID: string, _status: number, _sessionID: string): Promise<void> => {});
 
     await registerRequestSeam(ctx, {
       getActiveAccessToken: async () => null,
@@ -168,8 +189,43 @@ describe("registerRequestSeam", () => {
     await handler(makeEvent(200) as never);
 
     expect(rotateOnFailure).toHaveBeenCalledTimes(2);
-    expect(rotateOnFailure.mock.calls[0]![0]).toBe(401);
-    expect(rotateOnFailure.mock.calls[1]![0]).toBe(429);
+    expect(rotateOnFailure.mock.calls[0]![0]).toBe("anthropic");
+    expect(rotateOnFailure.mock.calls[0]![1]).toBe(401);
+    expect(rotateOnFailure.mock.calls[0]![2]).toBe("s-1");
+    expect(rotateOnFailure.mock.calls[1]![0]).toBe("anthropic");
+    expect(rotateOnFailure.mock.calls[1]![1]).toBe(429);
+    expect(rotateOnFailure.mock.calls[1]![2]).toBe("s-1");
+  });
+
+  test("http.response rotation covers anthropic-* instance ids with the id and session forwarded", async () => {
+    const { registerRequestSeam } = await import("../../src/v241/request-seam");
+    const { ctx, sessionHookCalls } = createV241Ctx();
+    const rotateOnFailure = vi.fn(async (_providerID: string, _status: number, _sessionID: string): Promise<void> => {});
+
+    await registerRequestSeam(ctx, {
+      getActiveAccessToken: async () => null,
+      rotateOnFailure,
+    });
+
+    const handler = sessionHookCalls.find((call) => call.name === "http.response")!.callback;
+    const makeEvent = (providerID: string, status: number) =>
+      ({
+        sessionID: "s-9",
+        agent: "build",
+        model: { providerID, modelID: "claude-x" },
+        kind: "primary",
+        request: new Request("https://fixture.example/v1/messages"),
+        response: new Response(null, { status }),
+      }) as HttpResponseEvent;
+
+    await handler(makeEvent("anthropic-pool-a", 429) as never);
+    await handler(makeEvent("openai", 429) as never);
+    await handler(makeEvent("not-anthropic", 429) as never);
+
+    expect(rotateOnFailure).toHaveBeenCalledTimes(1);
+    expect(rotateOnFailure.mock.calls[0]![0]).toBe("anthropic-pool-a");
+    expect(rotateOnFailure.mock.calls[0]![1]).toBe(429);
+    expect(rotateOnFailure.mock.calls[0]![2]).toBe("s-9");
   });
 });
 
@@ -196,7 +252,7 @@ describe("createPoolAccessors (default wiring against the real pool store)", () 
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
 
       const accessors = createPoolAccessors({ client: createMockClient() });
-      await expect(accessors.getActiveAccessToken()).resolves.toBe("fixture-access-token");
+      await expect(accessors.getActiveAccessToken("anthropic", "s-1")).resolves.toBe("fixture-access-token");
     } finally {
       await testEnv.cleanup();
     }
@@ -209,7 +265,7 @@ describe("createPoolAccessors (default wiring against the real pool store)", () 
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
 
       const accessors = createPoolAccessors({ client: createMockClient() });
-      await accessors.rotateOnFailure(401);
+      await accessors.rotateOnFailure("anthropic", 401, "s-1");
 
       const storage = await waitForStorage(testEnv.dir, (current) => current.activeAccountUuid !== "uuid-1");
       const failed = storage.accounts.find((account) => account.uuid === "uuid-1")!;
@@ -245,7 +301,7 @@ describe("createPoolAccessors - rotateOnFailure outcomes", () => {
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const client = createMockClient();
 
-      await createPoolAccessors({ client }).rotateOnFailure(429);
+      await createPoolAccessors({ client }).rotateOnFailure("anthropic", 429, "s-1");
 
       const storage = await waitForStorage(testEnv.dir, (current) => current.activeAccountUuid !== "uuid-1");
       const limited = storage.accounts.find((account) => account.uuid === "uuid-1")!;
@@ -266,7 +322,7 @@ describe("createPoolAccessors - rotateOnFailure outcomes", () => {
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const client = createMockClient();
 
-      await createPoolAccessors({ client }).rotateOnFailure(500);
+      await createPoolAccessors({ client }).rotateOnFailure("anthropic", 500, "s-1");
 
       expect(await readStorageFile(testEnv.dir)).toEqual(before);
       expect(client.logs).toHaveLength(0);
@@ -282,7 +338,7 @@ describe("createPoolAccessors - rotateOnFailure outcomes", () => {
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const client = createMockClient();
 
-      await createPoolAccessors({ client }).rotateOnFailure(status);
+      await createPoolAccessors({ client }).rotateOnFailure("anthropic", status, "s-1");
 
       expect(client.logs).toHaveLength(1);
       const entry = client.logs[0]!;
@@ -292,6 +348,200 @@ describe("createPoolAccessors - rotateOnFailure outcomes", () => {
       expect(entry.message).toMatch(/no rotation happened/i);
       expect(entry.extra).toMatchObject({ status });
       await expect(readStorageFile(testEnv.dir)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+});
+
+describe("createPoolAccessors - the per-instance pool binding (AzDO #3125)", () => {
+  // The rendered pool document (docs/properties.md "The anthropic pool mode"):
+  // one pool per declaring instance, the name the instance's effective id, the
+  // members the declared account ids. uuid-1/uuid-2 form anthropic-pool-a;
+  // uuid-b1 stays OUTSIDE every pool and is the global default active account,
+  // so every assertion can tell default-pool serving from bound-pool serving.
+  async function seedBoundPoolStore() {
+    const store = new AccountStore();
+    const base = {
+      planTier: "",
+      addedAt: 1,
+      lastUsed: 1,
+      enabled: true,
+      consecutiveAuthFailures: 0,
+      isAuthDisabled: false,
+    };
+    await store.addAccount({ ...base, uuid: "uuid-1", email: "one@example.com", refreshToken: "refresh-1", accessToken: "token-a1", expiresAt: Date.now() + 3_600_000 });
+    await store.addAccount({ ...base, uuid: "uuid-2", email: "two@example.com", refreshToken: "refresh-2", accessToken: "token-a2", expiresAt: Date.now() + 3_600_000 });
+    await store.addAccount({ ...base, uuid: "uuid-b1", email: "bee@example.com", refreshToken: "refresh-b1", accessToken: "token-b1", expiresAt: Date.now() + 3_600_000 });
+    await store.setActiveUuid("uuid-b1");
+  }
+
+  async function writePoolsDocument(dir: string, document: Record<string, unknown>): Promise<void> {
+    await fs.writeFile(join(dir, "multiauth-pools.json"), `${JSON.stringify(document, null, 2)}\n`, "utf-8");
+  }
+
+  test("a bound instance id draws its Bearer from its own pool's members, never the default account", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedBoundPoolStore();
+      await writePoolsDocument(testEnv.dir, {
+        pools: [
+          { name: "anthropic-pool-a", baseProvider: "anthropic", members: ["uuid-1", "uuid-2"], enabled: true },
+        ],
+        chains: [],
+      });
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const accessors = createPoolAccessors({ client: createMockClient() });
+
+      await expect(accessors.getActiveAccessToken("anthropic-pool-a", "s-1")).resolves.toBe("token-a1");
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test("sessions stick to their served member while other sessions round-robin", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedBoundPoolStore();
+      await writePoolsDocument(testEnv.dir, {
+        pools: [
+          { name: "anthropic-pool-a", baseProvider: "anthropic", members: ["uuid-1", "uuid-2"], enabled: true },
+        ],
+        chains: [],
+      });
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const accessors = createPoolAccessors({ client: createMockClient() });
+
+      const first = await accessors.getActiveAccessToken("anthropic-pool-a", "s-1");
+      const otherSession = await accessors.getActiveAccessToken("anthropic-pool-a", "s-2");
+      expect(first).toBe("token-a1");
+      expect(otherSession).toBe("token-a2");
+      // Sticky: the same sessions keep their members.
+      await expect(accessors.getActiveAccessToken("anthropic-pool-a", "s-1")).resolves.toBe("token-a1");
+      await expect(accessors.getActiveAccessToken("anthropic-pool-a", "s-2")).resolves.toBe("token-a2");
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test("the unbound base id keeps riding the default pool's active account", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedBoundPoolStore();
+      await writePoolsDocument(testEnv.dir, {
+        pools: [
+          { name: "anthropic-pool-a", baseProvider: "anthropic", members: ["uuid-1", "uuid-2"], enabled: true },
+        ],
+        chains: [],
+      });
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const accessors = createPoolAccessors({ client: createMockClient() });
+
+      // The default active is uuid-b1 (outside every pool): the base lane is untouched.
+      await expect(accessors.getActiveAccessToken("anthropic", "s-1")).resolves.toBe("token-b1");
+      // An instance id with no pool block rides the default pool too (the estate's
+      // mode: pool with no pool block stance).
+      await expect(accessors.getActiveAccessToken("anthropic-no-pool-block", "s-1")).resolves.toBe("token-b1");
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test("rotateOnFailure on a bound instance marks the SERVED member and moves the session within the pool", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedBoundPoolStore();
+      await writePoolsDocument(testEnv.dir, {
+        pools: [
+          { name: "anthropic-pool-a", baseProvider: "anthropic", members: ["uuid-1", "uuid-2"], enabled: true },
+        ],
+        chains: [],
+      });
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const accessors = createPoolAccessors({ client: createMockClient() });
+
+      const served = await accessors.getActiveAccessToken("anthropic-pool-a", "s-1");
+      expect(served).toBe("token-a1");
+      await accessors.rotateOnFailure("anthropic-pool-a", 429, "s-1");
+
+      const storage = await readStorageFile(testEnv.dir);
+      const failed = storage.accounts.find((account) => account.uuid === "uuid-1")!;
+      expect(failed.rateLimitResetAt).toBeGreaterThan(Date.now());
+      // The default lane did not move: rotation stayed inside the instance's pool.
+      expect(storage.activeAccountUuid).toBe("uuid-b1");
+      // The session now draws from the pool's other member.
+      await expect(accessors.getActiveAccessToken("anthropic-pool-a", "s-1")).resolves.toBe("token-a2");
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test("a 401 on a bound instance counts an auth failure on the served member, not the default account", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedBoundPoolStore();
+      await writePoolsDocument(testEnv.dir, {
+        pools: [
+          { name: "anthropic-pool-a", baseProvider: "anthropic", members: ["uuid-1", "uuid-2"], enabled: true },
+        ],
+        chains: [],
+      });
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const accessors = createPoolAccessors({ client: createMockClient() });
+
+      await accessors.getActiveAccessToken("anthropic-pool-a", "s-1");
+      await accessors.rotateOnFailure("anthropic-pool-a", 401, "s-1");
+
+      const storage = await readStorageFile(testEnv.dir);
+      const failed = storage.accounts.find((account) => account.uuid === "uuid-1")!;
+      const untouched = storage.accounts.find((account) => account.uuid === "uuid-b1")!;
+      expect(failed.consecutiveAuthFailures).toBe(1);
+      expect(untouched.consecutiveAuthFailures).toBe(0);
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test("rotateOnFailure on a bound instance with no served member warns that no rotation happened", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedBoundPoolStore();
+      await writePoolsDocument(testEnv.dir, {
+        pools: [
+          { name: "anthropic-pool-empty", baseProvider: "anthropic", members: ["uuid-absent"], enabled: true },
+        ],
+        chains: [],
+      });
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const client = createMockClient();
+      const accessors = createPoolAccessors({ client });
+
+      await accessors.rotateOnFailure("anthropic-pool-empty", 429, "s-1");
+
+      expect(client.logs).toHaveLength(1);
+      const entry = client.logs[0]!;
+      expect(entry.level).toBe("warn");
+      expect(entry.message).toMatch(/no rotation happened/i);
+      expect(entry.extra).toMatchObject({ status: 429, providerID: "anthropic-pool-empty" });
+    } finally {
+      await testEnv.cleanup();
+    }
+  });
+
+  test("a named-but-disabled pool does not bind: the instance falls to the default pool serving", async () => {
+    const testEnv = await setupTestEnv();
+    try {
+      await seedBoundPoolStore();
+      await writePoolsDocument(testEnv.dir, {
+        pools: [
+          { name: "anthropic-pool-a", baseProvider: "anthropic", members: ["uuid-1", "uuid-2"], enabled: false },
+        ],
+        chains: [],
+      });
+      const { createPoolAccessors } = await import("../../src/v241/request-seam");
+      const accessors = createPoolAccessors({ client: createMockClient() });
+
+      await expect(accessors.getActiveAccessToken("anthropic-pool-a", "s-1")).resolves.toBe("token-b1");
     } finally {
       await testEnv.cleanup();
     }
@@ -311,7 +561,7 @@ describe("createPoolAccessors - auth-disabled pool (FIX 3, #2870)", () => {
       await store.setActiveUuid("uuid-dead");
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const accessors = createPoolAccessors({ client: createMockClient() });
-      await expect(accessors.getActiveAccessToken()).resolves.toBeNull();
+      await expect(accessors.getActiveAccessToken("anthropic", "s-1")).resolves.toBeNull();
     } finally {
       await testEnv.cleanup();
     }
@@ -323,6 +573,7 @@ describe("model.request - case-variant authorization replacement (FIX 6, #2870)"
     const { createModelRequestHandler } = await import("../../src/v241/request-seam");
     const handler = createModelRequestHandler({
       getActiveAccessToken: async () => "fixture-access-token",
+      rotateOnFailure: async () => {},
       buildHeaders: () => ({ "anthropic-beta": "oauth-2025-04-20" }),
     });
     const headers: Record<string, string> = {
@@ -355,6 +606,7 @@ describe("model.request - provider and base URL gating (the Bearer token never l
     const getActiveAccessToken = vi.fn(async () => "fixture-access-token");
     const handler = createModelRequestHandler({
       getActiveAccessToken,
+      rotateOnFailure: async () => {},
       buildHeaders: () => ({ "anthropic-beta": "fixture-beta" }),
       resolveBaseApiUrl: async () => ALLOWED_BASE_API_URL,
     });
@@ -399,6 +651,46 @@ describe("model.request - provider and base URL gating (the Bearer token never l
     expect(Object.keys(event.headers).filter((key) => key.toLowerCase() === "x-api-key")).toEqual([]);
   });
 
+  test("an anthropic-* instance id serves through the same seam, forwarding the instance id and session to the accessor", async () => {
+    const { createModelRequestHandler } = await import("../../src/v241/request-seam");
+    const getActiveAccessToken = vi.fn(async () => "fixture-access-token");
+    const handler = createModelRequestHandler({
+      getActiveAccessToken,
+      rotateOnFailure: async () => {},
+      buildHeaders: () => ({ "anthropic-beta": "fixture-beta" }),
+      resolveBaseApiUrl: async () => ALLOWED_BASE_API_URL,
+    });
+    const event = makeEvent({
+      sessionID: "s-7",
+      baseURL: ALLOWED_BASE_API_URL,
+      model: { providerID: "anthropic-pool-a", modelID: "claude-x" },
+    });
+
+    await handler(event);
+
+    expect(event.headers.authorization).toBe("Bearer fixture-access-token");
+    expect(event.headers["anthropic-beta"]).toBe("fixture-beta");
+    expect(getActiveAccessToken).toHaveBeenCalledWith("anthropic-pool-a", "s-7");
+  });
+
+  test("an instance-id look-alike lacking the dash separator is not this plugin's lane", async () => {
+    const { createModelRequestHandler } = await import("../../src/v241/request-seam");
+    const getActiveAccessToken = vi.fn(async () => "fixture-access-token");
+    const handler = createModelRequestHandler({
+      getActiveAccessToken,
+      rotateOnFailure: async () => {},
+      buildHeaders: () => ({}),
+      resolveBaseApiUrl: async () => ALLOWED_BASE_API_URL,
+    });
+    const event = makeEvent({ baseURL: ALLOWED_BASE_API_URL, model: { providerID: "anthropicpool-a", modelID: "claude-x" } });
+    const before = { ...event.headers };
+
+    await handler(event);
+
+    expect(event.headers).toEqual(before);
+    expect(getActiveAccessToken).not.toHaveBeenCalled();
+  });
+
   test("the default trusted origin comes from the detected OAuth config's baseApiUrl", async () => {
     const env = await setupTestEnv();
     resetOAuthConfigDetectionForTest();
@@ -407,6 +699,7 @@ describe("model.request - provider and base URL gating (the Bearer token never l
       const { createModelRequestHandler } = await import("../../src/v241/request-seam");
       const handler = createModelRequestHandler({
         getActiveAccessToken: async () => "fixture-access-token",
+        rotateOnFailure: async () => {},
         buildHeaders: () => ({}),
       });
       const detectedOrigin = new URL(FALLBACK.baseApiUrl).origin;
@@ -435,6 +728,7 @@ describe("model.request - provider and base URL gating (the Bearer token never l
     const getActiveAccessToken = vi.fn(async () => "fixture-access-token");
     const handler = createModelRequestHandler({
       getActiveAccessToken,
+      rotateOnFailure: async () => {},
       resolveBaseApiUrl: async () => configured,
     });
     const event = makeEvent({ baseURL: "https://x.example" });
@@ -514,7 +808,7 @@ describe("request seam failure paths surface (never swallowed)", () => {
       await fs.writeFile(storePath, "{ this is not json", "utf-8");
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const accessors = createPoolAccessors({ client: createMockClient() });
-      await expect(accessors.getActiveAccessToken()).rejects.toSatisfy(
+      await expect(accessors.getActiveAccessToken("anthropic", "s-1")).rejects.toSatisfy(
         (error: unknown) => error instanceof CorruptStorageError && error.reason === "parse" && error.path === storePath,
         "a CorruptStorageError (reason parse) for the pool store path",
       );
@@ -528,7 +822,7 @@ describe("request seam failure paths surface (never swallowed)", () => {
       });
       await store.setActiveUuid("uuid-1");
 
-      await expect(accessors.getActiveAccessToken()).resolves.toBe("fixture-access-token");
+      await expect(accessors.getActiveAccessToken("anthropic", "s-1")).resolves.toBe("fixture-access-token");
     } finally {
       await env.cleanup();
     }

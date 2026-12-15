@@ -32,6 +32,8 @@ interface PoolChainExecutorOptions {
   poolManager: PoolManager;
   cascadeStateManager: CascadeStateManager;
   poolChainConfig: PoolChainConfig;
+  /** The provider instance id the request rides; a matching pool name binds the selection to that pool (AzDO #3125). */
+  providerID?: string;
 }
 
 function isAllAccountsTerminalError(error: unknown): boolean {
@@ -95,6 +97,7 @@ export async function executeWithAccountRotation(
       client,
       input,
       init,
+      options.providerID,
     );
   } catch (error) {
     if (isAllAccountsTerminalError(error)) {

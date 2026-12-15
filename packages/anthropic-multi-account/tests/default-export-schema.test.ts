@@ -93,8 +93,11 @@ describe("default definition setup wires the plugin through ctx domains (source 
       expect(integrationTransformCbs).toHaveLength(1);
       const hookNames = sessionHookCalls.map((entry) => entry.name).sort();
       expect(hookNames).toEqual(["http.response", "model.request"]);
+      // No providerID filter (AzDO #3125): the host's registration filter is
+      // exact equality, so serving the anthropic-* instance ids requires the
+      // hooks to receive every provider's event and gate the ids themselves.
       for (const entry of sessionHookCalls) {
-        expect(entry.options?.providerID).toBe(INTEGRATION_ID);
+        expect(entry.options).toBeUndefined();
       }
     } finally {
       await env.cleanup();

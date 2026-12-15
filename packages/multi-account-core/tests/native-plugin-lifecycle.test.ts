@@ -61,6 +61,7 @@ function createLifecycle(store: FakeStore, client = createClient()) {
   const refreshStartMock = vi.fn();
   const refreshStopMock = vi.fn();
   const migrateMock = vi.fn(async () => false);
+  const rotationProviderIds: Array<string | undefined> = [];
 
   const lifecycle = createOpenCodeNativePluginLifecycle({
     store,
@@ -74,7 +75,8 @@ function createLifecycle(store: FakeStore, client = createClient()) {
       start: refreshStartMock,
       stop: refreshStopMock,
     }),
-    executeWithAccountRotation: async (_manager, runtimeFactory, _client, input, init) => {
+    executeWithAccountRotation: async (_manager, runtimeFactory, _client, input, init, providerID) => {
+      rotationProviderIds.push(providerID);
       const runtime = await runtimeFactory.getRuntime("from-store");
       return runtime.fetch(input, init);
     },
@@ -93,6 +95,7 @@ function createLifecycle(store: FakeStore, client = createClient()) {
     migrateMock,
     refreshStartMock,
     refreshStopMock,
+    rotationProviderIds,
   };
 }
 
@@ -160,5 +163,36 @@ describe("createOpenCodeNativePluginLifecycle", () => {
     store.storage.accounts = [];
 
     await expect(result.fetch("https://example.test")).rejects.toThrow("No accounts");
+  });
+
+  test("threads the loaded provider's id into the rotation executor (AzDO #3125)", async () => {
+    const store = new FakeStore();
+    const { lifecycle, rotationProviderIds, fetchMock } = createLifecycle(store);
+
+    const result = await lifecycle.load({
+      type: "oauth",
+      refresh: "refresh",
+      access: "access",
+      expires: Date.now() + 60_000,
+    }, { id: "anthropic-pool-a" });
+    await result.fetch("https://example.test");
+
+    expect(rotationProviderIds).toEqual(["anthropic-pool-a"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("a provider entry without a string id threads undefined (the default-pool lane)", async () => {
+    const store = new FakeStore();
+    const { lifecycle, rotationProviderIds } = createLifecycle(store);
+
+    const result = await lifecycle.load({
+      type: "oauth",
+      refresh: "refresh",
+      access: "access",
+      expires: Date.now() + 60_000,
+    }, { models: {} });
+    await result.fetch("https://example.test");
+
+    expect(rotationProviderIds).toEqual([undefined]);
   });
 });
