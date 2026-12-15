@@ -1,11 +1,10 @@
-// The Release workflow caller's shape: the kit's release automation as a
-// SHA-pinned reusable-workflow caller PLUS this repository's flat-tag
-// distribution contract (the estate's one exception). Plain file assertions
-// (no mocks, no dependencies - node:test and node:assert only): each test
-// reads the real committed files, so an unpinned kit reference, a pin/input
-// sha mismatch, a widened secret surface, a push-triggered publish path, a
-// tag pointed at main instead of the orphan dist commit, or a resurrected
-// changeset fails here.
+// The Release workflow's shape: the kit's release automation on SHA-pinned
+// kit checkouts PLUS this repository's flat-tag distribution contract (the
+// estate's one exception). Plain file assertions (no mocks, no dependencies -
+// node:test and node:assert only): each test reads the real committed files,
+// so an unpinned or divergent kit checkout, a widened secret surface, a
+// push-triggered publish path, a tag pointed at main instead of the orphan
+// dist commit, or a resurrected changeset fails here.
 import assert from "node:assert/strict"
 import { describe, test } from "node:test"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
@@ -16,41 +15,31 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const callerPath = join(repoRoot, ".github", "workflows", "release.yml")
 const text = readFileSync(callerPath, "utf8")
 
-// The kit pin and the restated input: the SAME full 40-hex sha, by literal.
-const USES = /^    uses: matthew-dresden\/opencode-release-kit\/\.github\/workflows\/release\.yml@([0-9a-f]{40}) # kit main @ [0-9a-f]+ \(AzDO #2976/m
-const KIT_REF = /^      kit-ref: ([0-9a-f]{40}) # the same SHA the uses: line above pins$/m
+// The kit pin: the one full 40-hex sha every kit checkout in this workflow
+// must carry (the estate's pin discipline - the caller's arms move together
+// or the shape test fails loud).
+const KIT_PIN = /^          ref: ([0-9a-f]{40})$/gm
 
-describe("the Release workflow caller (the kit's release automation, SHA-pinned)", () => {
-  test("calls the kit's release workflow at a pinned 40-hex sha with a version comment", () => {
-    assert.match(text, USES, `unpinned or wrongly shaped kit reference in ${callerPath}`)
-  })
-
-  test("restates the kit pin as the kit-ref input (the two shas are equal by literal)", () => {
-    const pinned = USES.exec(text)?.[1]
-    assert.ok(pinned, "no kit pin to restate")
-    assert.match(
-      text,
-      new RegExp(`^      kit-ref: ${pinned} # the same SHA the uses: line above pins$`, "m"),
-      "the kit-ref input must be the same literal sha the uses: line pins - bump them together",
-    )
-  })
-
-  test("checks the kit out at the SAME pinned sha in the caller-side arms (three pins, one sha)", () => {
-    const pinned = USES.exec(text)?.[1]
-    assert.ok(pinned, "no kit pin to restate")
-    const checkoutRefs = [...text.matchAll(/^          ref: ([0-9a-f]{40})$/gm)].map((m) => m[1])
-    assert.ok(checkoutRefs.length >= 2, `the release-plan and flat-release arms must check out the kit at the pinned sha (found ${checkoutRefs.length} pin refs)`)
-    for (const ref of checkoutRefs) {
-      assert.equal(ref, pinned, "every kit checkout ref must be the same literal sha as the uses: pin")
+describe("the Release workflow (the kit's release automation, SHA-pinned)", () => {
+  test("every kit checkout is at the same pinned 40-hex sha (three arms, one pin)", () => {
+    const refs = [...text.matchAll(KIT_PIN)].map((match) => match[1])
+    assert.ok(refs.length >= 3, `the release-plan, release-pr and flat-release arms must each check out the kit (found ${refs.length} pin refs)`)
+    for (const ref of refs) {
+      assert.match(ref, /^[0-9a-f]{40}$/, "every kit checkout ref must be a full 40-hex sha")
+      assert.equal(ref, refs[0], "every kit checkout ref must be the SAME literal sha - the arms move together")
     }
   })
 
   test("passes only the named App secrets (never secrets: inherit)", () => {
-    assert.match(text, /^      app-id: \$\{\{ secrets\.GH_APP_ID \}\}$/m)
-    assert.match(text, /^      app-private-key: \$\{\{ secrets\.GH_APP_PRIVATE_KEY \}\}$/m)
-    const named = [...text.matchAll(/^      (app-id|app-private-key):/gm)].map((m) => m[1])
-    assert.deepEqual([...new Set(named)].sort(), ["app-id", "app-private-key"])
+    const secretRefs = [...text.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1])
+    assert.deepEqual(
+      [...new Set(secretRefs)].sort(),
+      ["GH_APP_ID", "GH_APP_PRIVATE_KEY", "GITHUB_TOKEN"],
+      "the only secrets in the workflow are the two named App secrets and the workflow token",
+    )
     assert.ok(!text.includes("secrets: inherit"), "secrets: inherit is banned")
+    const mintInputs = [...text.matchAll(/^          (app-id|private-key): \$\{\{ secrets\.(GH_APP_ID|GH_APP_PRIVATE_KEY) \}\}$/gm)].map((m) => m[1])
+    assert.ok(mintInputs.length >= 4, "both mint steps wire both App credentials (app-id + private-key)")
   })
 
   test("triggers on push to main and workflow_dispatch, with permissions: {}", () => {
@@ -74,9 +63,16 @@ describe("the flat-tag distribution contract (tags point at the orphan dist comm
     assert.match(text, /node scripts\/release\/release-commit\.mjs --title "\$COMMIT_TITLE" --tag-prefix "\$TAG_PREFIX" --output "\$\{GITHUB_OUTPUT\}"/, "the gate must use the kit's release-commit parser, not a local regex")
   })
 
-  test("the kit caller green-skips on release commits (the kit's tag arm would tag github.sha, and main commits never carry flat tags)", () => {
-    const releaseJob = text.slice(text.indexOf("  release:"), text.indexOf("  flat-release:"))
-    assert.match(releaseJob, /^    if: github\.event_name == 'workflow_dispatch' \|\| needs\.release-plan\.outputs\.is-release != 'true'$/m)
+  test("the release-pr arm green-skips on release commits and dispatch (the kit's own tag arm would tag github.sha, and main commits never carry flat tags)", () => {
+    const releasePrJob = text.slice(text.indexOf("  release-pr:"), text.indexOf("  flat-release:"))
+    assert.match(releasePrJob, /^    if: github\.event_name == 'push' && needs\.release-plan\.outputs\.is-release != 'true'$/m)
+  })
+
+  test("the release-pr arm is the committed range-bounded caller over the pinned kit modules", () => {
+    const releasePrJob = text.slice(text.indexOf("  release-pr:"), text.indexOf("  flat-release:"))
+    assert.match(releasePrJob, /node packages\/anthropic-multi-account\/scripts\/open-release-pr\.mjs \\/, "the release PR is opened by the committed bounded caller")
+    assert.match(releasePrJob, /--kit-dir release-kit\/scripts\/release \\/, "the caller imports the kit modules from the pinned checkout, never a registry")
+    assert.match(releasePrJob, /^          RELEASE_KIT_TOKEN: \$\{\{ steps\.app-token\.outputs\.token \}\}$/m, "the kit modules ride the minted App token, never a bare PAT")
   })
 
   test("the flat-release arm runs only on release commits and tags the ORPHAN sha through the kit's executor", () => {
@@ -85,7 +81,19 @@ describe("the flat-tag distribution contract (tags point at the orphan dist comm
     assert.match(flatJob, /node packages\/anthropic-multi-account\/scripts\/cut-flat-dist\.mjs \\/, "the orphan dist commit is cut by the committed cutter")
     assert.match(flatJob, /node release-kit\/scripts\/release\/tag-release\.mjs \\/, "the tag is created by the kit's immutable-tag executor")
     assert.match(flatJob, /--sha "\$ORPHAN_SHA" \\/, "the executor must be handed the resolved orphan sha")
-    assert.ok(!/tag-release\.mjs[\s\S]*?--sha "\$\{ github\.sha \}"/.test(flatJob), "github.sha must never feed the tag executor")
+    // The executor's sha input is wired from the cutter's output - pinned
+    // positively INSIDE the tag step's own slice (env + run block), so
+    // silently re-pointing that env line at the pushed commit fails here
+    // instead of pointing the flat tag at a main commit.
+    const tagStep = flatJob.slice(flatJob.indexOf("- name: Tag the orphan dist commit"))
+    assert.match(tagStep, /^          ORPHAN_SHA: \$\{\{ steps\.cut\.outputs\.orphan-sha \}\}$/m)
+    assert.match(tagStep, /^          RELEASE_TAG: \$\{\{ needs\.release-plan\.outputs\.tag \}\}$/m)
+    // The pushed commit's sha and every alias must never feed the tag
+    // executor, in any spelling - the flat tag lands at the orphan dist
+    // commit, never at main. Matching lazily across the whole job keeps the
+    // ban additive-call-proof: a second executor call with a main sha fails.
+    assert.ok(!/tag-release[\s\S]*?--sha "\$\{\{ github\.sha \}\}"/.test(flatJob), "github.sha must never feed the tag executor")
+    assert.ok(!/tag-release[\s\S]*?--sha "\$GITHUB_SHA"/.test(flatJob), "the GITHUB_SHA alias must never feed the tag executor")
     assert.ok(!flatJob.includes("--sha \"$RELEASE_SHA\""), "the release commit's sha must never feed the tag executor")
     assert.match(flatJob, /node release-kit\/scripts\/release\/github-release\.mjs/, "the GitHub release publishes at the orphan commit")
   })
@@ -94,8 +102,12 @@ describe("the flat-tag distribution contract (tags point at the orphan dist comm
     const cutter = readFileSync(join(repoRoot, "packages", "anthropic-multi-account", "scripts", "cut-flat-dist.mjs"), "utf8")
     assert.match(cutter, /commit-tree/, "the orphan commit is cut with git commit-tree")
     assert.match(cutter, /the cut commit is not an orphan \(it carries parents\)/, "the cutter fails loud if the commit carries parents")
-    const shapeTest = readFileSync(import.meta.filename, "utf8")
-    assert.ok(shapeTest.includes("rev-list"), "this shape test verifies the orphan is parentless through the cutter's own test")
+    // The parentless guarantee is enforced by the cutter's own vitest suite
+    // (a throwaway repo + git rev-list --parents), not asserted here - this
+    // shape test reads that suite and pins its presence, so removing the
+    // rev-list guard fails here too.
+    const cutterSuite = readFileSync(join(repoRoot, "packages", "anthropic-multi-account", "tests", "scripts", "cut-flat-dist.test.ts"), "utf8")
+    assert.ok(cutterSuite.includes("rev-list"), "the cutter's vitest suite must verify the orphan is parentless (git rev-list --parents in a throwaway repo)")
   })
 })
 
@@ -114,18 +126,29 @@ describe("the superseded changesets machinery is gone", () => {
     }
   })
 
-  test("no @changesets dependencies and no changeset scripts in the root package.json", () => {
-    const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"))
-    for (const depGroup of ["dependencies", "devDependencies"]) {
-      const group = pkg[depGroup] ?? {}
-      for (const name of Object.keys(group)) {
-        assert.ok(!name.startsWith("@changesets/"), `${depGroup} must not carry ${name}`)
+  test("no @changesets dependencies anywhere and no changeset scripts in the root package.json", () => {
+    const root = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"))
+    const manifests = [join(repoRoot, "package.json")]
+    const walk = (dir) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) walk(join(dir, entry.name))
+        else if (entry.name === "package.json") manifests.push(join(dir, entry.name))
       }
     }
-    for (const script of Object.keys(pkg.scripts ?? {})) {
+    walk(join(repoRoot, "packages"))
+    assert.ok(manifests.length > 1, "the workspace manifests exist to scan")
+    for (const manifestPath of manifests) {
+      const pkg = JSON.parse(readFileSync(manifestPath, "utf8"))
+      for (const depGroup of ["dependencies", "devDependencies", "peerDependencies"]) {
+        for (const name of Object.keys(pkg[depGroup] ?? {})) {
+          assert.ok(!name.startsWith("@changesets/"), `${manifestPath} ${depGroup} must not carry ${name}`)
+        }
+      }
+    }
+    for (const script of Object.keys(root.scripts ?? {})) {
       assert.ok(!script.startsWith("changeset"), `the changeset* scripts must stay retired (found ${script})`)
     }
-    assert.ok(!/changeset (version|publish|status)/.test(JSON.stringify(pkg.scripts)), "no script may invoke the changesets CLI")
+    assert.ok(!/changeset (version|publish|status)/.test(JSON.stringify(root.scripts)), "no script may invoke the changesets CLI")
   })
 
   test("the changesets release-PR classifier is fully retired (script and test)", () => {

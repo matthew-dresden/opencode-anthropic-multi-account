@@ -98,6 +98,7 @@ describe("assembleFlatTree", () => {
     writeFileSync(join(packageDir, "README.md"), "# opencode-anthropic-multi-account\n");
     writeFileSync(join(packageDir, "LICENSE"), "MIT\n");
     writeFileSync(join(repoRoot, ".gitleaksignore"), "# carried forward\n");
+    writeFileSync(join(repoRoot, "package.json"), `${JSON.stringify({ name: "kyoli-gam-monorepo", private: true, version: "1.0.9" }, null, 2)}\n`);
     return repoRoot;
   }
 
@@ -167,6 +168,21 @@ describe("assembleFlatTree", () => {
     ).toThrow(CutFlatDistError);
   });
 
+  test("refuses a release version that disagrees with the root package.json ledger", () => {
+    const repoRoot = fixtureRepo();
+    expect(() =>
+      assembleFlatTree({
+        repoRoot,
+        flatDir: join(repoRoot, "flat"),
+        version: "2.0.0",
+        repo: "matthew-dresden/opencode-anthropic-multi-account",
+        message: MESSAGE,
+        authorName: AUTHOR.GIT_AUTHOR_NAME,
+        authorEmail: AUTHOR.GIT_AUTHOR_EMAIL,
+      }),
+    ).toThrow(/version ledger/);
+  });
+
   test("refuses to cut without a commit identity", () => {
     const repoRoot = fixtureRepo();
     expect(() =>
@@ -220,6 +236,7 @@ describe("cutOrphanCommit", () => {
     writeFileSync(join(packageDir, "README.md"), "# readme\n");
     writeFileSync(join(packageDir, "LICENSE"), "MIT\n");
     writeFileSync(join(repoRoot, ".gitleaksignore"), "\n");
+    writeFileSync(join(repoRoot, "package.json"), `${JSON.stringify({ name: "kyoli-gam-monorepo", private: true, version: "1.0.9" }, null, 2)}\n`);
     return repoRoot;
   }
 });

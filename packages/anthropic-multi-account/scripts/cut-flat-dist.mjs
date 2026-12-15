@@ -154,7 +154,12 @@ export function cutOrphanCommit({ flatDir, message, authorName, authorEmail }) {
 // shape: dist/index.js + dist/index.d.ts from the freshly built bundle (both
 // must exist - a partial build refuses loudly), the package README and
 // LICENSE, the two-line .gitignore, the source tree's .gitleaksignore
-// verbatim, and the distribution package.json. Returns the orphan commit sha.
+// verbatim, and the distribution package.json. The release version must
+// agree with the root package.json version ledger (the flat release line's
+// ledger the release PR bumps) - a hand-pushed release commit whose subject
+// names a version the ledger does not carry refuses here instead of cutting
+// a distribution that disagrees with the recorded version. Returns the
+// orphan commit sha.
 export function assembleFlatTree({
   repoRoot,
   flatDir,
@@ -164,6 +169,15 @@ export function assembleFlatTree({
   authorName,
   authorEmail,
 }) {
+  const ledger = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+  if (ledger?.version !== version) {
+    throw new CutFlatDistError(
+      "version",
+      "the release version does not match the root package.json version ledger",
+      `release=${version} ledger=${ledger?.version}`,
+      "the release PR bumps the ledger; a release commit must never name a version the ledger does not carry - land the ledger bump first, never hand-edit versions",
+    );
+  }
   const packageDir = join(repoRoot, "packages", "anthropic-multi-account");
   const sourceManifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
   const manifest = buildDistManifest({ sourceManifest, version, repo });

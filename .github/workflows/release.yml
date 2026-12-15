@@ -1,11 +1,9 @@
-# The opencode release kit's release workflow (matthew-dresden/opencode-release-kit,
-# AzDO #2976): the SAME release automation every plugin repository runs, as a
-# SHA-pinned reusable-workflow caller - the verdict-gate caller's pattern. The
-# caller pins the kit's workflow by full 40-hex commit SHA and restates that
-# SHA as the required kit-ref input (the caller's shape test pins the
-# equality, so a Dependabot pin bump that skips the input fails loud; the
-# input exists because actionlint does not yet know the job.workflow_*
-# self-identity context properties).
+# THIS repository's release flow on the opencode release kit's machinery
+# (matthew-dresden/opencode-release-kit, AzDO #2976): every kit module runs
+# from a checkout pinned to the SAME full 40-hex commit SHA - the verdict-gate
+# caller's pin discipline, enforced by the caller's shape test
+# (tests/release-caller.test.mjs) across all three kit checkouts below, so a
+# Dependabot-style pin bump fails loud until every arm moves together.
 #
 # What this replaced (this repository's changesets release machinery, retired
 # in the same change per AzDO #2976): the whole former release.yml - the
@@ -14,46 +12,57 @@
 # claude_code_release_failure alert (the changesets isolation channel is gone;
 # the live-template watch carries its own automation_failure_alert), the
 # changeset directory, the @changesets/* devDependencies and the changeset*
-# scripts. What replaced them: the kit's release flow - conventional commits
-# since the last flat release tag rank to the highest bump, the release pull
-# request (chore(release): vX.Y.Z) carries the bumped package.json version
-# ledger and the house changelog block, and its merge triggers the flat
-# release below.
+# scripts.
 #
 # THE FLAT-TAG DISTRIBUTION CONTRACT (this repository's one estate exception,
 # preserved): the flat release tags (v1.0.x, "Flat release tags" in
 # scripts/security/README.md) point at ORPHAN commits carrying the flat
 # distribution layout (dist/, the publish-shaped package.json, README,
-# LICENSE), never at commits on main. The kit's own tag arm tags github.sha -
-# the release commit on main - so this caller runs the kit workflow ONLY when
-# the push is not a release commit (the release-plan gate below), and carries
-# its own flat-release arm for release commits: build the bundle, cut the
-# orphan distribution commit (packages/anthropic-multi-account/scripts/
-# cut-flat-dist.mjs), stage it on GitHub, and create the immutable tag at the
-# ORPHAN sha through the kit's tag-release.mjs --sha executor (it accepts any
-# full 40-hex; the sha here is the resolved orphan commit's, never main's).
-# The kit executor refuses to move an existing tag (tags are immutable release
-# coordinates); the driver's hand-cut flat tags v1.0.0-v1.0.8 are therefore
-# untouched history this flow continues, not rewrites.
+# LICENSE), never at commits on main. The driver's hand-cut flat tags
+# v1.0.0-v1.0.8 are therefore untouched history this flow continues, not
+# rewrites: the kit executor refuses to move an existing tag.
 #
-# The two arms of one release:
-#   - release-pr (inside the called workflow, every push that is NOT a release
-#     commit): the conventional commits since the last flat tag rank to the
-#     highest bump and the chore(release): vX.Y.Z pull request opens with the
-#     bumped package.json (the version ledger of the flat release line) and
-#     the generated changelog block.
-#   - flat-release (this file, only the release commit's own push, the
-#     release PR's merge): the orphan dist commit is cut and staged, the
-#     flat tag vX.Y.Z is created at the ORPHAN sha (immutable), the notes are
-#     generated from the merged pull requests and the GitHub release is
-#     published at the orphan commit.
+# WHY THE RELEASE-PR ARM IS CALLER-SIDE (the one deviation from the sibling
+# repositories' reusable-workflow caller shape): the kit's own release-pr arm
+# bounds its commit range by walking main until the latest release tag's
+# COMMIT sha appears - impossible here, because the flat tags anchor at
+# parentless orphan commits unreachable from main (the walk either outruns
+# its cap or ranks main's whole pre-estate history and refuses on its
+# non-conventional subjects). The caller arm below keeps the kit machinery
+# (the pinned modules do the release-commit parse, the ranking tables, the
+# version bump, the content build, the branch publish and the PR listing) and
+# replaces only the range bound: the anchor is the most recent release commit
+# on main, non-conventional subjects in the range are skipped (counted, never
+# ranked - this repository has no PR-title gate), and with no anchor on main
+# the arm opens nothing (the FIRST flat release is cut by hand: one
+# chore(release): vX.Y.Z ledger-bump PR whose merge triggers the flat-release
+# arm; every release after it is automated). The kit's own tag arm stays out
+# of this file entirely: it tags github.sha, and main commits must never
+# carry flat tags - the flat-release arm below tags the ORPHAN sha instead,
+# through the kit's tag-release.mjs executor (it accepts any full 40-hex).
 #
-# Secrets: the caller passes its EXISTING GitHub App credentials (the release
-# bot) as the named app-id/app-private-key workflow-call secrets - the
-# inherit-everything shortcut is banned - and the arms mint the App token at
-# runtime with the least scopes the step needs. The job token stays read-only
-# (permissions: {} at the top, contents: read per job); every write rides the
-# App token.
+# The three arms of one release:
+#   - release-plan (gate): the kit's release-commit parser decides whether a
+#     push is a release commit. Ordinary pushes run release-pr; release
+#     commits run flat-release.
+#   - release-pr (every push that is NOT a release commit): the caller arm
+#     above opens/refreshes the chore(release): vX.Y.Z pull request - the
+#     bumped package.json version ledger and the house changelog block ride
+#     the release branch. Self-skips on workflow_dispatch.
+#   - flat-release (only the release commit's own push, the release PR's
+#     merge): build the bundle, cut the orphan distribution commit
+#     (cut-flat-dist.mjs - parentless by construction, and it refuses a
+#     version that disagrees with the root package.json ledger), stage it on
+#     GitHub, tag THE ORPHAN SHA through the kit's immutable-tag executor,
+#     resolve the previous flat tag, generate the notes from the merged pull
+#     requests and publish the GitHub release at the orphan commit.
+#
+# Secrets: the workflow holds none of its own. The existing GitHub App
+# credentials (the release bot) are passed as the named GH_APP_ID/
+# GH_APP_PRIVATE_KEY repo secrets - the inherit-everything shortcut is banned
+# - and each arm mints the App token at runtime with the least scopes the
+# step needs. The job token stays read-only (permissions: {} at the top,
+# contents: read per job); every write rides the App token.
 name: Release
 
 on:
@@ -68,10 +77,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The release-commit gate: the kit's own parser (scripts/release/
-  # release-commit.mjs, checked out at the SAME pinned sha the release job
-  # calls) decides whether a push is a release commit. Non-release pushes run
-  # the kit's release-pr arm; release commits run the flat-release arm below.
   release-plan:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -102,33 +107,68 @@ jobs:
           TAG_PREFIX: v
         run: node scripts/release/release-commit.mjs --title "$COMMIT_TITLE" --tag-prefix "$TAG_PREFIX" --output "${GITHUB_OUTPUT}"
 
-  # The kit caller: the release-pr arm (conventional commits -> the
-  # chore(release): vX.Y.Z pull request) on every non-release push. On a
-  # release-commit push this job green-skips - the kit's own tag arm tags
-  # github.sha, and main commits must never carry flat release tags; the
-  # flat-release arm owns the release-commit push instead. On
-  # workflow_dispatch the whole called workflow green-skips (both kit arms are
-  # push-only); only this caller's publish job below can run.
-  release:
+  # The caller-side release-PR arm: the kit's pinned modules over a range
+  # bounded at the most recent release commit on main (see the header for why
+  # the kit's own release-pr arm cannot bound it here). Opens or refreshes the
+  # chore(release): vX.Y.Z pull request; with no anchor on main it opens
+  # nothing (the first flat release is cut by hand). The job token is
+  # read-only; the writes ride the App token minted in-step with exactly the
+  # scopes the arm needs (contents write for the release branch, pull
+  # requests write for the PR).
+  release-pr:
     needs: [release-plan]
-    if: github.event_name == 'workflow_dispatch' || needs.release-plan.outputs.is-release != 'true'
-    uses: matthew-dresden/opencode-release-kit/.github/workflows/release.yml@ea3ac3405be29b7e7e87ae551f1d429aa749d60c # kit main @ ea3ac34 (AzDO #2976; bump the pin, the kit-ref input and the checkout refs together)
-    # The called workflow's nested jobs (release-pr, tag-release) each request
-    # contents: read, and a reusable-workflow caller's job must grant what its
-    # nested jobs request - without this the job inherits the workflow-level
-    # permissions: {} and every push startup-fails. The grant is
-    # exactly-sufficient: read-only, matching the nested requests; the arms'
-    # writes ride the release bot's App token minted inside the kit.
+    if: github.event_name == 'push' && needs.release-plan.outputs.is-release != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-    with:
-      kit-ref: ea3ac3405be29b7e7e87ae551f1d429aa749d60c # the same SHA the uses: line above pins
-      tag-prefix: v
-      branch-prefix: release/
-      base-branch: main
-    secrets:
-      app-id: ${{ secrets.GH_APP_ID }}
-      app-private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the release kit at the caller-pinned sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matthew-dresden/opencode-release-kit
+          ref: ea3ac3405be29b7e7e87ae551f1d429aa749d60c
+          persist-credentials: false
+          path: release-kit
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Mint the release bot's App token (contents write, pull requests write)
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or refresh the flat release pull request
+        id: release-pr
+        shell: bash
+        env:
+          RELEASE_KIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          COMMIT_TITLE: ${{ github.event.head_commit.message }}
+          TAG_PREFIX: v
+          BRANCH_PREFIX: release/
+          BASE_BRANCH: main
+        run: |
+          set -euo pipefail
+          node packages/anthropic-multi-account/scripts/open-release-pr.mjs \
+            --repo "$RELEASE_REPO" \
+            --title "$COMMIT_TITLE" \
+            --tag-prefix "$TAG_PREFIX" \
+            --branch-prefix "$BRANCH_PREFIX" \
+            --base-branch "$BASE_BRANCH" \
+            --date "$(date -u +%F)" \
+            --kit-dir release-kit/scripts/release \
+            --output "${GITHUB_OUTPUT}"
 
   # The flat release: only the release commit's own push (the release PR's
   # merge). Builds the plugin bundle, cuts the orphan flat-dist commit,
@@ -163,7 +203,7 @@ jobs:
           persist-credentials: false
           path: release-kit
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10.29.2
 
@@ -219,10 +259,14 @@ jobs:
           FLAT_DIR: ${{ steps.cut.outputs.flat-dir }}
           STAGING_REF: flat-dist-staging/${{ needs.release-plan.outputs.tag }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
-          git -C "$FLAT_DIR" push \
-            "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+          # the token rides the http header, never the remote URL: a push
+          # failure must not echo the credential into the job log
+          git -C "$FLAT_DIR" \
+            -c "http.extraheader=AUTHORIZATION: bearer ${APP_TOKEN}" \
+            push "https://github.com/${GITHUB_REPOSITORY}.git" \
             "+${ORPHAN_SHA}:refs/heads/${STAGING_REF}"
 
       - name: Tag the orphan dist commit (the kit's immutable-tag executor)
@@ -273,14 +317,24 @@ jobs:
         if: always()
         shell: bash
         env:
-          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           STAGING_REF: flat-dist-staging/${{ needs.release-plan.outputs.tag }}
         run: |
           set -euo pipefail
-          if gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${STAGING_REF}" >/dev/null 2>&1; then
+          err=$(gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${STAGING_REF}" --silent 2>&1) && removed=true || removed=false
+          if [ "$removed" = "true" ]; then
             echo "Staging ref ${STAGING_REF} removed."
           else
-            echo "::notice::Staging ref ${STAGING_REF} was already absent."
+            # no pipe into grep: the run block rides pipefail (SC2337)
+            case "$err" in
+              *"404"*)
+                echo "::notice::Staging ref ${STAGING_REF} was already absent."
+                ;;
+              *)
+                echo "::error::Failed to remove the staging ref ${STAGING_REF}: ${err}"
+                exit 1
+                ;;
+            esac
           fi
 
   # The registry-publish path, the estate plugin repositories' shape (moved
@@ -293,13 +347,14 @@ jobs:
   # the flat tag. The plugin's flat manifest is unscoped; GitHub Packages only
   # accepts scoped names, so arming this path is an owner decision that first
   # renames the distribution manifest (the same documented precondition the
-  # sibling repositories carry). flat-release green-skips on dispatch, so the
-  # gate carries always() to keep the sibling semantics (publish is runnable
-  # by dispatch alone, never by push).
+  # sibling repositories carry). The flat-release arm green-skips on
+  # dispatch, so the gate carries always() to keep the sibling semantics
+  # (publish is runnable by dispatch alone, never by push).
   publish:
     needs: [flat-release]
     if: always() && github.event_name == 'workflow_dispatch' && vars.REGISTRY_READY == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -311,8 +366,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # sort -V, not a lexicographic sort: v1.0.10 must outrank v1.0.9.
           tag=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" \
-            --jq '[.[].ref | select(test("refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort | last | sub("refs/tags/"; "")')
+            --jq '[.[].ref | select(test("refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$")) | sub("refs/tags/"; "")]' \
+            | sort -V | tail -1)
           if [ -z "$tag" ]; then
             echo "::error::No flat release tag exists to publish."
             exit 1
