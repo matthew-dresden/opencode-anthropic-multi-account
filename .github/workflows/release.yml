@@ -61,7 +61,14 @@
 # credentials (the release bot) are passed as the named GH_APP_ID/
 # GH_APP_PRIVATE_KEY repo secrets - the inherit-everything shortcut is banned
 # - and each arm mints the App token at runtime with the least scopes the
-# step needs. The job token stays read-only (permissions: {} at the top,
+# step needs. The mint is THIS repository's committed script
+# (packages/anthropic-multi-account/scripts/mint-app-token.mjs), not the
+# third-party action: production run 49436184283 died on the action's mint
+# with GitHub's 401 "'Issuer' claim ('iss') must be an Integer" (the action
+# signs the raw secret STRING as the JWT's iss claim; GitHub requires the
+# numeric app id), and the script owns the coercion fail-closed - a
+# non-numeric GH_APP_ID type-refuses instead of minting a JWT GitHub will
+# reject. The job token stays read-only (permissions: {} at the top,
 # contents: read per job); every write rides the App token.
 name: Release
 
@@ -141,12 +148,20 @@ jobs:
 
       - name: Mint the release bot's App token (contents write, pull requests write)
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ secrets.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
+        shell: bash
+        env:
+          GH_APP_ID: ${{ secrets.GH_APP_ID }}
+          GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          # the committed fail-closed mint (the iss-is-integer guard): a
+          # non-numeric GH_APP_ID refuses here instead of minting a JWT
+          # GitHub answers with 401 "'Issuer' claim ('iss') must be an
+          # Integer"; the token rides the output file, never stdout
+          node packages/anthropic-multi-account/scripts/mint-app-token.mjs \
+            --repo "$GITHUB_REPOSITORY" \
+            --permissions "contents=write,pull-requests=write" \
+            --output "${GITHUB_OUTPUT}"
 
       - name: Open or refresh the flat release pull request
         shell: bash
@@ -219,11 +234,17 @@ jobs:
 
       - name: Mint the release bot's App token (contents write)
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ secrets.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          permission-contents: write
+        shell: bash
+        env:
+          GH_APP_ID: ${{ secrets.GH_APP_ID }}
+          GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          # the same committed fail-closed mint, scoped to contents write
+          node packages/anthropic-multi-account/scripts/mint-app-token.mjs \
+            --repo "$GITHUB_REPOSITORY" \
+            --permissions "contents=write" \
+            --output "${GITHUB_OUTPUT}"
 
       - name: Cut the orphan flat-dist commit
         id: cut

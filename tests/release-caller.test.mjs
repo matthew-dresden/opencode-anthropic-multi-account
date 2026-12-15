@@ -38,8 +38,22 @@ describe("the Release workflow (the kit's release automation, SHA-pinned)", () =
       "the only secrets in the workflow are the two named App secrets and the workflow token",
     )
     assert.ok(!text.includes("secrets: inherit"), "secrets: inherit is banned")
-    const mintInputs = [...text.matchAll(/^          (app-id|private-key): \$\{\{ secrets\.(GH_APP_ID|GH_APP_PRIVATE_KEY) \}\}$/gm)].map((m) => m[1])
-    assert.ok(mintInputs.length >= 4, "both mint steps wire both App credentials (app-id + private-key)")
+    const mintEnvWires = [...text.matchAll(/^          (GH_APP_ID|GH_APP_PRIVATE_KEY): \$\{\{ secrets\.(GH_APP_ID|GH_APP_PRIVATE_KEY) \}\}$/gm)].map((m) => m[1])
+    assert.ok(mintEnvWires.length >= 4, "both mint steps wire both App credentials through env (GH_APP_ID + GH_APP_PRIVATE_KEY)")
+    assert.ok(!text.includes("app-id:"), "the retired action's app-id input spelling must stay gone (the mint rides env, never with: inputs)")
+  })
+
+  test("the App-token mint is the committed fail-closed script (never the third-party action)", () => {
+    // The third-party action signs the raw secret STRING as the JWT's iss
+    // claim; GitHub answered production run 49436184283 with 401 "'Issuer'
+    // claim ('iss') must be an Integer". The committed mint coerces the app
+    // id fail-closed (a non-numeric id type-refuses), so the wire iss is
+    // always an integer.
+    assert.ok(!text.includes("actions/create-github-app-token"), "the create-github-app-token action is superseded - it must never mint in this workflow again")
+    const mintBlocks = [...text.matchAll(/node packages\/anthropic-multi-account\/scripts\/mint-app-token\.mjs \\\n            --repo "\$GITHUB_REPOSITORY" \\\n            --permissions "[a-z=,-]+" \\\n            --output "\$\{GITHUB_OUTPUT\}"/g)]
+    assert.equal(mintBlocks.length, 2, "both mint steps (release-pr and flat-release) run the committed mint script and hand the token over through the GITHUB_OUTPUT file")
+    const tokenConsumers = [...text.matchAll(/steps\.app-token\.outputs\.token/g)]
+    assert.ok(tokenConsumers.length >= 6, "the arms consume the minted token through the same step output contract")
   })
 
   test("triggers on push to main and workflow_dispatch, with permissions: {}", () => {
