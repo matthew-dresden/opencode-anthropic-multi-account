@@ -71,7 +71,7 @@ describe("the flat-tag distribution contract (tags point at the orphan dist comm
   test("the release-pr arm is the committed range-bounded caller over the pinned kit modules", () => {
     const releasePrJob = text.slice(text.indexOf("  release-pr:"), text.indexOf("  flat-release:"))
     assert.match(releasePrJob, /node packages\/anthropic-multi-account\/scripts\/open-release-pr\.mjs \\/, "the release PR is opened by the committed bounded caller")
-    assert.match(releasePrJob, /--kit-dir release-kit\/scripts\/release \\/, "the caller imports the kit modules from the pinned checkout, never a registry")
+    assert.match(releasePrJob, /^            --kit-dir release-kit\/scripts\/release$/m, "the caller imports the kit modules from the pinned checkout, never a registry")
     assert.match(releasePrJob, /^          RELEASE_KIT_TOKEN: \$\{\{ steps\.app-token\.outputs\.token \}\}$/m, "the kit modules ride the minted App token, never a bare PAT")
   })
 

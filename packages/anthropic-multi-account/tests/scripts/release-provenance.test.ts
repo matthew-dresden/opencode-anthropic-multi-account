@@ -13,10 +13,10 @@ const trioManifests = ["anthropic-multi-account", "codex-multi-account", "multi-
  * Release provenance under the flat release flow (AzDO #2976): the changesets
  * machinery is retired, the release kit's flow owns the release, and the
  * git-tag-distributed fixed trio stays private so npm publish stays off the
- * table. The workflow's own shape (kit pin/kit-ref equality, the flat-tag
- * orphan-commit contract, the canary publish gate) is pinned by the stdlib
- * caller-shape test at tests/release-caller.test.mjs - kept there, not here,
- * so the two suites do not re-assert the same file.
+ * table. The workflow's own shape (kit pin equality across the three kit
+ * checkouts, the flat-tag orphan-commit contract, the canary publish gate) is
+ * pinned by the stdlib caller-shape test at tests/release-caller.test.mjs -
+ * kept there, not here, so the two suites do not re-assert the same file.
  */
 describe("Release provenance", () => {
   test("the root package.json is the flat release line's private version ledger", () => {

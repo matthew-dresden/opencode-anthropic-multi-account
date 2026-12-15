@@ -115,7 +115,9 @@ export function planBoundedRelease({ currentVersion, tagPrefix, anchor, range },
   const { bump, skipped, ranked } = rankBump({ subjects: range }, kit);
   if (bump === null) return { action: "skip", reason: "no-commits", skipped };
   const nextVersion = kit.bumpVersion(currentVersion, bump);
-  return { action: "plan", bump, nextVersion, tag: `${tagPrefix}${nextVersion}`, anchorTag: anchor.tag, skipped, ranked };
+  // currentVersion rides the plan: the kit's releasePrBody renders it ("the
+  // bump from <currentVersion>") - a plan without it renders "from undefined"
+  return { action: "plan", bump, nextVersion, tag: `${tagPrefix}${nextVersion}`, currentVersion, anchorTag: anchor.tag, skipped, ranked };
 }
 
 // loadKit - the pinned kit modules, imported from the checkout the workflow
@@ -166,7 +168,7 @@ export async function runOpenReleasePr({
   fetchImpl = globalThis.fetch,
 }) {
   const makeError = (component, problem, input, remediation) => new OpenReleasePrError(component, problem, input, remediation);
-  const get = (path, what, options = {}) => kit.callApi({ repo, path, what, method: options.method, body: options.body, token, fetchImpl, makeError: (component, problem, input, remediation) => makeError(`api:${component}`, problem, input, remediation) });
+  const get = (path, what, options = {}) => kit.callApi({ repo, path, what, method: options.method, body: options.body, token, fetchImpl, makeError });
 
   // configuration refuses before anything else (the kit's own validators)
   kit.checkTagPrefix(tagPrefix);
@@ -217,7 +219,7 @@ export async function runOpenReleasePr({
 
   // 3. the ledger: the root package.json's version IS the flat line's
   // current version (the release PR bumps it).
-  const contentsRead = (path) => kit.contentsFile({ repo, path, ref: baseSha, token, fetchImpl, makeError: (component, problem, input, remediation) => makeError(`api:${component}`, problem, input, remediation) });
+  const contentsRead = (path) => kit.contentsFile({ repo, path, ref: baseSha, token, fetchImpl, makeError });
   const packageJson = await contentsRead("package.json");
   if (packageJson === null) {
     throw new OpenReleasePrError("version-file", "package.json does not exist on the base branch", "package.json", "the estate repos release through package.json's version; a repository without one is not a release-kit caller");

@@ -37,15 +37,20 @@ function fakeKit(overrides: FakeOverrides = {}) {
       const parsed = JSON.parse(currentPackageJson);
       return { "package.json": `${JSON.stringify({ ...parsed, version }, null, 2)}\n`, "CHANGELOG.md": `## ${version}\n` };
     },
-    releasePrBody: ({ plan, sinceTag, entries }: { plan: { tag: string }; sinceTag: string | null; entries: Array<{ title: string; number: number }> }) =>
-      `body:${plan.tag}:${sinceTag}:${entries.length}`,
+    releasePrBody: ({ plan, sinceTag, entries }: { plan: { tag: string; currentVersion: string }; sinceTag: string | null; entries: Array<{ title: string; number: number }> }) =>
+      // renders plan.currentVersion like the real kit's body - a missing
+      // currentVersion would show up as "undefined" here
+      `body:${plan.tag}:from ${plan.currentVersion}:${sinceTag}:${entries.length}`,
     parseReleaseCommit: ({ title, tagPrefix }: { title: string; tagPrefix: string }) => {
+      // mirrors the real pinned kit's grammar: a chore(release): subject must
+      // carry a strict vX.Y.Z (optional squash suffix) or the parser THROWS
+      // (typed version-parse) - non-release subjects never throw
+      if (!/^chore\(release\):/.test(title)) return { isRelease: false };
       const match = /^chore\(release\): (v)(\d+)\.(\d+)\.(\d+)(?:\s*\(#\d+\))?$/.exec(title);
-      if (!match) return { isRelease: false };
       const strict = (component: string) => /^0$|^[1-9]\d*$/.test(component);
-      const [major = "", minor = "", patch = ""] = [match[2], match[3], match[4]];
-      if (!strict(major) || !strict(minor) || !strict(patch)) {
-        throw new Error("release-commit version-parse: not strict semver");
+      const [major = "", minor = "", patch = ""] = [match?.[2] ?? "", match?.[3] ?? "", match?.[4] ?? ""];
+      if (!match || !strict(major) || !strict(minor) || !strict(patch)) {
+        throw new Error("release-commit version-parse: the release commit's version token is not strict semver");
       }
       return { isRelease: true, tag: `${tagPrefix}${major}.${minor}.${patch}`, version: `${major}.${minor}.${patch}` };
     },
@@ -75,16 +80,6 @@ function fakeKit(overrides: FakeOverrides = {}) {
 
 const HEAD = { sha: "b".repeat(40) };
 
-function fakeFetch({ pages }: { pages: Array<Array<ReturnType<typeof commit>>> }) {
-  return async (url: string | URL) => {
-    const text = typeof url === "string" ? url : url.toString();
-    if (text.includes("/commits?sha=main")) {
-      const page = Number(/[?&]page=(\d+)/.exec(text)?.[1] ?? 1);
-      return { status: 200, json: async () => pages[Math.min(page, pages.length) - 1] ?? [] };
-    }
-    throw new Error(`unexpected fetch: ${text}`);
-  };
-}
 
 // deterministic fake shas: no Math.random anywhere under tests/ (the
 // fixture-randomness guard scans for exactly that)
@@ -115,6 +110,20 @@ describe("findAnchorAndRange", () => {
     // semver - the parser throws, the walk answers not-a-release) and still
     // belongs to the range
     expect(range).toEqual(["chore(release): Add reset credit changeset (#99)", "fix: x"]);
+  });
+
+  test("the walk survives the real kit's throw on a lookalike subject that exists in main's history", () => {
+    // chore(release): Add reset credit changeset (#99) is a real main-history
+    // subject and the real pinned kit's parser THROWS on it (non-strict
+    // version token) - the lookalike must stay a range member, never red the
+    // walk; with the throwing fake, losing the caller's catch fails here
+    const { anchor, range } = findAnchorAndRange(
+      { subjects: ["chore(release): Add reset credit changeset (#99)", "fix: x", "chore(release): v1.0.8"], tagPrefix: "v" },
+      kit,
+    );
+    expect(anchor).toEqual({ tag: "v1.0.8", version: "1.0.8", subject: "chore(release): v1.0.8" });
+    expect(range).toContain("chore(release): Add reset credit changeset (#99)");
+    expect(() => kit.parseReleaseCommit({ title: "chore(release): Add reset credit changeset (#99)", tagPrefix: "v" })).toThrow();
   });
 
   test("no anchor means no range bound (the arm must skip)", () => {
@@ -214,6 +223,8 @@ describe("runOpenReleasePr", () => {
     expect(createdCall).toBeDefined();
     const createdBody = createdCall?.body as { title: string; head: string; base: string };
     expect(createdBody.title).toBe("chore(release): v1.1.0");
+    // the kit body template renders the plan's ledger version - "undefined" here would mean the plan dropped currentVersion
+    expect(kit.releasePrBody({ plan: { tag: "v1.1.0", currentVersion: "1.0.8" } as never, sinceTag: "v1.0.8", entries: [] })).toContain("from 1.0.8");
     expect(createdBody.head).toBe("release/v1.1.0");
     expect(createdBody.base).toBe("main");
     // the walk consumed only the pre-anchor commits: the anchor's page broke the loop

@@ -149,7 +149,6 @@ jobs:
           permission-pull-requests: write
 
       - name: Open or refresh the flat release pull request
-        id: release-pr
         shell: bash
         env:
           RELEASE_KIT_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -167,8 +166,7 @@ jobs:
             --branch-prefix "$BRANCH_PREFIX" \
             --base-branch "$BASE_BRANCH" \
             --date "$(date -u +%F)" \
-            --kit-dir release-kit/scripts/release \
-            --output "${GITHUB_OUTPUT}"
+            --kit-dir release-kit/scripts/release
 
   # The flat release: only the release commit's own push (the release PR's
   # merge). Builds the plugin bundle, cuts the orphan flat-dist commit,
@@ -186,10 +184,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    outputs:
-      tag: ${{ needs.release-plan.outputs.tag }}
-      release-url: ${{ steps.release.outputs.release-url }}
-      orphan-sha: ${{ steps.cut.outputs.orphan-sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -262,11 +256,16 @@ jobs:
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
-          # the token rides the http header, never the remote URL: a push
-          # failure must not echo the credential into the job log
-          git -C "$FLAT_DIR" \
-            -c "http.extraheader=AUTHORIZATION: bearer ${APP_TOKEN}" \
-            push "https://github.com/${GITHUB_REPOSITORY}.git" \
+          # GitHub's git endpoint rejects Bearer-scheme headers; the App token
+          # rides HTTP Basic (x-access-token:<token>), composed via the bash
+          # printf builtin (no child process argv) piped straight into base64
+          # (stdin), and handed to git through the GIT_CONFIG_* environment -
+          # the token never appears in the remote URL or in process argv.
+          basic=$(printf 'x-access-token:%s' "${APP_TOKEN}" | base64)
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}"
+          git -C "$FLAT_DIR" push "https://github.com/${GITHUB_REPOSITORY}.git" \
             "+${ORPHAN_SHA}:refs/heads/${STAGING_REF}"
 
       - name: Tag the orphan dist commit (the kit's immutable-tag executor)
@@ -366,14 +365,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # sort -V, not a lexicographic sort: v1.0.10 must outrank v1.0.9.
+          # one tag per line (a JSON-array filter emits a single line that a
+          # shell sort cannot order) and sort -V, not lexicographic: v1.0.10
+          # must outrank v1.0.9.
           tag=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" \
-            --jq '[.[].ref | select(test("refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$")) | sub("refs/tags/"; "")]' \
+            --jq '.[].ref | select(test("refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$")) | sub("refs/tags/"; "")' \
             | sort -V | tail -1)
           if [ -z "$tag" ]; then
             echo "::error::No flat release tag exists to publish."
             exit 1
           fi
+          case "$tag" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::Resolved tag is not a flat release tag: ${tag}"; exit 1 ;;
+          esac
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
