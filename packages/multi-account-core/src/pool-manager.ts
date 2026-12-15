@@ -3,9 +3,19 @@ import type { FailoverCandidate, FailoverSkip, PoolChainConfig, PoolConfig } fro
 
 const DEFAULT_EXHAUSTED_COOLDOWN_MS = 5 * 60 * 1000;
 
-interface PoolAwareAccountManager {
+/**
+ * The member-visibility view pool membership reads need (AzDO #3125, the ISP
+ * split): available-member computation consults only the store's accounts and
+ * the manager's rate-limit state - never selectAccount, whose call moves the
+ * store's global active account (the default pool's serving state). Binding
+ * consumers depend on this narrowing mechanically.
+ */
+export interface PoolMemberView {
   getAccounts(): ManagedAccount[];
   isRateLimited(account: ManagedAccount): boolean;
+}
+
+interface PoolAwareAccountManager extends PoolMemberView {
   selectAccount(): Promise<ManagedAccount | null>;
 }
 
@@ -43,7 +53,7 @@ export class PoolManager {
     return null;
   }
 
-  getAvailableMembers(pool: PoolConfig, accountManager: PoolAwareAccountManager): string[] {
+  getAvailableMembers(pool: PoolConfig, accountManager: PoolMemberView): string[] {
     if (!pool.enabled) return [];
     this.clearExpiredExhausted();
 

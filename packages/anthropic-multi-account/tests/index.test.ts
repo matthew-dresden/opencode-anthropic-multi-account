@@ -171,6 +171,58 @@ describe("index", () => {
     expect(output.headers["x-kyoli-opencode-effort"]).toBe("medium");
   });
 
+  test("an anthropic-* instance id rides the same effort bridge (AzDO #3125)", async () => {
+    const plugin = await ClaudeMultiAuthPlugin({ client: createMockClient() } as any);
+    const chatParams = plugin["chat.params"] as (
+      input: unknown,
+      output: { options: Record<string, unknown> },
+    ) => Promise<void>;
+    const chatHeaders = plugin["chat.headers"] as (
+      input: unknown,
+      output: { headers: Record<string, string> },
+    ) => Promise<void>;
+    const input = {
+      sessionID: "session-instance",
+      provider: { info: { id: "anthropic-pool-a" } },
+      model: { providerID: "anthropic-pool-a" },
+      message: { model: { variant: "max" } },
+    };
+    const output = { headers: {} as Record<string, string> };
+
+    await chatParams(input, { options: { effort: "high" } });
+    await chatHeaders(input, output);
+
+    expect(output.headers["x-kyoli-opencode-effort"]).toBe("high");
+  });
+
+  test.each([
+    "openai",
+    "not-anthropic",
+    "anthropicpool-a",
+  ])("a %s provider id never rides the effort bridge", async (providerId) => {
+    const plugin = await ClaudeMultiAuthPlugin({ client: createMockClient() } as any);
+    const chatParams = plugin["chat.params"] as (
+      input: unknown,
+      output: { options: Record<string, unknown> },
+    ) => Promise<void>;
+    const chatHeaders = plugin["chat.headers"] as (
+      input: unknown,
+      output: { headers: Record<string, string> },
+    ) => Promise<void>;
+    const input = {
+      sessionID: `session-foreign-${providerId}`,
+      provider: { info: { id: providerId } },
+      model: { providerID: providerId },
+      message: { model: { variant: "max" } },
+    };
+    const output = { headers: {} as Record<string, string> };
+
+    await chatParams(input, { options: { effort: "high" } });
+    await chatHeaders(input, output);
+
+    expect(output.headers).toEqual({});
+  });
+
   test("plugin loads in a temporary OpenCode config dir without user config", async () => {
     const { dir, cleanup } = await setupTestEnv();
 

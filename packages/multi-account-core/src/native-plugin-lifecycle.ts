@@ -56,6 +56,7 @@ export interface NativePluginLifecycleOptions<
     client: PluginClient,
     input: RequestInfo | URL,
     init?: RequestInit,
+    providerID?: string,
   ) => Promise<Response>;
   migrateFromAuthJson?: (providerKey: string, store: TStore) => Promise<boolean>;
   afterManagerInitialized?: (
@@ -108,7 +109,10 @@ export function createOpenCodeNativePluginLifecycle<
   let runtimeFactory: NativePluginRuntimeFactoryLike | null = null;
   let refreshQueue: NativePluginRefreshQueueLike | null = null;
 
-  const defaultFetch: FetchLike = async (input, init) => {
+  // The default fetch is per loader result: the provider id the auth loader
+  // loaded for (AzDO #3125) rides every rotation call this result's fetch
+  // makes, so the executor can bind the request to that instance's pool.
+  const buildDefaultFetch = (providerID?: string): FetchLike => async (input, init) => {
     if (!manager || !runtimeFactory) {
       return fetch(input, init);
     }
@@ -117,10 +121,11 @@ export function createOpenCodeNativePluginLifecycle<
       throw new Error(options.noAccountsMessage);
     }
 
-    return options.executeWithAccountRotation(manager, runtimeFactory, options.client, input, init);
+    return options.executeWithAccountRotation(manager, runtimeFactory, options.client, input, init, providerID);
   };
 
-  async function createLoaderResult(): Promise<NativePluginLoaderResult> {
+  async function createLoaderResult(providerID?: string): Promise<NativePluginLoaderResult> {
+    const defaultFetch = buildDefaultFetch(providerID);
     const fetchHandler = options.createFetch?.({
       getManager: () => manager,
       getRuntimeFactory: () => runtimeFactory,
@@ -204,10 +209,17 @@ export function createOpenCodeNativePluginLifecycle<
     getRuntimeFactory: () => runtimeFactory,
 
     async load(auth, provider) {
+      // The loaded provider's id rides the loader result's fetch (AzDO #3125):
+      // a provider entry without a string id stays on the default-pool lane.
+      const providerID = provider !== null && typeof provider === "object"
+        && typeof (provider as Record<string, unknown>).id === "string"
+        ? (provider as { id: string }).id
+        : undefined;
+
       if (auth.type !== "oauth") {
         await options.migrateFromAuthJson?.(options.authJsonProviderKey, options.store);
         const recoveredFromStore = await initializeManagerFromStore();
-        return recoveredFromStore ? createLoaderResult() : createPassthroughResult();
+        return recoveredFromStore ? createLoaderResult(providerID) : createPassthroughResult();
       }
 
       const credentials = auth as OAuthCredentials;
@@ -246,7 +258,7 @@ export function createOpenCodeNativePluginLifecycle<
         await restartRefreshQueueIfNeeded();
       }
 
-      return createLoaderResult();
+      return createLoaderResult(providerID);
     },
   };
 }
