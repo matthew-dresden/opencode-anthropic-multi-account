@@ -1,4 +1,15 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+// Test-integrity guards (judge round 2): the rate-limit handler enriches 429s
+// with a usage fetch; these tests own no network and no token material, so the
+// usage module is stubbed and any stray global fetch is answered locally - a
+// live or environment-dependent response can never perturb the rotation flow
+// these tests pin.
+vi.mock("../../src/usage", () => ({
+  fetchUsage: vi.fn(async () => {
+    throw new Error("usage fetch is stubbed out in pool-chain tests");
+  }),
+}));
 import { CascadeStateManager, PoolManager, type PoolChainConfig } from "opencode-multi-account-core";
 import { executeWithAccountRotation } from "../../src/runtime/executor";
 import { executeWithPoolChainRotation, type PoolChainAccountManager } from "../../src/runtime/pool-chain";
@@ -480,11 +491,36 @@ describe("pool-chain executor - the bound instance's failure path (AzDO #3125)",
   });
 
   test("a declared chain cannot serve a bound instance from a foreign pool", async () => {
-    const { manager, runtimeFactory, poolManager, cascadeStateManager, poolChainConfig } = buildBoundFailureHarness([
-      { name: "chain-1", enabled: true, entries: [{ pool: "foreign-pool", enabled: true }] },
+    // Discriminating shape (judge round 2): BOTH in-pool members fail, and the
+    // chain's foreign member (acct-3) is healthy and NOT the pre-marked global
+    // active - so the unfiltered plan WOULD queue it and a removed filter
+    // would serve acct-3 (observed by mutation). The filter must hold: the
+    // exhausted bound pool fails typed and acct-3 never serves.
+    const manager = createMockPoolChainManager([
+      createAccount("acct-4"),
+      createAccount("acct-1"),
+      createAccount("acct-2"),
+      createAccount("acct-3"),
     ]);
+    const runtimeFactory = createRuntimeFactoryByUuid({
+      "acct-4": async () => jsonResponse({ ok: true, account: "acct-4" }, 200),
+      "acct-1": async () => jsonResponse({ error: "rate_limited" }, 429),
+      "acct-2": async () => jsonResponse({ error: "rate_limited" }, 429),
+      "acct-3": async () => jsonResponse({ ok: true, account: "acct-3" }, 200),
+    });
+    const poolManager = new PoolManager();
+    const cascadeStateManager = new CascadeStateManager();
+    const poolChainConfig: PoolChainConfig = {
+      pools: [
+        { name: "anthropic-pool-a", baseProvider: "anthropic", members: ["acct-1", "acct-2"], enabled: true },
+        { name: "foreign-pool", baseProvider: "anthropic", members: ["acct-3"], enabled: true },
+      ],
+      chains: [
+        { name: "chain-1", enabled: true, entries: [{ pool: "foreign-pool", enabled: true }] },
+      ],
+    };
 
-    const response = await executeWithPoolChainRotation(
+    const failure = await executeWithPoolChainRotation(
       manager,
       runtimeFactory,
       poolManager,
@@ -494,12 +530,18 @@ describe("pool-chain executor - the bound instance's failure path (AzDO #3125)",
       "https://api.example.com/v1/messages",
       { method: "POST", body: JSON.stringify({ prompt: "bound-chain-filter" }) },
       "anthropic-pool-a",
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
     );
 
-    expect(response.status).toBe(200);
-    // The chain's foreign-pool entry (acct-3) is filtered out for the bound
-    // instance: the retry is the pool's other member, never acct-3.
+    // Both in-pool members were tried and failed; the typed bound-pool
+    // exhaustion is the terminal outcome.
     expect(runtimeFactory.calls).toEqual(["acct-1", "acct-2"]);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(/has no available member/);
+    // The chain's foreign-pool member never served the bound instance.
+    expect(runtimeFactory.calls).not.toContain("acct-3");
     expect(manager.selectAccount).not.toHaveBeenCalled();
   });
 

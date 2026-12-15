@@ -209,6 +209,28 @@ describe("createPoolInstanceBinding", () => {
     expect(typeof oldest).toBe("string");
   });
 
+  test("a sticky binding refresh at capacity does not evict an unrelated session", async () => {
+    const poolManager = new PoolManager();
+    const binding = createPoolInstanceBinding(poolManager, { stickyCapacity: 2 });
+    const accounts = [createAccount("uuid-a1"), createAccount("uuid-a2")];
+    const rateLimited = new Set<string>();
+    const manager = createBindingManager(accounts, { rateLimited });
+    const target = pool("anthropic-pool-a", ["uuid-a1", "uuid-a2"]);
+
+    await binding.select(manager, target, "session-1");
+    await binding.select(manager, target, "session-2");
+    // The map is at capacity. session-2's member is rate-limited (NOT
+    // exhausted - the sticky entry survives), so session-2's refresh rebinds
+    // over an EXISTING key at capacity: the delete-first ordering must evict
+    // nothing. Evicting first would drop session-1's unrelated binding.
+    rateLimited.add("uuid-a2");
+
+    const rebound = await binding.select(manager, target, "session-2");
+    expect(rebound).toBe("uuid-a1");
+    expect(binding.servedUuidFor("anthropic-pool-a", "session-1")).toBe("uuid-a1");
+    expect(binding.servedUuidFor("anthropic-pool-a", "session-2")).toBe("uuid-a1");
+  });
+
   test("lastServed tracks the pool's round-robin cursor and exhaust clears it", async () => {
     const poolManager = new PoolManager();
     const binding = createPoolInstanceBinding(poolManager);

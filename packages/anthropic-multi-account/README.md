@@ -74,11 +74,12 @@ to open the menu or add accounts.
   path: the failover-plan probe for a bound request runs through the binding's own
   selection, so a declared chain cannot serve the instance from a foreign pool, and
   the store's global active account (the default pool's serving state) is never moved
-  by instance traffic. An exhausted bound pool fails typed, naming the pool. Every
-  other served id (the base id, an instance with no pool block, a disabled pool)
-  rides the default pool's active account. Pool-bound serving never moves the
-  default pool's active account, and the default lane never draws from an
-  instance's pool.
+  by instance traffic. In the pre-2.4 rotation-chain lane an exhausted bound pool
+  fails with an error naming the pool; on the 2.4.x seam the fail-soft contract holds
+  (headers untouched, a rotation warn names the pool). Every other served id (the
+  base id, an instance with no pool block, a disabled pool) rides the default pool's
+  active account. Pool-bound serving never moves the default pool's active account,
+  and the default lane never selects through an instance's pool.
 
 ## Environment variables
 
