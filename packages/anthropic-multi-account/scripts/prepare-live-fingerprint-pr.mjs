@@ -1,10 +1,9 @@
 import {
   appendFileSync,
-  mkdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLAUDE_CODE_VERSION_PATTERN } from "./claude-code-version-utils.mjs";
 import {
@@ -37,7 +36,6 @@ function writeGithubOutputs(result) {
     pr_title: result.prTitle,
     pr_body_path: result.prBodyPath,
     changed_files: JSON.stringify(result.changedFiles),
-    changeset_path: result.changesetPath,
     target_version: result.targetVersion,
   };
   for (const [key, value] of Object.entries(outputs)) {
@@ -109,7 +107,6 @@ export function prepareLiveFingerprintPullRequest({
         commitMessage: "",
         prTitle: "",
         prBodyPath: "",
-        changesetPath: "",
         changedFiles: [],
       };
     }
@@ -121,17 +118,10 @@ export function prepareLiveFingerprintPullRequest({
   const safeVersion = safeToken(targetVersion);
   const safeRunId = safeToken(runId);
   const classToken = className.toLowerCase();
-  const changesetPath = `.changeset/claude-code-auto-${classToken}-${safeVersion.replaceAll(".", "-")}-${safeRunId}.md`;
-  const changesetFullPath = join(repoRoot, changesetPath);
-  mkdirSync(dirname(changesetFullPath), { recursive: true });
 
   const description = className === "A"
     ? `Refresh Claude Code version labels for \`@anthropic-ai/claude-code@${targetVersion}\` after exact-version live capture proved the wire shape unchanged.`
     : `Rebake the Claude Code fingerprint for \`@anthropic-ai/claude-code@${targetVersion}\` after exact-version live capture detected wire-shape drift.`;
-  writeFileSync(
-    changesetFullPath,
-    `---\n"opencode-anthropic-multi-account": patch\n---\n\n${description}\n`,
-  );
 
   const branchName = `bot/claude-fingerprint-${classToken}-${safeVersion}-${safeRunId}`;
   const prTitle = `fix(claude-code): Auto-refresh Class ${className} fingerprint for ${targetVersion}`;
@@ -139,7 +129,7 @@ export function prepareLiveFingerprintPullRequest({
   const runLine = runUrl ? `- Live evidence: ${runUrl}` : "- Live evidence: local run";
   writeFileSync(
     join(repoRoot, prBodyPath),
-    `## Class ${className} Claude Code update\n\n${description}\n\n## Automated gates\n\n- Exact target version captured: \`${targetVersion}\`\n- Fingerprint scrub and classification completed\n- Server Mode provider tests completed before PR creation\n- OpenCode Mode native contract tests completed before PR creation\n- The automation waits for required checks, revalidates the head commit, and then merges\n${runLine}\n\n## Release\n\nThis PR is labeled for isolated Changesets release validation. A release PR auto-merges only when it contains Claude Code automation changesets and generated package metadata exclusively.\n`,
+    `## Class ${className} Claude Code update\n\n${description}\n\n## Automated gates\n\n- Exact target version captured: \`${targetVersion}\`\n- Fingerprint scrub and classification completed\n- Server Mode provider tests completed before PR creation\n- OpenCode Mode native contract tests completed before PR creation\n- The automation waits for required checks, revalidates the head commit, and then merges\n${runLine}\n\n## Release\n\nThe merge carries a conventional commit, so the release kit's flow ranks it into the next flat release: the release pull request bumps the version ledger, and its merge tags the flat distribution at the orphan dist commit (no changeset exists anymore).\n`,
   );
 
   const result = {
@@ -152,10 +142,8 @@ export function prepareLiveFingerprintPullRequest({
     commitMessage: prTitle,
     prTitle,
     prBodyPath,
-    changesetPath,
     changedFiles: [
       "packages/providers/claude-code/src/fingerprint/data.json",
-      changesetPath,
     ],
   };
   return result;

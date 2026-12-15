@@ -43,6 +43,9 @@ jobs:
       - name: Test
         run: pnpm run test
 
+      - name: Release caller shape (stdlib node --test)
+        run: node --test tests/release-caller.test.mjs
+
   build:
     runs-on: ubuntu-latest
     steps:

@@ -57,7 +57,7 @@ Kyoli keeps Claude Code compatibility explicit for both Server Mode and OpenCode
 - [ ] Run \`pnpm --dir packages/cli run doctor claude --template\`, \`pnpm --dir packages/cli run doctor claude --wire\`, and \`pnpm --dir packages/cli run doctor claude --obedience\`.
 - [ ] Re-bake only if fingerprint-sensitive fields changed: \`pnpm --dir packages/anthropic-multi-account bake:fingerprint\`.
 - [ ] Run \`pnpm --filter opencode-anthropic-multi-account test:contract:native\`.
-- [ ] Add a patch changeset for affected packages when a release is needed.
+- [ ] Land the fix as a conventional commit (feat/fix); the release kit's flow ranks the bump into the next flat release - no changeset exists anymore.
 
 ### Workflow run
 

@@ -1,420 +1,398 @@
+# THIS repository's release flow on the opencode release kit's machinery
+# (matthew-dresden/opencode-release-kit, AzDO #2976): every kit module runs
+# from a checkout pinned to the SAME full 40-hex commit SHA - the verdict-gate
+# caller's pin discipline, enforced by the caller's shape test
+# (tests/release-caller.test.mjs) across all three kit checkouts below, so a
+# Dependabot-style pin bump fails loud until every arm moves together.
+#
+# What this replaced (this repository's changesets release machinery, retired
+# in the same change per AzDO #2976): the whole former release.yml - the
+# changesets-driven release PR ("chore: version packages"), the trusted-lineage
+# classifier and its classify-claude-code-release-pr.mjs consumer, the
+# claude_code_release_failure alert (the changesets isolation channel is gone;
+# the live-template watch carries its own automation_failure_alert), the
+# changeset directory, the @changesets/* devDependencies and the changeset*
+# scripts.
+#
+# THE FLAT-TAG DISTRIBUTION CONTRACT (this repository's one estate exception,
+# preserved): the flat release tags (v1.0.x, "Flat release tags" in
+# scripts/security/README.md) point at ORPHAN commits carrying the flat
+# distribution layout (dist/, the publish-shaped package.json, README,
+# LICENSE), never at commits on main. The driver's hand-cut flat tags
+# v1.0.0-v1.0.8 are therefore untouched history this flow continues, not
+# rewrites: the kit executor refuses to move an existing tag.
+#
+# WHY THE RELEASE-PR ARM IS CALLER-SIDE (the one deviation from the sibling
+# repositories' reusable-workflow caller shape): the kit's own release-pr arm
+# bounds its commit range by walking main until the latest release tag's
+# COMMIT sha appears - impossible here, because the flat tags anchor at
+# parentless orphan commits unreachable from main (the walk either outruns
+# its cap or ranks main's whole pre-estate history and refuses on its
+# non-conventional subjects). The caller arm below keeps the kit machinery
+# (the pinned modules do the release-commit parse, the ranking tables, the
+# version bump, the content build, the branch publish and the PR listing) and
+# replaces only the range bound: the anchor is the most recent release commit
+# on main, non-conventional subjects in the range are skipped (counted, never
+# ranked - this repository has no PR-title gate), and with no anchor on main
+# the arm opens nothing (the FIRST flat release is cut by hand: one
+# chore(release): vX.Y.Z ledger-bump PR whose merge triggers the flat-release
+# arm; every release after it is automated). The kit's own tag arm stays out
+# of this file entirely: it tags github.sha, and main commits must never
+# carry flat tags - the flat-release arm below tags the ORPHAN sha instead,
+# through the kit's tag-release.mjs executor (it accepts any full 40-hex).
+#
+# The three arms of one release:
+#   - release-plan (gate): the kit's release-commit parser decides whether a
+#     push is a release commit. Ordinary pushes run release-pr; release
+#     commits run flat-release.
+#   - release-pr (every push that is NOT a release commit): the caller arm
+#     above opens/refreshes the chore(release): vX.Y.Z pull request - the
+#     bumped package.json version ledger and the house changelog block ride
+#     the release branch. Self-skips on workflow_dispatch.
+#   - flat-release (only the release commit's own push, the release PR's
+#     merge): build the bundle, cut the orphan distribution commit
+#     (cut-flat-dist.mjs - parentless by construction, and it refuses a
+#     version that disagrees with the root package.json ledger), stage it on
+#     GitHub, tag THE ORPHAN SHA through the kit's immutable-tag executor,
+#     resolve the previous flat tag, generate the notes from the merged pull
+#     requests and publish the GitHub release at the orphan commit.
+#
+# Secrets: the workflow holds none of its own. The existing GitHub App
+# credentials (the release bot) are passed as the named GH_APP_ID/
+# GH_APP_PRIVATE_KEY repo secrets - the inherit-everything shortcut is banned
+# - and each arm mints the App token at runtime with the least scopes the
+# step needs. The job token stays read-only (permissions: {} at the top,
+# contents: read per job); every write rides the App token.
 name: Release
 
 on:
-  workflow_dispatch:
   push:
     branches: [main]
+  workflow_dispatch:
+
+permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: release
   cancel-in-progress: false
-  queue: max
-
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-  id-token: write
 
 jobs:
-  release:
-    if: github.ref == 'refs/heads/main'
+  release-plan:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
-      failure_reason: ${{ steps.release_policy.outputs.failure_reason }}
-      has_auto_changeset: ${{ steps.release_inputs.outputs.has_auto_changeset }}
-      trusted_lineage: ${{ steps.release_policy.outputs.trusted_lineage }}
+      is-release: ${{ steps.plan.outputs.is-release }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out the release kit at the caller-pinned sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matthew-dresden/opencode-release-kit
+          ref: ea3ac3405be29b7e7e87ae551f1d429aa749d60c
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Plan (is this push a release commit?)
+        id: plan
+        shell: bash
+        env:
+          COMMIT_TITLE: ${{ github.event.head_commit.message }}
+          TAG_PREFIX: v
+        run: node scripts/release/release-commit.mjs --title "$COMMIT_TITLE" --tag-prefix "$TAG_PREFIX" --output "${GITHUB_OUTPUT}"
+
+  # The caller-side release-PR arm: the kit's pinned modules over a range
+  # bounded at the most recent release commit on main (see the header for why
+  # the kit's own release-pr arm cannot bound it here). Opens or refreshes the
+  # chore(release): vX.Y.Z pull request; with no anchor on main it opens
+  # nothing (the first flat release is cut by hand). The job token is
+  # read-only; the writes ride the App token minted in-step with exactly the
+  # scopes the arm needs (contents write for the release branch, pull
+  # requests write for the PR).
+  release-pr:
+    needs: [release-plan]
+    if: github.event_name == 'push' && needs.release-plan.outputs.is-release != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Select an authoritative release snapshot
-        id: snapshot
+      - name: Check out the release kit at the caller-pinned sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matthew-dresden/opencode-release-kit
+          ref: ea3ac3405be29b7e7e87ae551f1d429aa749d60c
+          persist-credentials: false
+          path: release-kit
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Mint the release bot's App token (contents write, pull requests write)
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or refresh the flat release pull request
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_KIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          COMMIT_TITLE: ${{ github.event.head_commit.message }}
+          TAG_PREFIX: v
+          BRANCH_PREFIX: release/
+          BASE_BRANCH: main
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" != "push" ]; then
-            echo "process=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          node packages/anthropic-multi-account/scripts/open-release-pr.mjs \
+            --repo "$RELEASE_REPO" \
+            --title "$COMMIT_TITLE" \
+            --tag-prefix "$TAG_PREFIX" \
+            --branch-prefix "$BRANCH_PREFIX" \
+            --base-branch "$BASE_BRANCH" \
+            --date "$(date -u +%F)" \
+            --kit-dir release-kit/scripts/release
 
-          latest_main_oid=$(gh api \
-            "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" \
-            --jq '.object.sha')
-          if [ "$GITHUB_SHA" = "$latest_main_oid" ]; then
-            echo "process=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+  # The flat release: only the release commit's own push (the release PR's
+  # merge). Builds the plugin bundle, cuts the orphan flat-dist commit,
+  # stages it on GitHub, tags THE ORPHAN SHA through the kit's
+  # tag-release.mjs --execute (the immutable-tag executor), resolves the
+  # previous flat tag, generates the notes from the merged pull requests and
+  # publishes the GitHub release at the orphan commit. The gitleaks baseline
+  # ritual (scripts/security/README.md, "Flat release tags") is the owner's:
+  # after the tag lands, the driver re-measures the dist anchors, regenerates
+  # and reviews the baseline and lands it by PR.
+  flat-release:
+    needs: [release-plan]
+    if: needs.release-plan.outputs.is-release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-          trusted_release_snapshot=$(gh api \
-            -H "Accept: application/vnd.github+json" \
-            "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
-            --jq 'any(.[];
-              .merged_at != null
-              and .base.ref == "main"
-              and (
-                .head.ref == "changeset-release/main"
-                or any(.labels[]?; .name == "claude-code-auto-release")
-              )
-            )')
-          if [ "$trusted_release_snapshot" = "true" ]; then
-            echo "process=true" >> "$GITHUB_OUTPUT"
-            echo "Processing trusted release snapshot $GITHUB_SHA even though main advanced."
-          else
-            echo "process=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping stale main snapshot $GITHUB_SHA; a newer queued run owns the combined release state."
-          fi
+      - name: Check out the release kit at the caller-pinned sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matthew-dresden/opencode-release-kit
+          ref: ea3ac3405be29b7e7e87ae551f1d429aa749d60c
+          persist-credentials: false
+          path: release-kit
 
-      - uses: pnpm/action-setup@v6
-        if: steps.snapshot.outputs.process == 'true'
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10.29.2
 
-      - uses: actions/setup-node@v7
-        if: steps.snapshot.outputs.process == 'true'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.22.2"
-          registry-url: "https://registry.npmjs.org"
           cache: "pnpm"
 
-      - if: steps.snapshot.outputs.process == 'true'
-        run: corepack enable
-
-      - if: steps.snapshot.outputs.process == 'true'
-        run: pnpm install --frozen-lockfile
-
-      - name: Capture expected Changesets release plan
-        if: steps.snapshot.outputs.process == 'true'
-        id: release_inputs
+      - name: Install dependencies
+        shell: bash
         run: |
           set -euo pipefail
-          policy_path="${RUNNER_TEMP}/claude-release-policy-input.json"
-          echo "policy_path=$policy_path" >> "$GITHUB_OUTPUT"
-          mapfile -t auto_changesets < <(find .changeset -maxdepth 1 -type f -name 'claude-code-auto-[ab]-*.md' -print | sort)
-          if [ "${#auto_changesets[@]}" -ne 1 ]; then
-            if [ "${#auto_changesets[@]}" -gt 0 ]; then
-              echo "has_auto_changeset=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "has_auto_changeset=false" >> "$GITHUB_OUTPUT"
-            fi
-            node - "$policy_path" <<'NODE'
-          require("fs").writeFileSync(process.argv[2], JSON.stringify({
-            autoChangesetPath: null,
-            autoChangesetContent: null,
-            releases: [],
-          }, null, 2) + "\n");
-          NODE
-            exit 0
-          fi
+          corepack enable
+          pnpm install --frozen-lockfile
 
-          auto_changeset="${auto_changesets[0]}"
-          status_path="${RUNNER_TEMP}/changeset-status.json"
-          echo "has_auto_changeset=true" >> "$GITHUB_OUTPUT"
-          echo "auto_changeset_path=$auto_changeset" >> "$GITHUB_OUTPUT"
-          pnpm exec changeset status --output "$status_path"
-          AUTO_CHANGESET="$auto_changeset" \
-          STATUS_PATH="$status_path" \
-          POLICY_PATH="$policy_path" \
-            node <<'NODE'
-          const fs = require("fs");
-          const status = JSON.parse(fs.readFileSync(process.env.STATUS_PATH, "utf8"));
-          fs.writeFileSync(process.env.POLICY_PATH, JSON.stringify({
-            autoChangesetPath: process.env.AUTO_CHANGESET,
-            autoChangesetContent: fs.readFileSync(process.env.AUTO_CHANGESET, "utf8"),
-            releases: status.releases ?? [],
-          }, null, 2) + "\n");
-          NODE
+      - name: Build the plugin bundle
+        shell: bash
+        run: pnpm --filter opencode-anthropic-multi-account... build
 
-      - name: Create Release PR or Publish
-        if: steps.snapshot.outputs.process == 'true'
-        id: changesets
-        uses: changesets/action@v2
+      - name: Mint the release bot's App token (contents write)
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          github-token: ${{ secrets.KYOLI_RELEASE_BOT_PAT || secrets.GITHUB_TOKEN }}
-          pr-title: "chore: version packages"
-          commit-message: "chore: version packages"
-          version-script: pnpm exec changeset version
-          publish-script: pnpm run release
-          create-github-releases: true
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_PROVENANCE: "true"
+          app-id: ${{ secrets.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permission-contents: write
 
-      - name: Classify and handle release PR
-        if: steps.snapshot.outputs.process == 'true' && steps.changesets.outputs.published != 'true'
-        id: release_policy
+      - name: Cut the orphan flat-dist commit
+        id: cut
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_BOT_PAT: ${{ secrets.KYOLI_RELEASE_BOT_PAT }}
-          AUTO_CHANGESET_PATH: ${{ steps.release_inputs.outputs.auto_changeset_path }}
-          HAS_AUTO_CHANGESET: ${{ steps.release_inputs.outputs.has_auto_changeset }}
-          POLICY_PATH: ${{ steps.release_inputs.outputs.policy_path }}
+          RELEASE_VERSION: ${{ needs.release-plan.outputs.version }}
+          RELEASE_TAG: ${{ needs.release-plan.outputs.tag }}
+          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_REPO: ${{ github.repository }}
+          GIT_AUTHOR_NAME: ${{ vars.RELEASE_BOT_LOGIN }}
+          GIT_AUTHOR_EMAIL: ${{ vars.RELEASE_BOT_LOGIN }}@users.noreply.github.com
+          GIT_COMMITTER_NAME: ${{ vars.RELEASE_BOT_LOGIN }}
+          GIT_COMMITTER_EMAIL: ${{ vars.RELEASE_BOT_LOGIN }}@users.noreply.github.com
         run: |
           set -euo pipefail
-          pr=$(gh pr list \
-            --repo "${{ github.repository }}" \
-            --head changeset-release/main \
-            --state open \
-            --json number \
-            --jq '.[0].number')
+          node packages/anthropic-multi-account/scripts/cut-flat-dist.mjs \
+            --version "$RELEASE_VERSION" \
+            --tag "$RELEASE_TAG" \
+            --source-sha "$RELEASE_SHA" \
+            --repo "$RELEASE_REPO" \
+            --output "${GITHUB_OUTPUT}"
 
-          if [ -z "$pr" ]; then
-            echo "No open Changesets release PR."
-            exit 0
-          fi
-
-          gh pr view "$pr" \
-            --repo "${{ github.repository }}" \
-            --json number,body,headRefOid,url \
-            > release-pr.json
-
-          echo '{}' > source-pr.json
-          if [ -n "$AUTO_CHANGESET_PATH" ]; then
-            expected_source_changeset="${RUNNER_TEMP}/expected-source-changeset.md"
-            node - "$POLICY_PATH" "$expected_source_changeset" <<'NODE'
-          const fs = require("fs");
-          const policy = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-          fs.writeFileSync(process.argv[3], policy.autoChangesetContent ?? "");
-          NODE
-            node - "$GITHUB_REPOSITORY" release-pr.json <<'NODE' > source-pr-numbers.txt
-          const fs = require("fs");
-          const repo = process.argv[2].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const body = JSON.parse(fs.readFileSync(process.argv[3], "utf8")).body ?? "";
-          const matches = body.matchAll(new RegExp(`https://github\\.com/${repo}/pull/(\\d+)`, "g"));
-          for (const number of new Set([...matches].map((match) => match[1]))) console.log(number);
-          NODE
-            while read -r candidate; do
-              [ -z "$candidate" ] && continue
-              for attempt in 1 2 3; do
-                if gh pr view "$candidate" \
-                  --repo "${{ github.repository }}" \
-                  --json number,labels,files,mergedAt,baseRefName,headRepository,isCrossRepository,mergeCommit \
-                  > candidate-source-pr.json; then
-                  break
-                fi
-                if [ "$attempt" -eq 3 ]; then
-                  echo "failure_reason=failed to load source PR #$candidate" >> "$GITHUB_OUTPUT"
-                  echo "::error::Failed to load source PR #$candidate after 3 attempts."
-                  exit 1
-                fi
-                sleep $((attempt * 2))
-              done
-              trusted=$(jq \
-                --arg path "$AUTO_CHANGESET_PATH" \
-                --arg repo "$GITHUB_REPOSITORY" \
-                '.mergedAt != null
-                  and .baseRefName == "main"
-                  and .isCrossRepository == false
-                  and .headRepository.nameWithOwner == $repo
-                  and (.mergeCommit.oid // "") != ""
-                  and ([.labels[].name] | index("claude-code-auto-release") != null)
-                  and ([.files[].path] | index($path) != null)' \
-                candidate-source-pr.json)
-              if [ "$trusted" = "true" ]; then
-                source_oid=$(jq -r '.mergeCommit.oid' candidate-source-pr.json)
-                candidate_source_changeset="${RUNNER_TEMP}/candidate-source-changeset.md"
-                if ! gh api \
-                  -H "Accept: application/vnd.github.raw+json" \
-                  "repos/${GITHUB_REPOSITORY}/contents/${AUTO_CHANGESET_PATH}?ref=${source_oid}" \
-                  > "$candidate_source_changeset"; then
-                  continue
-                fi
-                if ! cmp -s "$expected_source_changeset" "$candidate_source_changeset"; then
-                  continue
-                fi
-                jq --rawfile changeset "$candidate_source_changeset" \
-                  '. + {changesetContent: $changeset}' \
-                  candidate-source-pr.json \
-                  > source-pr.json
-                echo "trusted_lineage=true" >> "$GITHUB_OUTPUT"
-                break
-              fi
-            done < source-pr-numbers.txt
-          fi
-
-          gh api --paginate \
-            "repos/${GITHUB_REPOSITORY}/pulls/${pr}/files?per_page=100" \
-            | jq -s 'add' \
-            > release-pr-files.json
-
-          node packages/anthropic-multi-account/scripts/classify-claude-code-release-pr.mjs \
-            source-pr.json \
-            release-pr.json \
-            release-pr-files.json \
-            "$POLICY_PATH" \
-            release-classification.json
-          cat release-classification.json
-
-          trusted_source=$(jq -r '[.labels[]?.name] | index("claude-code-auto-release") != null' source-pr.json)
-          auto_merge=$(jq -r '.autoMerge' release-classification.json)
-          reason=$(jq -r '.reason' release-classification.json)
-          if [ "$auto_merge" != "true" ]; then
-            if [ "$trusted_source" != "true" ] && [ "$HAS_AUTO_CHANGESET" != "true" ]; then
-              echo "::notice::Changesets release PR #$pr remains manual: $reason"
-              exit 0
-            fi
-            echo "failure_reason=$reason" >> "$GITHUB_OUTPUT"
-            echo "::error::Trusted Claude Code release PR #$pr is not isolated: $reason"
-            exit 1
-          fi
-
-          if [ -z "$RELEASE_BOT_PAT" ]; then
-            echo "failure_reason=release bot PAT is required to trigger the version commit publish run" >> "$GITHUB_OUTPUT"
-            echo "::error::KYOLI_RELEASE_BOT_PAT is required before merging an automated release PR."
-            exit 1
-          fi
-          export GH_TOKEN="$RELEASE_BOT_PAT"
-
-          classified_oid=$(jq -r '.headRefOid' release-pr.json)
-          gh pr edit "$pr" \
-            --repo "${{ github.repository }}" \
-            --add-label claude-code-auto-release
-
-          check_count=0
-          for _ in $(seq 1 24); do
-            check_count=$(gh pr view "$pr" \
-              --repo "${{ github.repository }}" \
-              --json statusCheckRollup \
-              --jq '.statusCheckRollup | length')
-            [ "$check_count" -gt 0 ] && break
-            sleep 5
-          done
-          if [ "$check_count" -eq 0 ]; then
-            echo "failure_reason=required checks did not register for release PR #$pr" >> "$GITHUB_OUTPUT"
-            echo "::error::Required checks did not register for release PR #$pr."
-            exit 1
-          fi
-
-          gh pr checks "$pr" \
-            --repo "${{ github.repository }}" \
-            --required \
-            --watch \
-            --interval 10
-
-          current_oid=$(gh pr view "$pr" \
-            --repo "${{ github.repository }}" \
-            --json headRefOid \
-            --jq '.headRefOid')
-          if [ "$current_oid" != "$classified_oid" ]; then
-            echo "failure_reason=release PR #$pr changed after classification" >> "$GITHUB_OUTPUT"
-            echo "::error::Release PR #$pr changed after classification ($classified_oid -> $current_oid)."
-            exit 1
-          fi
-
-          merge_result=$(gh api \
-            --method PUT \
-            "repos/${GITHUB_REPOSITORY}/pulls/${pr}/merge" \
-            -f merge_method=squash \
-            -f sha="$classified_oid")
-          if [ "$(jq -r '.merged' <<< "$merge_result")" != "true" ]; then
-            echo "failure_reason=release PR #$pr did not reach merged state" >> "$GITHUB_OUTPUT"
-            echo "::error::Release PR #$pr did not reach MERGED state."
-            exit 1
-          fi
-          release_merge_oid=$(jq -r '.sha // empty' <<< "$merge_result")
-          if [ -z "$release_merge_oid" ]; then
-            echo "failure_reason=release PR #$pr has no merge commit" >> "$GITHUB_OUTPUT"
-            echo "::error::Merged release PR #$pr has no merge commit."
-            exit 1
-          fi
-          echo "Merged isolated Claude Code release PR #$pr at $release_merge_oid."
-
-      - name: Auto-close recovered Claude Code release alert
-        if: steps.changesets.outputs.published == 'true'
+      - name: Stage the orphan commit on GitHub (the object must exist before the API tags it)
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TRUSTED_LINEAGE: ${{ steps.release_policy.outputs.trusted_lineage }}
+          ORPHAN_SHA: ${{ steps.cut.outputs.orphan-sha }}
+          FLAT_DIR: ${{ steps.cut.outputs.flat-dir }}
+          STAGING_REF: flat-dist-staging/${{ needs.release-plan.outputs.tag }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
-          trusted="$TRUSTED_LINEAGE"
-          if [ "$trusted" != "true" ]; then
-            source_pr=$(gh api \
-              -H "Accept: application/vnd.github+json" \
-              "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
-              --jq 'map(select(.base.ref == "main" and .merged_at != null)) | .[0] // {}')
-            trusted=$(printf '%s' "$source_pr" \
-              | jq -r '[.labels[]?.name] | index("claude-code-auto-release") != null')
-          fi
-          if [ "$trusted" != "true" ]; then
-            echo "Published a non-Claude release; preserving Claude Code automation alerts."
-            exit 0
+          set -euo pipefail
+          # GitHub's git endpoint rejects Bearer-scheme headers; the App token
+          # rides HTTP Basic (x-access-token:<token>), composed via the bash
+          # printf builtin (no child process argv) piped straight into base64
+          # (stdin), and handed to git through the GIT_CONFIG_* environment -
+          # the token never appears in the remote URL or in process argv.
+          basic=$(printf 'x-access-token:%s' "${APP_TOKEN}" | base64)
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}"
+          git -C "$FLAT_DIR" push "https://github.com/${GITHUB_REPOSITORY}.git" \
+            "+${ORPHAN_SHA}:refs/heads/${STAGING_REF}"
+
+      - name: Tag the orphan dist commit (the kit's immutable-tag executor)
+        shell: bash
+        env:
+          RELEASE_KIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release-plan.outputs.tag }}
+          ORPHAN_SHA: ${{ steps.cut.outputs.orphan-sha }}
+        run: |
+          set -euo pipefail
+          node release-kit/scripts/release/tag-release.mjs \
+            --repo "$RELEASE_REPO" \
+            --tag "$RELEASE_TAG" \
+            --sha "$ORPHAN_SHA" \
+            --execute
+
+      - name: Resolve the previous flat release tag (empty on the first release)
+        id: previous
+        shell: bash
+        env:
+          RELEASE_KIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release-plan.outputs.tag }}
+          TAG_PREFIX: v
+        run: node release-kit/scripts/release/previous-release-tag.mjs --repo "$RELEASE_REPO" --after-tag "$RELEASE_TAG" --tag-prefix "$TAG_PREFIX" --output "${GITHUB_OUTPUT}"
+
+      - name: Generate the release notes from the merged pull requests
+        id: notes
+        shell: bash
+        env:
+          RELEASE_KIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.release-plan.outputs.version }}
+          PREVIOUS_TAG: ${{ steps.previous.outputs.previous-tag }}
+        run: node release-kit/scripts/release/release-notes.mjs --repo "$RELEASE_REPO" --since-tag "$PREVIOUS_TAG" --version "$RELEASE_VERSION" --date "$(date -u +%F)" --out "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Publish the GitHub release at the orphan dist commit
+        id: release
+        shell: bash
+        env:
+          RELEASE_KIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release-plan.outputs.tag }}
+        run: node release-kit/scripts/release/github-release.mjs --repo "$RELEASE_REPO" --tag "$RELEASE_TAG" --notes-file "${RUNNER_TEMP}/release-notes.md" --output "${GITHUB_OUTPUT}"
+
+      - name: Remove the staging ref (the release tag keeps the orphan commit reachable)
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          STAGING_REF: flat-dist-staging/${{ needs.release-plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          err=$(gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${STAGING_REF}" --silent 2>&1) && removed=true || removed=false
+          if [ "$removed" = "true" ]; then
+            echo "Staging ref ${STAGING_REF} removed."
+          else
+            # no pipe into grep: the run block rides pipefail (SC2337)
+            case "$err" in
+              *"404"*)
+                echo "::notice::Staging ref ${STAGING_REF} was already absent."
+                ;;
+              *)
+                echo "::error::Failed to remove the staging ref ${STAGING_REF}: ${err}"
+                exit 1
+                ;;
+            esac
           fi
 
-          gh issue list \
-            --label claude-code-automation-failure \
-            --state open \
-            --search '"Claude Code release automation failed" in:title' \
-            --json number \
-            --jq '.[].number' \
-            | while read -r n; do
-              [ -z "$n" ] && continue
-              gh issue close "$n" --comment "Auto-closed: Claude Code release published successfully on run https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
-            done
-
-  claude_code_release_failure:
-    needs: release
-    if: always() && needs.release.result == 'failure'
+  # The registry-publish path, the estate plugin repositories' shape (moved
+  # into this caller when the changesets flow retired): manual
+  # workflow_dispatch AND the repository variable REGISTRY_READY == 'true'.
+  # The variable is intentionally absent until the GitHub Packages canary
+  # probe passes; until then this job never runs and nothing is ever
+  # published. It publishes THE FLAT DISTRIBUTION - the tagged orphan tree is
+  # the self-contained package (workspace deps inlined), so the checkout rides
+  # the flat tag. The plugin's flat manifest is unscoped; GitHub Packages only
+  # accepts scoped names, so arming this path is an owner decision that first
+  # renames the distribution manifest (the same documented precondition the
+  # sibling repositories carry). The flat-release arm green-skips on
+  # dispatch, so the gate carries always() to keep the sibling semantics
+  # (publish is runnable by dispatch alone, never by push).
+  publish:
+    needs: [flat-release]
+    if: always() && github.event_name == 'workflow_dispatch' && vars.REGISTRY_READY == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-      issues: write
-      pull-requests: read
+      packages: write
     steps:
-      - name: Alert only for trusted Claude Code release lineage
+      - name: Resolve the latest flat release tag
+        id: tag
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          FAILURE_REASON: ${{ needs.release.outputs.failure_reason }}
-          HAS_AUTO_CHANGESET: ${{ needs.release.outputs.has_auto_changeset }}
-          TRUSTED_LINEAGE: ${{ needs.release.outputs.trusted_lineage }}
         run: |
           set -euo pipefail
-          source_pr=$(gh api \
-            -H "Accept: application/vnd.github+json" \
-            "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
-            --jq 'map(select(.base.ref == "main" and .merged_at != null)) | .[0] // {}')
-          associated_pr_trusted=$(printf '%s' "$source_pr" \
-            | jq -r '[.labels[]?.name] | index("claude-code-auto-release") != null')
-          trusted="$TRUSTED_LINEAGE"
-          if [ "$trusted" != "true" ] && [ "$HAS_AUTO_CHANGESET" = "true" ]; then
-            trusted=true
+          # one tag per line (a JSON-array filter emits a single line that a
+          # shell sort cannot order) and sort -V, not lexicographic: v1.0.10
+          # must outrank v1.0.9.
+          tag=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" \
+            --jq '.[].ref | select(test("refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$")) | sub("refs/tags/"; "")' \
+            | sort -V | tail -1)
+          if [ -z "$tag" ]; then
+            echo "::error::No flat release tag exists to publish."
+            exit 1
           fi
-          if [ "$trusted" != "true" ] && [ "$associated_pr_trusted" = "true" ]; then
-            trusted=true
-          fi
-          if [ "$trusted" != "true" ]; then
-            echo "Release failure is not from trusted Claude Code automation; leaving normal workflow diagnostics only."
-            exit 0
-          fi
+          case "$tag" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::Resolved tag is not a flat release tag: ${tag}"; exit 1 ;;
+          esac
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
 
-          gh label create claude-code-automation-failure \
-            --color B60205 \
-            --description "Claude Code automatic update pipeline needs intervention" \
-            2>/dev/null || true
-          body_file=$(mktemp)
-          {
-            echo "## Claude Code release automation failed"
-            echo ""
-            echo "A trusted Class A/B update reached the release workflow, but publish or release preparation failed."
-            echo ""
-            echo "- Reason: ${FAILURE_REASON:-see workflow logs}"
-            echo "- Run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "- Commit: \`${GITHUB_SHA}\`"
-          } > "$body_file"
-          existing=$(gh issue list \
-            --label claude-code-automation-failure \
-            --state open \
-            --search '"Claude Code release automation failed" in:title' \
-            --json number \
-            --jq '.[0].number // ""')
-          if [ -n "$existing" ]; then
-            gh issue edit "$existing" --body-file "$body_file"
-          else
-            gh issue create \
-              --title "Claude Code release automation failed" \
-              --label claude-code-automation-failure \
-              --body-file "$body_file"
-          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          registry-url: "https://npm.pkg.github.com"
+
+      - name: Publish to GitHub Packages
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm publish

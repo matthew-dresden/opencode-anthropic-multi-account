@@ -4,53 +4,29 @@ import { describe, expect, test } from "vitest";
 
 const packageRoot = join(import.meta.dirname, "../..");
 const repoRoot = join(packageRoot, "../..");
-const workflow = readFileSync(
-  join(repoRoot, ".github/workflows/release.yml"),
-  "utf8",
-);
 const rootPackage = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
-const changesetConfig = JSON.parse(readFileSync(join(repoRoot, ".changeset/config.json"), "utf8"));
 const trioManifests = ["anthropic-multi-account", "codex-multi-account", "multi-account-core"].map((name) =>
   JSON.parse(readFileSync(join(packageRoot, "..", name, "package.json"), "utf8")),
 );
 
+/**
+ * Release provenance under the flat release flow (AzDO #2976): the changesets
+ * machinery is retired, the release kit's flow owns the release, and the
+ * git-tag-distributed fixed trio stays private so npm publish stays off the
+ * table. The workflow's own shape (kit pin equality across the three kit
+ * checkouts, the flat-tag orphan-commit contract, the canary publish gate) is
+ * pinned by the stdlib caller-shape test at tests/release-caller.test.mjs -
+ * kept there, not here, so the two suites do not re-assert the same file.
+ */
 describe("Release provenance", () => {
-  test("hands a merged release to its version commit run before publishing", () => {
-    const releasePolicyStep = workflow.indexOf("- name: Classify and handle release PR");
-    const changesetsStep = workflow.slice(
-      workflow.indexOf("- name: Create Release PR or Publish"),
-      releasePolicyStep,
-    );
-    const releasePolicy = workflow.slice(releasePolicyStep);
-    const botTokenGuard = releasePolicy.indexOf('if [ -z "$RELEASE_BOT_PAT" ]; then');
-    const botTokenExport = releasePolicy.indexOf('export GH_TOKEN="$RELEASE_BOT_PAT"');
-    const mergeRequest = releasePolicy.indexOf('"repos/${GITHUB_REPOSITORY}/pulls/${pr}/merge"');
-
-    expect(workflow).toMatch(/push:\n\s+branches: \[main\]/);
-    expect(releasePolicyStep).toBeGreaterThan(-1);
-    expect(changesetsStep).toContain("uses: changesets/action@v2");
-    expect(changesetsStep).toContain("github-token: ${{ secrets.KYOLI_RELEASE_BOT_PAT || secrets.GITHUB_TOKEN }}");
-    expect(changesetsStep).toContain('pr-title: "chore: version packages"');
-    expect(changesetsStep).toContain('commit-message: "chore: version packages"');
-    expect(changesetsStep).toContain("version-script: pnpm exec changeset version");
-    expect(changesetsStep).toContain("publish-script: pnpm run release");
-    expect(changesetsStep).toContain("create-github-releases: true");
-    expect(changesetsStep).not.toMatch(/\n\s+GITHUB_TOKEN:/);
-    expect(releasePolicy).not.toContain("publish-script: pnpm run release");
-    expect(workflow).not.toContain("steps.auto_publish");
-    expect(releasePolicy).toContain("RELEASE_BOT_PAT: ${{ secrets.KYOLI_RELEASE_BOT_PAT }}");
-    expect(botTokenGuard).toBeGreaterThan(-1);
-    expect(botTokenExport).toBeGreaterThan(botTokenGuard);
-    expect(mergeRequest).toBeGreaterThan(botTokenExport);
-  });
-
-  test("keeps Changesets v3 aligned with the current private package release fanout", () => {
-    expect(rootPackage.devDependencies).toMatchObject({
-      "@changesets/changelog-github": "^1.0.0",
-      "@changesets/cli": "^3.0.0",
-    });
-    expect(changesetConfig.$schema).toBe("https://unpkg.com/@changesets/config@4.0.0/schema.json");
-    expect(changesetConfig.privatePackages).toEqual({ version: true, tag: false });
+  test("the root package.json is the flat release line's private version ledger", () => {
+    expect(rootPackage.private).toBe(true);
+    expect(rootPackage.version).toMatch(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+    expect(rootPackage.devDependencies).not.toHaveProperty("@changesets/cli");
+    expect(rootPackage.devDependencies).not.toHaveProperty("@changesets/changelog-github");
+    for (const script of Object.keys(rootPackage.scripts ?? {})) {
+      expect(script).not.toMatch(/^changeset/);
+    }
   });
 
   test("keeps the git-tag-distributed fixed trio private so npm publish stays off the table", () => {

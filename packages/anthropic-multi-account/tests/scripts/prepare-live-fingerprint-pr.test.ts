@@ -64,7 +64,6 @@ describe("prepare live fingerprint PR", () => {
       shouldUpdate: false,
       deferred: false,
       changedFiles: [],
-      changesetPath: "",
     });
     expect(JSON.parse(readFileSync(bundledPath, "utf8"))).toEqual(committed);
   });
@@ -91,12 +90,11 @@ describe("prepare live fingerprint PR", () => {
       shouldUpdate: false,
       deferred: true,
       changedFiles: [],
-      changesetPath: "",
     });
     expect(JSON.parse(readFileSync(bundledPath, "utf8"))).toEqual(committed);
   });
 
-  test("writes a Class A label-only update and machine-identifiable changeset", () => {
+  test("writes a Class A label-only update touching only the fingerprint data", () => {
     const { repoRoot, bundledPath } = tempRepo();
     const captured = {
       ...fingerprint("2.1.206"),
@@ -121,13 +119,12 @@ describe("prepare live fingerprint PR", () => {
       branchName: "bot/claude-fingerprint-a-2.1.206-12345",
       changedFiles: [
         "packages/providers/claude-code/src/fingerprint/data.json",
-        ".changeset/claude-code-auto-a-2-1-206-12345.md",
       ],
     });
-    expect(readFileSync(join(repoRoot, result.changesetPath), "utf8"))
-      .toContain('"opencode-anthropic-multi-account": patch');
-    expect(readFileSync(join(repoRoot, result.prBodyPath), "utf8"))
-      .toContain("Class A");
+    const body = readFileSync(join(repoRoot, result.prBodyPath), "utf8");
+    expect(body).toContain("Class A");
+    expect(body).toContain("the release kit's flow ranks it into the next flat release");
+    expect(body).not.toContain("Changesets");
   });
 
   test("prepares Class B metadata without replacing the rebaked fingerprint", () => {
@@ -157,7 +154,9 @@ describe("prepare live fingerprint PR", () => {
       deferred: false,
     });
     expect(result.branchName).toBe("bot/claude-fingerprint-b-2.1.206-999");
-    expect(result.changesetPath).toBe(".changeset/claude-code-auto-b-2-1-206-999.md");
+    expect(result.changedFiles).toEqual([
+      "packages/providers/claude-code/src/fingerprint/data.json",
+    ]);
   });
 
   test("rejects unsafe Class B rebake content", () => {
@@ -210,7 +209,7 @@ describe("prepare live fingerprint PR", () => {
     })).toThrow("Captured fingerprint version does not match");
   });
 
-  test("rejects Class C before it can create a PR or changeset", () => {
+  test("rejects Class C before it can create a PR", () => {
     const { repoRoot, bundledPath } = tempRepo();
 
     expect(() => prepareLiveFingerprintPullRequest({

@@ -6,3 +6,6 @@ node_modules/
 .DS_Store
 .turbo/
 .npmrc
+
+# CLI test-runtime fixtures: written by config.test.ts at run time, never tracked (the tmp dir is not covered by the *.tmp pattern; see 880d985).
+packages/cli/tests/tmp/
