@@ -70,10 +70,15 @@ to open the menu or add accounts.
   An instance id that names a pool in `multiauth-pools.json` (the estate's pool mode
   renders one pool per declaring instance, the pool name the instance's effective id)
   draws its Bearer from that pool's members - round-robin across sessions, sticky per
-  session - and rotates inside that pool on 401/429. Every other served id (the base
-  id, an instance with no pool block, a disabled pool) rides the default pool's active
-  account. Pool-bound serving never moves the default pool's active account, and the
-  default lane never draws from an instance's pool.
+  session - and rotates inside that pool on 401/429. Rotation is in-pool on every
+  path: the failover-plan probe for a bound request runs through the binding's own
+  selection, so a declared chain cannot serve the instance from a foreign pool, and
+  the store's global active account (the default pool's serving state) is never moved
+  by instance traffic. An exhausted bound pool fails typed, naming the pool. Every
+  other served id (the base id, an instance with no pool block, a disabled pool)
+  rides the default pool's active account. Pool-bound serving never moves the
+  default pool's active account, and the default lane never draws from an
+  instance's pool.
 
 ## Environment variables
 

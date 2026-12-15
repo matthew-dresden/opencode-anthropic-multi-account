@@ -195,6 +195,13 @@ describe("createPoolInstanceBinding", () => {
     for (let i = 1; i <= 8; i++) {
       await binding.select(manager, target, `session-${i}`);
     }
+
+    // The eviction is discriminating: the flooded-out oldest binding is GONE
+    // (not merely stale) and a recent binding survives. With eviction removed,
+    // session-0's entry would still resolve and the first assertion would fail.
+    expect(binding.servedUuidFor("anthropic-pool-a", "session-0")).toBeUndefined();
+    expect(binding.servedUuidFor("anthropic-pool-a", "session-8")).toBeDefined();
+
     // The evicted session re-selects round-robin instead of holding a stale binding.
     const rebound = await binding.select(manager, target, "session-0");
     expect(rebound).not.toBeNull();

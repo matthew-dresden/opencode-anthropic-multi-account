@@ -415,3 +415,124 @@ describe("pool-chain executor - the per-instance pool binding (AzDO #3125)", () 
     expect(served).toEqual(["acct-3"]);
   });
 });
+
+describe("pool-chain executor - the bound instance's failure path (AzDO #3125)", () => {
+  let client: PluginClient;
+
+  beforeEach(() => {
+    client = createMockClient();
+  });
+
+  function buildBoundFailureHarness(chainPools: PoolChainConfig["chains"] = []) {
+    // The global active account is acct-3, OUTSIDE every pool, so any leak of
+    // instance traffic into the default lane is observable as "acct-3 served".
+    const manager = createMockPoolChainManager([
+      createAccount("acct-3"),
+      createAccount("acct-1"),
+      createAccount("acct-2"),
+    ]);
+    let acct1Calls = 0;
+    const runtimeFactory = createRuntimeFactoryByUuid({
+      "acct-3": async () => jsonResponse({ ok: true, account: "acct-3" }, 200),
+      "acct-1": async () => {
+        acct1Calls += 1;
+        return acct1Calls === 1
+          ? jsonResponse({ error: "rate_limited" }, 429)
+          : jsonResponse({ ok: true, account: "acct-1" }, 200);
+      },
+      "acct-2": async () => jsonResponse({ ok: true, account: "acct-2" }, 200),
+    });
+    const poolManager = new PoolManager();
+    const cascadeStateManager = new CascadeStateManager();
+    const poolChainConfig: PoolChainConfig = {
+      pools: [
+        { name: "anthropic-pool-a", baseProvider: "anthropic", members: ["acct-1", "acct-2"], enabled: true },
+        { name: "foreign-pool", baseProvider: "anthropic", members: ["acct-3"], enabled: true },
+      ],
+      chains: chainPools,
+    };
+    return { manager, runtimeFactory, poolManager, cascadeStateManager, poolChainConfig };
+  }
+
+  test("a bound instance's 429 rotation stays in-pool and never consults the raw manager's selectAccount", async () => {
+    const { manager, runtimeFactory, poolManager, cascadeStateManager, poolChainConfig } = buildBoundFailureHarness();
+
+    const response = await executeWithPoolChainRotation(
+      manager,
+      runtimeFactory,
+      poolManager,
+      cascadeStateManager,
+      poolChainConfig,
+      client,
+      "https://api.example.com/v1/messages",
+      { method: "POST", body: JSON.stringify({ prompt: "bound-429-rotation" }) },
+      "anthropic-pool-a",
+    );
+
+    expect(response.status).toBe(200);
+    // The retry stayed inside the instance's pool: acct-1 then acct-2, never
+    // the default lane's acct-3.
+    expect(runtimeFactory.calls).toEqual(["acct-1", "acct-2"]);
+    // The raw manager's selectAccount moves the store's global active account
+    // (the default pool's serving state). Pool-bound traffic must never call
+    // it - not for the initial selection, not for the failover-plan probe.
+    expect(manager.selectAccount).not.toHaveBeenCalled();
+  });
+
+  test("a declared chain cannot serve a bound instance from a foreign pool", async () => {
+    const { manager, runtimeFactory, poolManager, cascadeStateManager, poolChainConfig } = buildBoundFailureHarness([
+      { name: "chain-1", enabled: true, entries: [{ pool: "foreign-pool", enabled: true }] },
+    ]);
+
+    const response = await executeWithPoolChainRotation(
+      manager,
+      runtimeFactory,
+      poolManager,
+      cascadeStateManager,
+      poolChainConfig,
+      client,
+      "https://api.example.com/v1/messages",
+      { method: "POST", body: JSON.stringify({ prompt: "bound-chain-filter" }) },
+      "anthropic-pool-a",
+    );
+
+    expect(response.status).toBe(200);
+    // The chain's foreign-pool entry (acct-3) is filtered out for the bound
+    // instance: the retry is the pool's other member, never acct-3.
+    expect(runtimeFactory.calls).toEqual(["acct-1", "acct-2"]);
+    expect(manager.selectAccount).not.toHaveBeenCalled();
+  });
+
+  test("an exhausted bound pool fails typed, naming the pool - not the store-wide all-accounts message", async () => {
+    // BOTH pool members rate-limit on every call; the retry's binding comes up
+    // empty, and the failure must name the INSTANCE'S pool, not "All Anthropic
+    // accounts" (which would also trip the stale-auth clear path).
+    const { manager, poolManager, cascadeStateManager, poolChainConfig } = buildBoundFailureHarness();
+    const runtimeFactory = createRuntimeFactoryByUuid({
+      "acct-1": async () => jsonResponse({ error: "rate_limited" }, 429),
+      "acct-2": async () => jsonResponse({ error: "rate_limited" }, 429),
+      "acct-3": async () => jsonResponse({ ok: true, account: "acct-3" }, 200),
+    });
+
+    const failure = await executeWithPoolChainRotation(
+      manager,
+      runtimeFactory,
+      poolManager,
+      cascadeStateManager,
+      poolChainConfig,
+      client,
+      "https://api.example.com/v1/messages",
+      { method: "POST", body: JSON.stringify({ prompt: "bound-exhausted-typed" }) },
+      "anthropic-pool-a",
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(Error);
+    const message = (failure as Error).message;
+    expect(message).toContain("anthropic-pool-a");
+    expect(message).toMatch(/has no available member/);
+    expect(message).not.toMatch(/All Anthropic accounts/);
+  });
+});

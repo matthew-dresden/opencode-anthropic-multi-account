@@ -1,4 +1,3 @@
-import type { ManagedAccount } from "../shared/types";
 import type { PoolChainConfig, PoolConfig, PoolManager } from "opencode-multi-account-core";
 
 // The per-instance pool binding (AzDO #3125, the plugin half of the estate's
@@ -30,12 +29,13 @@ import type { PoolChainConfig, PoolConfig, PoolManager } from "opencode-multi-ac
 // - The per-session sticky map is bounded (FIFO eviction) - session ids are
 //   host-controlled input and the map must not grow with them.
 
-/** Structural manager view the binding reads through (never selectAccount). */
-export interface PoolBoundAccountManager {
-  getAccounts(): ManagedAccount[];
-  isRateLimited(account: ManagedAccount): boolean;
-  selectAccount(stickyKey?: string): Promise<ManagedAccount | null>;
-}
+/**
+ * The member-visibility view the binding reads through (never selectAccount):
+ * structurally pinned to core's exported PoolMemberView, so the binding cannot
+ * call the account manager's selectAccount - the call that would move the
+ * store's global active account, the default pool's serving state.
+ */
+export type PoolBoundAccountManager = import("opencode-multi-account-core").PoolMemberView;
 
 /** True when the provider id is this plugin's lane: the base id or a `base-` prefixed instance id. */
 export function isServedProviderId(baseId: string, providerId: string | undefined): boolean {
@@ -105,13 +105,14 @@ export function createPoolInstanceBinding(
   const bindKey = (poolName: string, stickyKey: string): string => `${poolName}\u0000${stickyKey}`;
 
   const putSticky = (key: string, uuid: string): void => {
+    // Drop the key first (a refresh of an existing binding must not evict an
+    // unrelated entry), then evict the oldest entries while at capacity.
+    stickyByKey.delete(key);
     while (stickyByKey.size >= stickyCapacity) {
       const oldest = stickyByKey.keys().next().value;
       if (oldest === undefined) break;
       stickyByKey.delete(oldest);
     }
-    // Delete-then-set keeps the re-inserted entry at the back of the FIFO order.
-    stickyByKey.delete(key);
     stickyByKey.set(key, uuid);
   };
 

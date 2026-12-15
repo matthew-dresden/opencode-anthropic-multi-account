@@ -41,12 +41,16 @@ describe("registerRequestSeam", () => {
     }
   });
 
-  test("the handler receives foreign-provider events and must gate them itself (no host filter to rely on)", async () => {
+  test("a foreign-provider model.request event reaches the handler, which must gate it itself", async () => {
+    // The host delivers EVERY provider's event to an unfiltered registration:
+    // this drives a foreign event through the model.request handler and proves
+    // the handler (not a host filter) keeps foreign lanes out of the seam.
     const { registerRequestSeam } = await import("../../src/v241/request-seam");
     const { ctx, sessionHookCalls } = createV241Ctx();
+    const getActiveAccessToken = vi.fn(async () => "fixture-access-token");
 
     await registerRequestSeam(ctx, {
-      getActiveAccessToken: async () => "fixture-access-token",
+      getActiveAccessToken,
       rotateOnFailure: async () => {},
       buildHeaders: () => ({}),
     });
@@ -54,6 +58,20 @@ describe("registerRequestSeam", () => {
     for (const call of sessionHookCalls) {
       expect(call.options).toBeUndefined();
     }
+
+    const handler = sessionHookCalls.find((call) => call.name === "model.request")!.callback;
+    const event = {
+      sessionID: "s-1",
+      agent: "build",
+      model: { providerID: "openai", modelID: "gpt-x" },
+      kind: "primary",
+      headers: { "x-base": "keep-me" },
+    } as ModelRequestEvent;
+
+    await handler(event as never);
+
+    expect(event.headers).toEqual({ "x-base": "keep-me" });
+    expect(getActiveAccessToken).not.toHaveBeenCalled();
   });
 
   test("model.request handler injects Authorization, fork headers, and preserves base headers", async () => {
@@ -412,9 +430,14 @@ describe("createPoolAccessors - the per-instance pool binding (AzDO #3125)", () 
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const accessors = createPoolAccessors({ client: createMockClient() });
 
+      // Two consecutive calls for the SAME session before any other session:
+      // stickiness serves a1 twice; pure round-robin would alternate a1,a2.
       const first = await accessors.getActiveAccessToken("anthropic-pool-a", "s-1");
-      const otherSession = await accessors.getActiveAccessToken("anthropic-pool-a", "s-2");
+      const stickyRepeat = await accessors.getActiveAccessToken("anthropic-pool-a", "s-1");
       expect(first).toBe("token-a1");
+      expect(stickyRepeat).toBe("token-a1");
+
+      const otherSession = await accessors.getActiveAccessToken("anthropic-pool-a", "s-2");
       expect(otherSession).toBe("token-a2");
       // Sticky: the same sessions keep their members.
       await expect(accessors.getActiveAccessToken("anthropic-pool-a", "s-1")).resolves.toBe("token-a1");
@@ -781,15 +804,15 @@ describe("request seam failure paths surface (never swallowed)", () => {
   });
 
   test.each([
-    ["getActiveAccessToken", (accessors: { getActiveAccessToken: () => Promise<unknown> }) => accessors.getActiveAccessToken()],
-    ["rotateOnFailure", (accessors: { rotateOnFailure: (status: number) => Promise<void> }) => accessors.rotateOnFailure(401)],
+    ["getActiveAccessToken", (accessors: { getActiveAccessToken(providerID: string, sessionID: string): Promise<unknown> }) => accessors.getActiveAccessToken("anthropic", "s-1")],
+    ["rotateOnFailure", (accessors: { rotateOnFailure(providerID: string, status: number, sessionID: string): Promise<void> }) => accessors.rotateOnFailure("anthropic", 401, "s-1")],
   ] as const)("%s rejects on a corrupt pool store", async (_name, call) => {
     const env = await setupTestEnv();
     try {
       await fs.writeFile(join(env.dir, ACCOUNTS_FILENAME), "{ this is not json", "utf-8");
       const { createPoolAccessors } = await import("../../src/v241/request-seam");
       const accessors = createPoolAccessors({ client: createMockClient() });
-      await expect(call(accessors as never)).rejects.toSatisfy(
+      await expect(call(accessors)).rejects.toSatisfy(
         (error: unknown) =>
           error instanceof CorruptStorageError
           && error.reason === "parse"
