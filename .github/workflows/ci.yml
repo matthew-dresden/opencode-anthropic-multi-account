@@ -46,6 +46,9 @@ jobs:
       - name: Release caller shape (stdlib node --test)
         run: node --test tests/release-caller.test.mjs
 
+      - name: Verdict gate caller pin binding (stdlib node --test)
+        run: node --test tests/verdict-gate-caller.test.mjs
+
   build:
     runs-on: ubuntu-latest
     steps:
